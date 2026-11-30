@@ -46,6 +46,10 @@ RIGHT_FIELDS = {
     # to a hand-written SPRPUR buyer's order no. on a PART invoice, see
     # buyer_order.py), so it's read here as an ordinary labelled field.
     "Vendor Code": ["nav vendor code", "vendor code", "vendor no"],
+    # Hand-written GL Code annotation (see gl_code.py) - sets the Purchase
+    # Line "No." directly for a SERVICE invoice when present, in place of
+    # the business template's own static value.
+    "GL Code": ["gl code", "g/l code", "g.l. code"],
 }
 
 # Left-column section markers -> which party the following lines describe.
@@ -89,7 +93,7 @@ LABEL_WORDS = [
     # returns that label text itself as the (wrong) Invoice No. value.
     "date",
     "p.o. no", "po no", "buyer's order", "order no", "purchase order",
-    "nav vendor code", "vendor code", "vendor no",
+    "nav vendor code", "vendor code", "vendor no", "gl code", "g/l code", "g.l. code",
     "reference no", "other references", "mode/terms", "terms of payment",
     "gstin", "uin", "state name", "state code", "hsn", "sac", "description",
     "qty", "quantity", "rate", "amount", "unit", "price", "code", "tax invoice",
@@ -497,6 +501,33 @@ def _label_span(text):
         if i != -1 and (best is None or i < best[0]):
             best = (i, i + len(lbl))
     return best
+
+
+def _is_pure_title_row(whole):
+    """True when a full, unsliced row's text is made up ENTIRELY of
+    label/title noise once every LABEL_WORDS phrase found in it is
+    stripped away IN TURN - e.g. "GST INVOICE (ORIGINAL FOR RECIPIENT)"
+    carries TWO separate label phrases ("invoice" and "original for
+    recipient"); stripping only the earliest one (_label_span only ever
+    finds one at a time) leaves the second behind, which single-pass
+    checks wrongly treat as substantial leftover content (the real
+    company name) since it's long enough and sits right after a short
+    "noise" fragment ("GST") - exactly the shape a genuine right-aligned
+    letterhead name has too. Iterating until no label phrase remains
+    avoids that false positive without changing anything for the
+    ordinary one-label-phrase case (the loop just runs once there, same
+    result as before)."""
+    if not whole or not _is_label(whole):
+        return False
+    remainder = whole
+    while True:
+        span = _label_span(remainder)
+        if span is None:
+            break
+        remainder = (
+            remainder[:span[0]] + " " + remainder[span[1]:]
+        ).strip(" :,-.()")
+    return len(re.sub(r"[^A-Za-z]", "", remainder)) < 10
 
 
 _ENDS_WITH_CITY_PINCODE_RE = re.compile(r"[A-Za-z]{3,}\s+\d{6}$")
@@ -1332,31 +1363,25 @@ def extract(header_rows, footer_rows, page_width):
                         # be taken as the Seller Name.
                         if whole and _is_document_title(re.sub(r"\([^)]*\)", "", whole)):
                             continue
-                        if whole and _is_label(whole):
-                            # The label can sit ENTIRELY in the right half
-                            # of this same row (already excluded from
-                            # `text` by the ordinary left-of-divider slice
-                            # above), cleanly separate from a genuine
-                            # letterhead on the left - e.g. "R-Logic
-                            # Technology Services India Pvt. Ltd." (left)
-                            # sharing its row with "TAX INVOICE" (right,
-                            # well past the divider). Discarding the WHOLE
-                            # row in that case loses the real Seller Name
-                            # entirely, leaving the block shifted down by
-                            # one line (the first genuine ADDRESS line gets
-                            # mistaken for the Name instead). Only actually
-                            # discard when stripping the matched label
-                            # leaves nothing substantial behind either side
-                            # - the genuinely-straddling-title case this
-                            # check exists for (see its own docstring
-                            # above) - not just "a label phrase appears
-                            # somewhere in this row".
-                            span = _label_span(whole)
-                            remainder = (
-                                whole[:span[0]] + " " + whole[span[1]:]
-                            ).strip(" :,-.") if span else ""
-                            if len(re.sub(r"[^A-Za-z]", "", remainder)) < 10:
-                                continue
+                        # The label can sit ENTIRELY in the right half of
+                        # this same row (already excluded from `text` by
+                        # the ordinary left-of-divider slice above),
+                        # cleanly separate from a genuine letterhead on the
+                        # left - e.g. "R-Logic Technology Services India
+                        # Pvt. Ltd." (left) sharing its row with "TAX
+                        # INVOICE" (right, well past the divider).
+                        # Discarding the WHOLE row in that case loses the
+                        # real Seller Name entirely, leaving the block
+                        # shifted down by one line (the first genuine
+                        # ADDRESS line gets mistaken for the Name instead).
+                        # Only actually discard when nothing substantial is
+                        # left once EVERY label phrase on the row is
+                        # stripped (see _is_pure_title_row) - the
+                        # genuinely-straddling-title case this check exists
+                        # for - not just "a label phrase appears somewhere
+                        # in this row".
+                        if _is_pure_title_row(whole):
+                            continue
                     elif whole and out.get("Seller Name") == whole:
                         # The "Seller Name fallback" above already consumed
                         # this exact row (its own unsliced text became
@@ -1463,6 +1488,21 @@ def extract(header_rows, footer_rows, page_width):
                     # in the Seller block - once Buyer/Consignee starts, the
                     # right column reliably carries real per-row metadata
                     # (PO No., dates) that must stay excluded.
+                    #
+                    # Before accepting the whole row this way, rule out the
+                    # same title-banner case ri==0 already guards against
+                    # (see _is_pure_title_row) - a title banner isn't
+                    # always the page's literal first row: a hand-written
+                    # annotation (GL Code, invoice no.) occupying row 0 can
+                    # push the real "GST INVOICE (ORIGINAL FOR RECIPIENT)"
+                    # banner down onto row 1 instead, with nothing left of
+                    # the divider on EITHER row, landing it here rather
+                    # than in the ri==0 branch above. Only while the Name
+                    # is still unclaimed - once set, a later row reaching
+                    # here is genuine centered/right-aligned address
+                    # content, not a title.
+                    if not named["Seller"] and _is_pure_title_row(_row_text(row)):
+                        continue
                     left = sorted(row, key=lambda w: w["x"])
                     used_letterhead_fallback = True
                 else:

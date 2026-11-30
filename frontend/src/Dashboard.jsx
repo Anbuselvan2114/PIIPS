@@ -270,9 +270,9 @@ export default function Dashboard({ user }) {
     if (!row.header_id) return;
     const title = `Fields — ${row.invoice_no || row.file_name}${row.invoice_type ? ` (${row.invoice_type})` : ""}`;
     setFieldTab("header");
-    // A SERVICE invoice never calls Service First, so it never has any
-    // Reservation Entry rows - that tab isn't offered for it at all.
-    const isService = (row.invoice_type || "").trim().toUpperCase() === "SERVICE";
+    // A SERVICE/EXPENSES invoice never calls Service First, so it never
+    // has any Reservation Entry rows - that tab isn't offered for either.
+    const isService = ["SERVICE", "EXPENSES"].includes((row.invoice_type || "").trim().toUpperCase());
     setFieldModal({ title, loading: true, isService });
     try {
       const r = await getInvoiceFieldCheck(row.header_id);

@@ -428,9 +428,11 @@ class JobManager:
                 _scan_cfg = config_store.load_config()
                 allow_scanned_part = bool(_scan_cfg.get("allow_scanned_pdfs_part"))
                 allow_scanned_service = bool(_scan_cfg.get("allow_scanned_pdfs_service"))
+                allow_scanned_expenses = bool(_scan_cfg.get("allow_scanned_pdfs_expenses"))
             except Exception:  # noqa: BLE001 - default to the safe/off behaviour
                 allow_scanned_part = False
                 allow_scanned_service = False
+                allow_scanned_expenses = False
 
             def _allow_scanned_for(src_path):
                 """Whether a scanned/photocopied file at `src_path` may be
@@ -438,10 +440,10 @@ class JobManager:
                 if job.mode == "train":
                     # New_Format is a flat folder - no <entity>/<invoice_type>
                     # structure to resolve the type from - so a scanned file
-                    # is OCR'd as long as EITHER type's toggle is on, so it
+                    # is OCR'd as long as ANY type's toggle is on, so it
                     # can still be learned as a trained format instead of
                     # being stuck as permanently unsupported.
-                    return allow_scanned_part or allow_scanned_service
+                    return allow_scanned_part or allow_scanned_service or allow_scanned_expenses
                 invoice_type_here = template_store.invoice_type_for_path(
                     job.source_folder, src_path
                 )
@@ -449,6 +451,8 @@ class JobManager:
                     return allow_scanned_service
                 if invoice_type_here == "PART":
                     return allow_scanned_part
+                if invoice_type_here == "EXPENSES":
+                    return allow_scanned_expenses
                 # Type unresolvable from this path - conservative default,
                 # matching the original off-by-default behaviour.
                 return False
@@ -654,18 +658,19 @@ class JobManager:
                                 job.source_folder, src_path
                             )
 
-                            # SERVICE never has a genuine Buyer's Order No.
-                            # at all (see the SERVICE branch further down -
-                            # no SF/PO-driven verdict logic runs for it) -
-                            # build_invoice_json still reads whatever text
-                            # happened to match the "Buyer's Order No."
-                            # label/SPRPUR pattern regardless of invoice
-                            # type (it has no type awareness of its own),
-                            # so a PART-style label appearing incidentally
-                            # on a SERVICE vendor's template (or a stray
-                            # OCR misread) can leave a bogus value behind -
-                            # always force it blank here instead.
-                            if invoice_type == "SERVICE":
+                            # Neither SERVICE nor EXPENSES has a genuine
+                            # Buyer's Order No. at all (see the shared
+                            # branch further down - no SF/PO-driven verdict
+                            # logic runs for either) - build_invoice_json
+                            # still reads whatever text happened to match
+                            # the "Buyer's Order No." label/SPRPUR pattern
+                            # regardless of invoice type (it has no type
+                            # awareness of its own), so a PART-style label
+                            # appearing incidentally on one of these
+                            # vendors' templates (or a stray OCR misread)
+                            # can leave a bogus value behind - always force
+                            # it blank here instead.
+                            if invoice_type in ("SERVICE", "EXPENSES"):
                                 data["buyer_order_no"] = ""
                                 data["buyer_order_doubtful"] = False
 
@@ -799,19 +804,19 @@ class JobManager:
                                            "is_synced": False, "new_format": True,
                                            "reason": reason}
                                 records.append(_finish_group(ctx, verdict))
-                            elif invoice_type == "SERVICE":
-                                # SERVICE invoices never carry a Buyer Order
-                                # No. and have no Service First / reservation
-                                # concept — skip the SF calls and the
-                                # PO-driven verdict logic. Service First is
-                                # never called for SERVICE, so the NAV vendor
-                                # code has no automatic source either — it's
-                                # hand-written onto the scanned PDF instead
-                                # (see anchor_extract.py's "Vendor Code"
-                                # field) and parks the invoice in its own
-                                # manual-entry workflow (Vendor Code Entry)
-                                # when absent, same idea as a missing Buyer
-                                # Order No. on a PART invoice - but folded
+                            elif invoice_type in ("SERVICE", "EXPENSES"):
+                                # SERVICE/EXPENSES invoices never carry a
+                                # Buyer Order No. and have no Service First /
+                                # reservation concept — skip the SF calls and
+                                # the PO-driven verdict logic. Service First
+                                # is never called for either, so the NAV
+                                # vendor code has no automatic source either
+                                # — it's hand-written onto the scanned PDF
+                                # instead (see anchor_extract.py's "Vendor
+                                # Code" field) and parks the invoice in its
+                                # own manual-entry workflow (Vendor Code
+                                # Entry) when absent, same idea as a missing
+                                # Buyer Order No. on a PART invoice - but folded
                                 # into the ordinary DATA MISMATCH status
                                 # (no separate "NAV VENDOR CODE DOESN'T
                                 # EXIST" status) so it's counted/listed
@@ -830,16 +835,16 @@ class JobManager:
                                 # code so a user can confirm it, same as a
                                 # doubtful SPRPUR PO does for PART.
                                 #
-                                # Newer upload convention for SERVICE only:
-                                # the code is typed as the last "_"-segment
-                                # of the PDF's own filename instead of
-                                # handwritten on the page (see
+                                # Newer upload convention for SERVICE/
+                                # EXPENSES only: the code is typed as the
+                                # last "_"-segment of the PDF's own filename
+                                # instead of handwritten on the page (see
                                 # vendor_code.vendor_code_from_filename).
-                                # SERVICE-only and applied here (not in
-                                # build_invoice_json, which has no
-                                # invoice-type awareness) so PART — which
-                                # already gets its vendor code from Service
-                                # First and works fine — is untouched by it.
+                                # Applied here (not in build_invoice_json,
+                                # which has no invoice-type awareness) so
+                                # PART — which already gets its vendor code
+                                # from Service First and works fine — is
+                                # untouched by it.
                                 # Typed, not OCR'd, so it's trusted outright
                                 # whenever the filename actually encodes one.
                                 filename_vendor_code = vendor_code.vendor_code_from_filename(filename)
@@ -847,7 +852,64 @@ class JobManager:
                                     data["Nav_VendorCode"] = filename_vendor_code
                                     data["Pay_to_Vendor_No"] = filename_vendor_code
                                     data["vendor_code_doubtful"] = False
-                                if not str(data.get("Nav_VendorCode") or "").strip():
+
+                                # EXPENSES (split off SERVICE - see
+                                # database.INVOICE_TYPE_VALUES) has no fixed
+                                # template value for Purchase Line "No." at
+                                # all, unlike SERVICE: its GL Code must be
+                                # hand-written on the page instead (see
+                                # gl_code.py). One code for the whole
+                                # invoice applies to EVERY item; a code
+                                # count matching the item count (more than
+                                # one item) applies them positionally, item
+                                # 1 -> code 1 and so on; any other count
+                                # (ambiguous - can't tell which code belongs
+                                # to which item), or no code at all, parks
+                                # the invoice at its own "G/L CODE DOESN'T
+                                # EXIST" status instead of processing it -
+                                # reprocessable (see
+                                # database._REPROCESSABLE_STATUSES), since
+                                # the fix is a corrected scan re-uploaded,
+                                # same idea as a missing Buyer Order No. on
+                                # a PART invoice but its own dedicated
+                                # status rather than folded into DATA
+                                # MISMATCH, since a re-upload (not a web
+                                # form) is how this one gets fixed.
+                                gl_code_verdict = None
+                                if invoice_type == "EXPENSES":
+                                    gl_codes = data.get("_gl_codes") or []
+                                    items = data.get("items") or []
+                                    if not items:
+                                        raise ValueError(
+                                            "No line item could be read from "
+                                            "this Expenses invoice."
+                                        )
+                                    if not gl_codes:
+                                        gl_code_verdict = {
+                                            "status": "G/L CODE DOESN'T EXIST",
+                                            "is_active": False, "is_synced": False,
+                                            "reason": "No GL Code found on this Expenses "
+                                                      f"invoice — {len(items)} line "
+                                                      "item(s) each need a GL Code.",
+                                        }
+                                    elif len(gl_codes) == 1:
+                                        for it in items:
+                                            it["_gl_code"] = gl_codes[0]
+                                    elif len(gl_codes) == len(items):
+                                        for it, code in zip(items, gl_codes):
+                                            it["_gl_code"] = code
+                                    else:
+                                        gl_code_verdict = {
+                                            "status": "G/L CODE DOESN'T EXIST",
+                                            "is_active": False, "is_synced": False,
+                                            "reason": "GL Code count doesn't match the line "
+                                                      f"items — found {len(gl_codes)} GL "
+                                                      f"Code(s) for {len(items)} line item(s).",
+                                        }
+
+                                if gl_code_verdict:
+                                    verdict = gl_code_verdict
+                                elif not str(data.get("Nav_VendorCode") or "").strip():
                                     verdict = {"status": "DATA MISMATCH",
                                                "is_active": False, "is_synced": False,
                                                "reason": "Nav vendor code is empty in pdf"}

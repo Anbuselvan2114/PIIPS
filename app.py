@@ -344,18 +344,18 @@ def get_config():
 
 class ScannedPdfsModel(BaseModel):
     enabled: bool
-    invoice_type: Literal["PART", "SERVICE"]
+    invoice_type: Literal["PART", "SERVICE", "EXPENSES"]
     user_id: Optional[int] = None
 
 
 @app.post("/api/config/scanned-pdfs")
 def set_scanned_pdfs(payload: ScannedPdfsModel):
     """Super Admin toggle: whether a scanned/photocopied invoice of the
-    given type (PART or SERVICE, no embedded text layer) gets OCR-extracted
-    instead of rejected outright. Kept separate per invoice type so turning
-    it on for one doesn't also start OCR'ing scanned invoices of the other
-    - see config_store.DEFAULT_CONFIG's own comment for the full
-    rationale."""
+    given type (PART, SERVICE or EXPENSES, no embedded text layer) gets
+    OCR-extracted instead of rejected outright. Kept separate per invoice
+    type so turning it on for one doesn't also start OCR'ing scanned
+    invoices of another - see config_store.DEFAULT_CONFIG's own comment
+    for the full rationale."""
     _require_developer(payload.user_id)
     key = f"allow_scanned_pdfs_{payload.invoice_type.lower()}"
     config_store.save_config({key: bool(payload.enabled)})

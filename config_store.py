@@ -50,13 +50,14 @@ DEFAULT_CONFIG = {
     # invoice of that type is OCR'd instead - safe specifically for a
     # vendor whose born-digital layout PIIPS already knows, since it'll
     # simply match (or fail to match) the same trained format as always.
-    # Kept separate per invoice type (PART/SERVICE) rather than one shared
-    # toggle, so enabling it for one doesn't also silently start OCR'ing
-    # scanned invoices of the other. Super Admin only (see app.py's
-    # /api/config/scanned-pdfs). A genuine handheld-photo page is still
-    # rejected either way (see ocr_engine._looks_like_photo_page).
+    # Kept separate per invoice type (PART/SERVICE/EXPENSES) rather than
+    # one shared toggle, so enabling it for one doesn't also silently
+    # start OCR'ing scanned invoices of another. Super Admin only (see
+    # app.py's /api/config/scanned-pdfs). A genuine handheld-photo page is
+    # still rejected either way (see ocr_engine._looks_like_photo_page).
     "allow_scanned_pdfs_part": False,
     "allow_scanned_pdfs_service": False,
+    "allow_scanned_pdfs_expenses": False,
 }
 
 # Legacy keys that used to hold folder paths; migrated into folder_path.

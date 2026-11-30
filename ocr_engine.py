@@ -631,6 +631,72 @@ class OCREngine:
         }
 
     @staticmethod
+    def _detect_skew_angle(gray):
+        """The small rotation (degrees, positive = counter-clockwise) that
+        straightens a tilted scan/photo - found by the standard
+        projection-profile method: at the TRUE angle, rotating makes the
+        text lines fall into clean horizontal bands, which peaks the
+        variance of each row's ink-pixel count (a still-crooked page
+        instead smears every row's sum toward the same flat average).
+        Run on a small downscaled copy (the angle doesn't depend on
+        resolution) in a coarse-then-fine search so it stays well under a
+        second even at full page size. Returns 0.0 for a page with too
+        little text to measure reliably.
+        Sample: OCREngine._detect_skew_angle(gray_page) -> -2.3"""
+        h, w = gray.shape[:2]
+        scale = 800 / max(h, w) if max(h, w) > 800 else 1.0
+        small = cv2.resize(gray, None, fx=scale, fy=scale) if scale != 1.0 else gray
+        thresh = cv2.threshold(small, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)[1]
+        if cv2.countNonZero(thresh) < 200:
+            return 0.0
+        sh, sw = thresh.shape[:2]
+        center = (sw / 2, sh / 2)
+
+        def score(angle):
+            mat = cv2.getRotationMatrix2D(center, angle, 1.0)
+            rotated = cv2.warpAffine(thresh, mat, (sw, sh), flags=cv2.INTER_NEAREST, borderValue=0)
+            row_sums = rotated.sum(axis=1).astype(np.float64)
+            return float(np.var(row_sums))
+
+        best_angle, best_score = 0.0, score(0.0)
+        for angle in np.arange(-10.0, 10.01, 1.0):
+            s = score(angle)
+            if s > best_score:
+                best_score, best_angle = s, angle
+        for angle in np.arange(best_angle - 1.0, best_angle + 1.01, 0.1):
+            s = score(angle)
+            if s > best_score:
+                best_score, best_angle = s, angle
+        return round(best_angle, 1)
+
+    @staticmethod
+    def _deskew_image(image):
+        """Straighten a tilted scan/photo (see _detect_skew_angle),
+        expanding the canvas so a rotated corner is never cropped off and
+        filling the new border with white (matches a scanned page's own
+        background - a black corner would otherwise confuse table/row
+        detection downstream). A near-zero angle (< 0.3 deg) is left
+        untouched entirely - rotating an already-straight page only costs
+        interpolation quality for no real benefit.
+        Sample: OCREngine._deskew_image(tilted_page) -> straightened_page"""
+        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        angle = OCREngine._detect_skew_angle(gray)
+        if abs(angle) < 0.3:
+            return image
+        h, w = image.shape[:2]
+        center = (w / 2, h / 2)
+        mat = cv2.getRotationMatrix2D(center, angle, 1.0)
+        cos, sin = abs(mat[0, 0]), abs(mat[0, 1])
+        new_w = int(h * sin + w * cos)
+        new_h = int(h * cos + w * sin)
+        mat[0, 2] += (new_w - w) / 2
+        mat[1, 2] += (new_h - h) / 2
+        return cv2.warpAffine(
+            image, mat, (new_w, new_h), flags=cv2.INTER_CUBIC,
+            borderMode=cv2.BORDER_CONSTANT, borderValue=(255, 255, 255),
+        )
+
+    @staticmethod
     def _render_pdf_page(pdf_path, page_no):
         """Rasterise a single PDF page at the OCR DPI for a page that must
         be OCR'd (no usable text layer of its own).
@@ -650,7 +716,8 @@ class OCREngine:
                 return None
             pix = doc[page_no - 1].get_pixmap(dpi=_OCR_DPI, alpha=False)
             arr = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
-            return cv2.cvtColor(arr, cv2.COLOR_RGB2BGR)
+            image = cv2.cvtColor(arr, cv2.COLOR_RGB2BGR)
+            return OCREngine._deskew_image(image)
 
     def _header_image_boxes(self, page, text_boxes):
         """Extra word boxes OCR'd from a logo/letterhead picture embedded at
@@ -1944,6 +2011,32 @@ class OCREngine:
 
         for key, votes in single_value_votes.items():
             merged_fields[key] = _resolve_consensus_value(votes)
+
+        # A multi-page invoice's own per-page party pass can misfire on ONE
+        # page only (e.g. a short continuation/summary page with no textual
+        # section marker, where the forced-switch retry fallback ends up
+        # misclassifying the whole page as the wrong party) - that page's
+        # own GSTIN reading is then a totally different, unrelated value,
+        # not just an OCR-noise variant of the SAME one (unlike Invoice No./
+        # Name, where _SINGLE_VALUE_FIELDS' consensus vote is the right
+        # tool) - so it gets wrongly concatenated by the generic "append
+        # multiline values" rule above instead. A GSTIN is never legitimately
+        # shared between two different parties on one real invoice, so any
+        # concatenated candidate that matches another party's own GSTIN is
+        # from that misfiring page, not a second value to keep - drop it.
+        # Mirrors the Seller-GSTIN-equals-Buyer's check just below, applied
+        # generally to every GSTIN field instead of only Seller's.
+        _GSTIN_FIELDS = ("Seller GSTIN/UIN", "Buyer GSTIN/UIN", "Consignee GSTIN/UIN")
+        _raw_gstins = {k: merged_fields.get(k, "") for k in _GSTIN_FIELDS}
+        for key in _GSTIN_FIELDS:
+            value = _raw_gstins[key]
+            if "\n" not in value:
+                continue
+            others = {
+                _norm_gstin(v.splitlines()[0]) for k, v in _raw_gstins.items() if k != key and v
+            }
+            kept = [p for p in value.splitlines() if _norm_gstin(p) not in others]
+            merged_fields[key] = kept[0] if kept else ""
 
         # Seller GSTIN fallback: the per-page anchor pass only sees the
         # header/footer bands, so a seller GSTIN printed inside the item-table

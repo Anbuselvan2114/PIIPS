@@ -30,7 +30,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 ENTITIES = ["PI", "PT", "PB"]
 
-INVOICE_TYPES = ["PART", "SERVICE"]
+INVOICE_TYPES = ["PART", "SERVICE", "EXPENSES"]
 
 SHEETS = ["Purchase Header", "Purchase Line", "Reservation Entry"]
 

@@ -39,6 +39,12 @@ STATUS_VALUES = [
     "INITIATED",
     "EXTRACTED",
     "BUYER ORDER NO DOESN'T EXIST",
+    "G/L CODE DOESN'T EXIST",  # EXPENSES only - no hand-written GL Code
+                               # could be read/matched to its line item(s)
+                               # (see gl_code.py/processor.py) - reprocessable,
+                               # unlike most other park-and-fix statuses
+                               # (see _REPROCESSABLE_STATUSES): the fix is a
+                               # corrected scan, re-uploaded.
     "SF PROCESSED",
     "PENDING IN SF",
     "DATA MISMATCH",      # renamed from "INCOMPLETE DATA" - see migration below
@@ -61,8 +67,12 @@ USER_TYPE_VALUES = ["User", "Admin", "Super Admin", "Accounts", "Viewer"]
 
 # Invoice type values for tbl_InvoiceType (formerly the free-text "GRN" /
 # "NON-GRN" strings baked into template/folder paths — PART = GRN, SERVICE =
-# NON-GRN).
-INVOICE_TYPE_VALUES = ["PART", "SERVICE"]
+# NON-GRN). EXPENSES is a split-off of SERVICE (same no-Service-First
+# processing, but its Purchase Line "No." is a hand-written GL Code that
+# varies per line item, instead of SERVICE's one fixed template value —
+# see excel_export._freight_line_override/field_source and processor.py's
+# invoice_type in ("SERVICE", "EXPENSES") branch).
+INVOICE_TYPE_VALUES = ["PART", "SERVICE", "EXPENSES"]
 
 # VALUES(...) list for seeding tbl_status (single quotes escaped).
 _STATUS_SEED_VALUES = ", ".join(
@@ -869,7 +879,11 @@ def get_processed_invoices():
 # permanently unresolved; a re-upload of a Manually Updated invoice must
 # fall through to DUPLICATE, never merge back in.
 # KEEP IN SYNC with usp_GetProcessedInvoices' own copy of this list.
-_REPROCESSABLE_STATUSES = ("EXCLUDED", "NEW TEMPLATE", "UNSUPPORTED")
+# G/L CODE DOESN'T EXIST (EXPENSES only - see processor.py) is included for
+# the same reason EXCLUDED/NEW TEMPLATE/UNSUPPORTED are: its fix is a
+# corrected scan re-uploaded, not a web-form edit, so a re-upload must merge
+# into the existing header rather than being flagged a duplicate.
+_REPROCESSABLE_STATUSES = ("EXCLUDED", "NEW TEMPLATE", "UNSUPPORTED", "G/L CODE DOESN'T EXIST")
 
 
 def reprocess_reworkable_header(existing_header_id, new_header_id):
@@ -2334,17 +2348,18 @@ def invoices_by_statuses(status_names, active_only=False):
 
 
 def invoices_vendor_code_missing():
-    """SERVICE invoices parked at DATA MISMATCH over a missing/doubtful NAV
-    vendor code (Vendor Code Entry menu). There's no dedicated status for
-    this any more (folded into the ordinary DATA MISMATCH bucket - see
-    processor.py's SERVICE verdict branch) so this is found directly by
+    """SERVICE/EXPENSES invoices parked at DATA MISMATCH over a
+    missing/doubtful NAV vendor code (Vendor Code Entry menu). There's no
+    dedicated status for this any more (folded into the ordinary DATA
+    MISMATCH bucket - see processor.py's shared SERVICE/EXPENSES verdict
+    branch) so this is found directly by
     the blank vendor code column instead of a status name; the same column
     apply_manual_vendor_code/set_nav_vendor_code writes once it's keyed in.
     Sample: invoices_vendor_code_missing()"""
     where = (
         "s.StatusName = 'DATA MISMATCH' AND ISNULL(pt.IsExcluded, 0) = 0 "
         "AND pt.InvoiceTypeID IN (SELECT InvoiceTypeId FROM dbo.tbl_InvoiceType "
-        "                         WHERE InvoiceTypeName = 'SERVICE') "
+        "                         WHERE InvoiceTypeName IN ('SERVICE', 'EXPENSES')) "
         "AND (h.[Pay-to Vendor No.] IS NULL OR h.[Pay-to Vendor No.] = '')"
     )
     return _invoice_list(where, [])
@@ -2707,7 +2722,7 @@ def reextract_and_fix_description(candidate, ocr=None, output_folder=None):
     cfg = config_store.load_config()
     allow_scanned = bool(cfg.get(
         f"allow_scanned_pdfs_{invoice_type.lower()}"
-        if invoice_type in ("PART", "SERVICE") else "allow_scanned_pdfs_part"
+        if invoice_type in ("PART", "SERVICE", "EXPENSES") else "allow_scanned_pdfs_part"
     ))
     ocr = ocr or OCREngine()
     ocr_result = ocr.read_pdf(path, allow_scanned=allow_scanned)
@@ -2752,7 +2767,7 @@ def reextract_and_fix_description(candidate, ocr=None, output_folder=None):
     with open(json_path, "w", encoding="utf-8") as fp:
         json.dump(data, fp, indent=4, ensure_ascii=False)
 
-    if invoice_type == "SERVICE":
+    if invoice_type in ("SERVICE", "EXPENSES"):
         field_mapping = excel_export.load_mapping()
         grouped = excel_export.build_rows_grouped([data])
         group = grouped["groups"][0] if grouped["groups"] else {"header": {}, "lines": [], "reservations": []}
@@ -2760,7 +2775,7 @@ def reextract_and_fix_description(candidate, ocr=None, output_folder=None):
         header_for_check["InvoiceNo"] = data.get("invoice_no", "")
         missing = excel_export.missing_required_fields(
             header_for_check, group.get("lines", []), group.get("reservations", []),
-            field_mapping, invoice_type="SERVICE",
+            field_mapping, invoice_type=invoice_type,
         )
         missing_names = sorted({m["field"] for m in missing})
         verdict = (
@@ -2928,11 +2943,11 @@ def get_invoice_details(header_id):
     that's actually configured (excel_export.sheet_columns - mandatory
     AND optional alike, not just the mandatory-only subset
     get_invoice_field_check shows) and its current stored value, for
-    Invoice Search's own "Details" view. PART only - SERVICE never calls
-    Service First at all, so most of these columns (especially
+    Invoice Search's own "Details" view. PART only - SERVICE/EXPENSES
+    never call Service First at all, so most of these columns (especially
     Reservation Entry, which only exists at all because of an SF
-    reservation) would just be empty/absent for it; raises ValueError if
-    this header is SERVICE. Deliberately carries no who/when - that's
+    reservation) would just be empty/absent for them; raises ValueError if
+    this header is SERVICE or EXPENSES. Deliberately carries no who/when - that's
     what History (get_audit) already shows.
     Sample: get_invoice_details(29)"""
     import excel_export
@@ -2949,7 +2964,7 @@ def get_invoice_details(header_id):
         )
         type_row = cur.fetchone()
         invoice_type = ((type_row[0] if type_row else "") or "").strip().upper()
-        if invoice_type == "SERVICE":
+        if invoice_type in ("SERVICE", "EXPENSES"):
             raise ValueError("Details are only available for PART invoices.")
 
         columns = excel_export.sheet_columns()
@@ -3014,21 +3029,23 @@ def get_invoice_field_check(header_id):
 
         field_mapping = excel_export.load_mapping()
 
-        # SERVICE invoices never call Service First at all (see processor.py's
-        # own invoice_type == "SERVICE" branch - it skips the SF calls
-        # entirely and goes straight to READY TO LOAD), so none of "No."
-        # (Nav Item No.), "SF Part Description" or the SF-confirmed side of
-        # "HSN/SAC Code" ever has anything to populate them for a SERVICE
-        # line - showing them as "Missing" here would flag a check that was
-        # never actually run as if it failed. Only PART invoices go through
-        # that lookup, so only PART gets these SF-sourced fields at all.
+        # SERVICE/EXPENSES invoices never call Service First at all (see
+        # processor.py's own invoice_type in ("SERVICE", "EXPENSES") branch -
+        # it skips the SF calls entirely and goes straight to READY TO
+        # LOAD), so none of "No." (Nav Item No.), "SF Part Description" or
+        # the SF-confirmed side of "HSN/SAC Code" ever has anything to
+        # populate them for either - showing them as "Missing" here would
+        # flag a check that was never actually run as if it failed. Only
+        # PART invoices go through that lookup, so only PART gets these
+        # SF-sourced fields at all.
         cur.execute(
             "SELECT it.InvoiceTypeName FROM dbo.tbl_Purchase_Tracker pt "
             "JOIN dbo.tbl_InvoiceType it ON it.InvoiceTypeId = pt.InvoiceTypeID "
             "WHERE pt.Purchase_Header_ID = ?", header_id,
         )
         type_row = cur.fetchone()
-        is_service = ((type_row[0] if type_row else "") or "").strip().upper() == "SERVICE"
+        invoice_type_actual = ((type_row[0] if type_row else "") or "").strip().upper()
+        is_service = invoice_type_actual in ("SERVICE", "EXPENSES")
 
         def field_rows(sheet, names, values):
             rows = []
@@ -3036,7 +3053,7 @@ def get_invoice_field_check(header_id):
                 v = values.get(n)
                 v = "" if v is None else str(v)
                 source = excel_export.field_source(
-                    sheet, n, field_mapping, "SERVICE" if is_service else None)
+                    sheet, n, field_mapping, invoice_type_actual if is_service else None)
                 # field_source() calls any unmapped column "Template" since
                 # that's where a value for it *would* come from - but if no
                 # static value was actually ever set (this invoice's actual
@@ -5271,7 +5288,8 @@ _MENU_PROC_DDL = [
         FROM ranked r
         LEFT JOIN dbo.tbl_user u ON u.UserId = r.InitiatedByID
         WHERE r.rn = 1 AND ISNULL(r.StatusID, -1) <> 0
-          AND ISNULL(r.StatusName, '') NOT IN ('EXCLUDED', 'PENDING IN SF', 'NEW TEMPLATE', 'UNSUPPORTED');
+          AND ISNULL(r.StatusName, '') NOT IN ('EXCLUDED', 'PENDING IN SF', 'NEW TEMPLATE', 'UNSUPPORTED',
+                                                'G/L CODE DOESN''T EXIST');
     END
     """,
     # ---- Reset input-file log entries (moved to New_Format) --------------
@@ -5508,7 +5526,7 @@ _MENU_PROC_DDL = [
         SELECT h.InvoiceNo, MIN(pt.BatchName) AS BatchName,
                MIN(h.Id) AS HeaderId,
                MAX(CASE WHEN s.StatusName IN (
-                       'EXCLUDED', 'NEW TEMPLATE', 'UNSUPPORTED'
+                       'EXCLUDED', 'NEW TEMPLATE', 'UNSUPPORTED', 'G/L CODE DOESN''T EXIST'
                    ) THEN 1 ELSE 0 END) AS IsReprocessable,
                MIN(pt.BuyerOrderNo) AS BuyerOrderNo
         FROM dbo.tbl_Purchase_Header h
@@ -7517,7 +7535,7 @@ def log_processed_batch(batch_name, started_by, started_at):
                               detail=f"Buyer Order No {po} read automatically from the PDF "
                                      f"(recorded against the person who started the process)", **common)
                 if (vendor or "").strip():
-                    src = "the PDF" if (itype or "").upper() == "SERVICE" else "Service First"
+                    src = "the PDF" if (itype or "").upper() in ("SERVICE", "EXPENSES") else "Service First"
                     log_event("VENDOR_CODE_SET", user_id=started_by, at=started_at,
                               detail=f"NAV Vendor Code {vendor} taken automatically from {src} "
                                      f"(recorded against the person who started the process)", **common)

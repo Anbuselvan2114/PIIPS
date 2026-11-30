@@ -22,9 +22,9 @@ export default function Configuration({ user }) {
       setHistoryLoading(false);
     }
   };
-  const [scannedPdfsEnabled, setScannedPdfsEnabledState] = useState({ PART: false, SERVICE: false });
-  const [scannedPdfsBusy, setScannedPdfsBusy] = useState({ PART: false, SERVICE: false });
-  const [scannedPdfsMsg, setScannedPdfsMsg] = useState({ PART: null, SERVICE: null });
+  const [scannedPdfsEnabled, setScannedPdfsEnabledState] = useState({ PART: false, SERVICE: false, EXPENSES: false });
+  const [scannedPdfsBusy, setScannedPdfsBusy] = useState({ PART: false, SERVICE: false, EXPENSES: false });
+  const [scannedPdfsMsg, setScannedPdfsMsg] = useState({ PART: null, SERVICE: null, EXPENSES: null });
 
   useEffect(() => {
     getConfig()
@@ -33,6 +33,7 @@ export default function Configuration({ user }) {
         setScannedPdfsEnabledState({
           PART: !!cfg.allow_scanned_pdfs_part,
           SERVICE: !!cfg.allow_scanned_pdfs_service,
+          EXPENSES: !!cfg.allow_scanned_pdfs_expenses,
         });
       })
       .catch((e) => setMessage({ ok: false, text: e.message }));
@@ -123,9 +124,9 @@ export default function Configuration({ user }) {
             trained, since it'll simply match (or fail to match) the same
             trained format as any other invoice. A genuine handheld photo
             is still rejected either way. Each invoice type has its own
-            toggle, so turning it on for one doesn't affect the other.
+            toggle, so turning it on for one doesn't affect the others.
           </p>
-          {["PART", "SERVICE"].map((invoiceType) => (
+          {["PART", "SERVICE", "EXPENSES"].map((invoiceType) => (
             <div key={invoiceType} style={{ marginTop: 10 }}>
               <label style={{ display: "inline-flex", alignItems: "center", gap: 10, cursor: "pointer" }}>
                 <input type="checkbox" checked={scannedPdfsEnabled[invoiceType]}

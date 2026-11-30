@@ -189,15 +189,22 @@ def _freight_line_override(sheet, col, inv, item):
       - ANY line on a SERVICE invoice (a service invoice's own lines are
         never goods, so GST Group Type/Code use the exact same
         "Service ..." shape as a PART freight line; No. - which SERVICE
-        never gets from Service First, unlike PART - is now the
-        template's own static value instead of sitting blank forever).
+        never gets from Service First, unlike PART - is the template's
+        own single static value instead of sitting blank forever),
+      - ANY line on an EXPENSES invoice (split off SERVICE - same GST
+        Group Type/Code shape, but No. has no fixed template value at
+        all: it's this specific line's own hand-written GL Code instead
+        (see gl_code.py/processor.py), since an Expenses invoice's GL
+        Code varies per line item rather than being one constant for the
+        whole vendor/template).
     Returns None if this row/column is neither."""
     if sheet != "Purchase Line":
         return None
     invoice_type = (inv.get("_invoice_type") or "").strip().upper()
     is_part_charge = invoice_type == "PART" and bool((item or {}).get("_charge"))
     is_service_line = invoice_type == "SERVICE"
-    if not is_part_charge and not is_service_line:
+    is_expenses_line = invoice_type == "EXPENSES"
+    if not is_part_charge and not is_service_line and not is_expenses_line:
         return None
 
     if col == "No.":
@@ -205,6 +212,8 @@ def _freight_line_override(sheet, col, inv, item):
             return _FREIGHT_NO
         if is_service_line:
             return (inv.get("_static") or {}).get("Purchase Line", {}).get("No.", "")
+        if is_expenses_line:
+            return (item or {}).get("_gl_code", "")
         return None
     if col == "GST Group Type":
         return "Service"
@@ -509,18 +518,24 @@ _LINK_OVERRIDE_SOURCE = {
 
 
 # Columns whose value the app derives itself (from the PDF's own stated GST
-# rate) for a SERVICE invoice, in place of the Service First lookup a PART
-# invoice gets them from - "System" like any other computed column, and
-# required (SERVICE never calls Service First, so it can't just be waved
+# rate) for a SERVICE/EXPENSES invoice, in place of the Service First lookup
+# a PART invoice gets them from - "System" like any other computed column,
+# and required (neither ever calls Service First, so it can't just be waved
 # through as "Service First-sourced, so blank is fine").
 _SERVICE_SYSTEM_FIELDS = {("Purchase Line", "GST Group Code")}
 
 # Purchase Line "No." (Nav Item No.) for a SERVICE invoice specifically -
 # SERVICE never calls Service First, so unlike PART it has no lookup to
-# resolve this from at all; it's the template's own static value instead
-# (see _freight_line_override). PART's own "No." is untouched - still
-# Service First-sourced, via the ordinary field mapping.
+# resolve this from at all; it's the template's own single static value
+# instead (see _freight_line_override). PART's own "No." is untouched -
+# still Service First-sourced, via the ordinary field mapping.
 _SERVICE_TEMPLATE_FIELDS = {("Purchase Line", "No.")}
+
+# Purchase Line "No." for an EXPENSES invoice instead - EXPENSES has no
+# fixed template value for it at all (unlike SERVICE): it's each line's
+# own hand-written GL Code (see gl_code.py/processor.py), so its source is
+# "PDF", not "Template".
+_EXPENSES_PDF_FIELDS = {("Purchase Line", "No.")}
 
 
 def field_source(sheet, col, mapping=None, invoice_type=None):
@@ -542,11 +557,14 @@ def field_source(sheet, col, mapping=None, invoice_type=None):
     if col == "InvoiceNo":
         return "PDF"
 
-    if (invoice_type or "").strip().upper() == "SERVICE":
+    itype = (invoice_type or "").strip().upper()
+    if itype in ("SERVICE", "EXPENSES"):
         if (sheet, col) in _SERVICE_SYSTEM_FIELDS:
             return "System"
-        if (sheet, col) in _SERVICE_TEMPLATE_FIELDS:
+        if itype == "SERVICE" and (sheet, col) in _SERVICE_TEMPLATE_FIELDS:
             return "Template"
+        if itype == "EXPENSES" and (sheet, col) in _EXPENSES_PDF_FIELDS:
+            return "PDF"
 
     override_source = _LINK_OVERRIDE_SOURCE.get((sheet, col))
     if override_source:
@@ -602,17 +620,18 @@ def _line_missing_fields(line, mapping=None, invoice_type=None):
         # confirm in the first place, so it's not a real data problem.
         if f == "HSN/SAC Code" and _is_blank(line.get("_pdf_hsn")):
             continue
-        # A SERVICE invoice never calls Service First at all (see
-        # processor.py's own invoice_type == "SERVICE" branch - it skips
-        # the SF calls entirely) - so any field whose only source is SF
-        # (e.g. "No." / Nav Item No., keyed on a PO that SERVICE invoices
-        # never carry to begin with) can never be anything but permanently
-        # blank there. Same exemption already applied to the Dashboard's
-        # Fields popup (see database.get_invoice_field_check's is_service),
-        # now applied to the actual verdict gate too so it doesn't keep a
-        # SERVICE invoice parked in DATA MISMATCH forever over a check
-        # that was never actually run.
-        if invoice_type == "SERVICE" and field_source("Purchase Line", f, mapping, invoice_type) == "Service First":
+        # A SERVICE/EXPENSES invoice never calls Service First at all (see
+        # processor.py's own invoice_type in ("SERVICE", "EXPENSES") branch
+        # - it skips the SF calls entirely) - so any field whose only
+        # source is SF (e.g. "No." / Nav Item No. for SERVICE, keyed on a
+        # PO that neither invoice type carries to begin with) can never be
+        # anything but permanently blank there. Same exemption already
+        # applied to the Dashboard's Fields popup (see
+        # database.get_invoice_field_check's is_service), now applied to
+        # the actual verdict gate too so it doesn't keep one of these
+        # invoices parked in DATA MISMATCH forever over a check that was
+        # never actually run.
+        if invoice_type in ("SERVICE", "EXPENSES") and field_source("Purchase Line", f, mapping, invoice_type) == "Service First":
             continue
         missing.add(f)
     return missing
@@ -636,16 +655,17 @@ def missing_required_fields(header, lines, reservations=None, mapping=None, invo
     defaults to none checked — invoices with no reservation rows at all
     (e.g. NON-GRN, which never syncs with Service First) aren't penalized
     for having none. `mapping` is the field mapping (load_mapping()'s
-    result); loaded fresh if not passed in. `invoice_type` - pass "SERVICE"
-    to also exempt any Service-First-sourced field (header or line): a
-    SERVICE invoice never calls SF at all (see processor.py), so a field
-    only SF could ever have filled (e.g. Location Code, Vendor Posting
-    Group, Purchase Line "No.") would otherwise park it in DATA MISMATCH
-    forever over a check that was never actually run for it."""
+    result); loaded fresh if not passed in. `invoice_type` - pass
+    "SERVICE" or "EXPENSES" to also exempt any Service-First-sourced field
+    (header or line): neither ever calls SF at all (see processor.py), so
+    a field only SF could ever have filled (e.g. Location Code, Vendor
+    Posting Group, Purchase Line "No." for SERVICE) would otherwise park
+    it in DATA MISMATCH forever over a check that was never actually run
+    for it."""
     mapping = mapping if mapping is not None else load_mapping()
     found = []
     for f in REQUIRED_HEADER_FIELDS:
-        if invoice_type == "SERVICE" and field_source("Purchase Header", f, mapping, invoice_type) == "Service First":
+        if invoice_type in ("SERVICE", "EXPENSES") and field_source("Purchase Header", f, mapping, invoice_type) == "Service First":
             continue
         if _is_blank(header.get(f)) and not _is_none_source("Purchase Header", f, mapping):
             found.append({"field": f, "sheet": "Purchase Header",

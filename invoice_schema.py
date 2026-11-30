@@ -15,6 +15,8 @@ import re
 from datetime import date, datetime, timedelta
 
 import buyer_order
+import gl_code as gl_code_lib
+import telecom_statement
 import vendor_code as vendor_code_lib
 
 
@@ -1426,6 +1428,23 @@ def build_invoice_json(result, pdf_path=""):
     )
     vendor_code_doubtful = vendor_code_confidence == "doubtful"
 
+    # Hand-written GL Code annotation (see gl_code.py) - a general SERVICE-
+    # invoice mechanism that sets the Purchase Line "No." directly, in
+    # place of the business template's own static value, for whichever
+    # vendor writes one (processor.py distributes these onto line items -
+    # this function has no invoice-type awareness of its own, same reason
+    # the vendor-code filename override lives there too). Tried as an
+    # ordinary labelled field first (same anchor model as any other
+    # caption, including a value-sits-below-the-label grid layout); when
+    # that comes up empty, the page's free text is scanned instead (a
+    # numbered per-item list, or a caption itself too OCR-garbled for the
+    # anchor to recognize at all).
+    gl_code_anchor = fields.get("GL Code", "").strip()
+    if gl_code_anchor and re.fullmatch(r"\d{3,}", gl_code_anchor):
+        gl_codes = [gl_code_anchor]
+    else:
+        gl_codes = gl_code_lib.find_gl_codes(result.get("Text", ""))
+
     # Some vendors don't print the PO in a labelled field — it's written (often
     # by hand) somewhere on the page in the SPRPUR form. When the anchored value
     # is missing or isn't a clean SPRPUR PO, scan the full page text for one.
@@ -1651,6 +1670,48 @@ def build_invoice_json(result, pdf_path=""):
             "Nav_Item_No": "",
         })
 
+    # A telecom/utility-style "charges summary" statement (see
+    # telecom_statement.py) has no Description/HSN/Qty/Rate/Amount table
+    # at all, so the ordinary item loop above finds nothing real - only
+    # tried as a fallback, so it can never override a genuine item table,
+    # and recognized by the summary's own distinctive caption/shape (not
+    # vendor name), so it generalizes to any vendor using this same
+    # statement layout.
+    if not any(not it.get("_charge") for it in items):
+        summary_items, summary_rate = telecom_statement.parse_charges_summary(
+            result.get("Text", "")
+        )
+        if summary_items:
+            items = []
+            for i, sit in enumerate(summary_items, start=1):
+                qty = sit["quantity"]
+                amt = sit["amount"]
+                items.append({
+                    "sl_no": i,
+                    "Description": sit["description"],
+                    "hsn": "",
+                    "rate": _money(amt / qty) if qty else _money(amt),
+                    "Unit": "",
+                    "discount": "",
+                    "amount": _money(amt),
+                    "Document No.": "",
+                    "Type": "Item",
+                    "_charge": False,
+                    "Line_No": i * 10000,
+                    "PurchaseOrderNo": order_no.lower(),
+                    "Quantity": qty,
+                    "Amount": amt,
+                    "GST_Base_Amount": amt,
+                    "TaxPercentage": summary_rate if summary_rate else "",
+                    "HSN_Percentage_Description": (
+                        f"Service {summary_rate:g}%" if summary_rate else ""
+                    ),
+                    "PartSpecification": sit["description"],
+                    "ProductNo": "",
+                    "HSN_Type": "Goods",
+                    "Nav_Item_No": "",
+                })
+
     # ---- Freight/courier GST %: reconcile against the invoice's own
     # stated tax amount, not just what's printed on the charge line's own
     # row -------------------------------------------------------------
@@ -1733,8 +1794,16 @@ def build_invoice_json(result, pdf_path=""):
 
     # ---- assembled schema ------------------------------------------------
 
+    invoice_no_v = _TRAILING_DATE_RE.sub("", fields.get("Invoice No.", "") or "").strip()
+    if not invoice_no_v:
+        # Some telecom/utility statements print their own invoice
+        # reference as a bare, unlabeled code (see telecom_statement.py) -
+        # only tried once the ordinary labelled "Invoice No." anchor has
+        # come up completely empty.
+        invoice_no_v = telecom_statement.find_statement_invoice_no(result.get("Text", ""))
+
     data = {
-        "invoice_no": _TRAILING_DATE_RE.sub("", fields.get("Invoice No.", "") or "").strip(),
+        "invoice_no": invoice_no_v,
         "invoice_date": _normalize_date(fields.get("Dated", "")),
         "buyer_name": buyer_name_v,
         "buyer_gstin": buyer_gstin_v,
@@ -1785,6 +1854,9 @@ def build_invoice_json(result, pdf_path=""):
         "Nav_VendorCode": vendor_code,
         "Pay_to_Vendor_No": vendor_code,
         "vendor_code_doubtful": vendor_code_doubtful,
+        # Hand-written GL Code(s) (see gl_code.py) - processor.py's SERVICE
+        # branch distributes these onto data["items"]; unused for PART.
+        "_gl_codes": gl_codes,
         "Location_Code": "",
         "Location_State_Code": "",
         "GST_Order_Address_State": "",

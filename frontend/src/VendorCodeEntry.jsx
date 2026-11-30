@@ -4,13 +4,14 @@ import { DataTable, PdfModal } from "./components";
 
 // Manual NAV Vendor Code entry.
 //
-// Lists SERVICE invoices parked at DATA MISMATCH over a missing/doubtful
-// vendor code (it could not be read off the scanned PDF) - no dedicated
-// status for this any more, found directly by the blank vendor code
-// column instead (see database.invoices_vendor_code_missing). SERVICE
-// never calls Service First, so this is the only source for the code at
-// all. The user types the correct code for a row and saves; the invoice
-// becomes active (status = 1) and moves to Ready to Load. Clicking the
+// Lists SERVICE/EXPENSES invoices parked at DATA MISMATCH over a
+// missing/doubtful vendor code (it could not be read off the scanned
+// PDF) - no dedicated status for this any more, found directly by the
+// blank vendor code column instead (see
+// database.invoices_vendor_code_missing). Neither invoice type calls
+// Service First, so this is the only source for the code at all. The
+// user types the correct code for a row and saves; the invoice becomes
+// active (status = 1) and moves to Ready to Load. Clicking the
 // invoice/file opens the PDF so the hand-written code can be read.
 export default function VendorCodeEntry({ user }) {
   const [rows, setRows] = useState([]);
@@ -100,7 +101,7 @@ export default function VendorCodeEntry({ user }) {
           <button className="btn btn-subtle btn-sm" onClick={load}>Refresh</button>
         </div>
         <p className="hint" style={{ marginTop: 0 }}>
-          SERVICE invoices whose NAV Vendor Code could not be read off the scanned PDF.
+          SERVICE/EXPENSES invoices whose NAV Vendor Code could not be read off the scanned PDF.
           Enter the correct code and Save — the invoice becomes active and moves forward.
         </p>
         {error && <div className="alert alert-danger" style={{ marginBottom: 12 }}>{error}</div>}
