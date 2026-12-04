@@ -157,11 +157,21 @@ function TemplateEdit({ data, sources, editKey, user, onBack }) {
   // is the one deliberate carve-out; PART's own "No." stays exactly as
   // hidden/Service-First-sourced as it always was.
   const isServiceNo = (sheet, col) => invoiceType === "SERVICE" && sheet === "Purchase Line" && col === "No.";
+  // "Location GST Reg. No." is this one receiving location's own fixed
+  // GST registration number - it never changes from one vendor's bill to
+  // the next, so it's configured once here same as any other Template
+  // static value, but it's read PDF-first at export time (see
+  // excel_export._link_override): a vendor that DOES print this
+  // consumer/buyer's GSTIN still wins, this static value only fills the
+  // gap when a particular bill states none at all (e.g. a GST-
+  // unregistered recipient, or a layout that just never prints it).
+  const isLocationGstReg = (sheet, col) => sheet === "Purchase Header" && col === "Location GST Reg. No.";
   const unmapped = (sheet) => (columns[sheet] || []).filter((c) =>
-    isServiceNo(sheet, c) || !(mapping[sheet] && mapping[sheet][c]));
+    isServiceNo(sheet, c) || isLocationGstReg(sheet, c) || !(mapping[sheet] && mapping[sheet][c]));
   const setVal = (sheet, col, val) => setValues((v) => ({ ...v, [sheet]: { ...v[sheet], [col]: val } }));
   const sourceOf = (sheet, col) => {
-    const base = isServiceNo(sheet, col) ? "Template" : ((sources[sheet] || {})[col] || "Template");
+    const base = (isServiceNo(sheet, col) || isLocationGstReg(sheet, col))
+      ? "Template" : ((sources[sheet] || {})[col] || "Template");
     const hasStatic = Boolean((values[sheet] || {})[col]);
     return base === "Template" && !hasStatic ? "None" : base;
   };
@@ -222,7 +232,15 @@ function TemplateEdit({ data, sources, editKey, user, onBack }) {
         <p className="hint">Enter static values for columns <b>not mapped</b> in Field Mapping. Mapped columns are filled from the invoice JSON and hidden here.</p>
       </div>
 
-      {(sheets || []).map((sheet) => {
+      {(sheets || [])
+        // SERVICE/EXPENSES never call Service First at all, so Reservation
+        // Entry has no real data source for either - every field in it
+        // would only ever be a meaningless static placeholder (Positive,
+        // Reservation Status, Qty. to Handle (Base), ...), never anything
+        // an actual invoice needs. Hidden entirely for these two types;
+        // PART still configures it exactly as before.
+        .filter((sheet) => !(sheet === "Reservation Entry" && ["SERVICE", "EXPENSES"].includes(invoiceType)))
+        .map((sheet) => {
         const added = addedFields[sheet] || [];
         // On load, only columns that already have a saved value (source
         // "Template") - blank/"None" columns stay hidden unless explicitly

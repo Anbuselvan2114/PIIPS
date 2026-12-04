@@ -254,6 +254,24 @@ def _link_override(sheet, col, inv, item):
             return doc_type
         if col == "No.":
             return doc_no
+        if col == "Location GST Reg. No.":
+            # This one receiving location's own GSTIN - PDF-read first
+            # (whichever of Buyer/Consignee GSTIN actually came off THIS
+            # vendor's bill - see invoice_schema.py/processor.py, which
+            # already cross-fills one from the other when only one
+            # position reads correctly), falling back to the Template's
+            # own static value (configured once per business location,
+            # see Template.jsx's isLocationGstReg) only when this
+            # particular bill states no GSTIN for this consumer at all
+            # (e.g. a GST-unregistered recipient) - that location's own
+            # registration number doesn't change from one bill to the
+            # next, so a fixed value is exactly right for a gap no PDF
+            # read could ever fill.
+            pdf_value = str(inv.get("buyer_gstin") or "").strip()
+            if pdf_value:
+                return pdf_value
+            static = (inv.get("_static") or {}).get("Purchase Header", {})
+            return static.get(col, "")
         if col == "Consignment Note No.":
             # BC's field is too short for the full SPRPUR/YYYY/MM/DD-NNNNN
             # buyer's order token (see buyer_order.py) - strip the constant
@@ -582,14 +600,24 @@ def field_source(sheet, col, mapping=None, invoice_type=None):
     return "Service First" if spec in sf_fields else "PDF"
 
 
-def required_fields_for_line_type(line_type):
+def required_fields_for_line_type(line_type, invoice_type=None):
     """REQUIRED_LINE_FIELDS plus the Type-conditional fields ("No." and
     "HSN/SAC Code" for an Item line; neither for a Charge (Item) line), for
     a given line's Type value. Used by both the mandatory-field gate and
     the Dashboard's per-invoice Fields drill-down, so they always agree on
     what's required.
+
+    An EXPENSES line is never Type "Item" (it's "G/L Account", or "Charge
+    (Item)" for a rounding/freight line) - the Type-conditional rule above
+    would otherwise never require "No." for one at all. EXPENSES has no
+    fixed template value for it like SERVICE does (see _EXPENSES_PDF_FIELDS)
+    - it's each line's own hand-written GL Code - so it's unconditionally
+    required there regardless of Type, on top of (not instead of) the
+    ordinary Type-conditional rule.
     Sample: required_fields_for_line_type('Item')"""
     extra = _LINE_TYPE_REQUIRED_FIELD.get((line_type or "").strip(), [])
+    if (invoice_type or "").strip().upper() == "EXPENSES" and "No." not in extra:
+        extra = extra + ["No."]
     return REQUIRED_LINE_FIELDS + extra
 
 
@@ -607,7 +635,7 @@ def _is_none_source(sheet, col, mapping):
 
 def _line_missing_fields(line, mapping=None, invoice_type=None):
     missing = set()
-    for f in required_fields_for_line_type(line.get("Type")):
+    for f in required_fields_for_line_type(line.get("Type"), invoice_type):
         if not _is_blank(line.get(f)):
             continue
         if _is_none_source("Purchase Line", f, mapping):
@@ -710,9 +738,13 @@ def missing_required_fields(header, lines, reservations=None, mapping=None, invo
 # Workbook generation
 # ---------------------------------------------------------------------------
 
-def _write_workbook(data, out_path):
+def _write_workbook(data, out_path, skip_sheets=None):
     """Write {sheet: {columns, rows}} to an xlsx, preserving the template's
-    title/header rows (or a fresh workbook if the template is missing)."""
+    title/header rows (or a fresh workbook if the template is missing).
+    `skip_sheets` (optional) drops a named tab entirely (e.g. "Reservation
+    Entry" for a SERVICE/EXPENSES batch, which never has one real row -
+    see build_workbook_from_sheets) rather than leaving it as an empty,
+    header-only tab."""
 
     if os.path.exists(TEMPLATE_PATH):
         wb = openpyxl.load_workbook(TEMPLATE_PATH)
@@ -720,8 +752,14 @@ def _write_workbook(data, out_path):
         wb = openpyxl.Workbook()
         default = wb.active
         for name in data.keys():
+            if name in (skip_sheets or ()):
+                continue
             wb.create_sheet(name)
         wb.remove(default)
+
+    for name in (skip_sheets or ()):
+        if name in wb.sheetnames:
+            wb.remove(wb[name])
 
     for ws in wb.worksheets:
         info = data.get(ws.title, {"columns": [], "rows": []})
@@ -816,10 +854,11 @@ def renumber_batch(sheet_data, start_doc_no=None, start_entry_no=None):
     return sheet_data
 
 
-def build_workbook_from_sheets(data, out_path):
+def build_workbook_from_sheets(data, out_path, skip_sheets=None):
     """Write a workbook from pre-built {sheet: {columns, rows}} (e.g. rows
-    read back from the database for a batch)."""
-    return _write_workbook(data, out_path)
+    read back from the database for a batch). `skip_sheets` - see
+    _write_workbook."""
+    return _write_workbook(data, out_path, skip_sheets=skip_sheets)
 
 
 def _prettify_report_column(name):

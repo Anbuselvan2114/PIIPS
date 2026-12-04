@@ -1866,9 +1866,13 @@ def download_batch(request: Request, batch: str, doc_no: Optional[str] = None, e
         import traceback
         traceback.print_exc()
 
+    # SERVICE/EXPENSES never have a real Reservation Entry row at all (see
+    # excel_export._write_workbook's own skip_sheets) - drop that tab
+    # entirely for their downloads instead of an always-empty one.
+    skip_sheets = {"Reservation Entry"} if database.batch_invoice_type(name) in ("SERVICE", "EXPENSES") else None
     safe = "".join(c for c in name if c.isalnum() or c in ("-", "_")) or "batch"
     out_path = os.path.join(tempfile.gettempdir(), f"{safe}.xlsx")
-    excel_export.build_workbook_from_sheets(sheet_data, out_path)
+    excel_export.build_workbook_from_sheets(sheet_data, out_path, skip_sheets=skip_sheets)
 
     return FileResponse(
         out_path,
@@ -1918,9 +1922,13 @@ def export_batch(batch: str, user_id: Optional[int] = None):
     if not sheet_data["Purchase Header"]["rows"]:
         raise HTTPException(status_code=404, detail=f"Batch '{name}' not found")
 
+    # SERVICE/EXPENSES never have a real Reservation Entry row at all (see
+    # excel_export._write_workbook's own skip_sheets) - drop that tab
+    # entirely for their downloads instead of an always-empty one.
+    skip_sheets = {"Reservation Entry"} if database.batch_invoice_type(name) in ("SERVICE", "EXPENSES") else None
     safe = "".join(c for c in name if c.isalnum() or c in ("-", "_")) or "batch"
     out_path = os.path.join(tempfile.gettempdir(), f"{safe}_export.xlsx")
-    excel_export.build_workbook_from_sheets(sheet_data, out_path)
+    excel_export.build_workbook_from_sheets(sheet_data, out_path, skip_sheets=skip_sheets)
 
     return FileResponse(
         out_path,

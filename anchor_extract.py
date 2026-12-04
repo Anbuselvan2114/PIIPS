@@ -20,6 +20,7 @@ import re
 RIGHT_FIELDS = {
     "Invoice No.": [
         "invoice no", "invoice number", "invoice #", "inv no", "bill no",
+        "billno",  # OCR drops the space between "Bill" and "NO" entirely - "bill no" above doesn't substring-match this
         "invioce no",  # genuine vendor-template typo seen on a real invoice, not an OCR artifact
         "invoice :",  # some vendors label it bare "Invoice :" with no "No."/"No" at all
         "invoice#",  # a vendor template with no space before the "#" - "invoice #" above doesn't substring-match this

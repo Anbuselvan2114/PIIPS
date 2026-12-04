@@ -396,6 +396,67 @@ def _is_eway_bill_page(page_text):
     return bool(_EWAY_BILL_TITLE_RE.search(page_text) and _EWAY_BILL_LAYOUT_RE.search(page_text))
 
 
+# A telecom-style "postpaid monthly statement" bundle (Bharti Airtel's own
+# EXPENSES template, e.g.) packages several physically different pages
+# into one PDF around its one real GST tax invoice page: a cover summary
+# page ("POSTPAID Wi-Fi MONTHLY STATEMENT" - Total Amount Payable/Due
+# Date, with its OWN "This Month's Charges Summary" table - the real per-
+# connection line item, see telecom_statement.py), a Bills & Payments
+# history page (plus unrelated ad content, nothing useful at all), and a
+# granular charges-in-detail page (whose OWN footer carries the Seller's
+# GSTIN - "GST registration no:...", see telecom_statement.py again) -
+# none of which are the invoice itself, just a wrapper/trailer around it.
+# Only the "FIXEDLINE AND WI-FI SERVICES"/"Original Copy for Recipient"
+# tax invoice page in between is trusted for header fields (Seller/Buyer/
+# GSTIN/Bill No/Dated/Address) via the ordinary generic extraction - the
+# cover/detail pages' own guesses at those would only corrupt them (e.g.
+# the cover page's own running header mistaken for the Seller Name, or
+# the detail page's own bare HSN-only table row - no description at all -
+# overriding the cover page's richer per-connection one) - so only their
+# raw TEXT is kept, for telecom_statement.py's own small dedicated
+# parsers to each find their one real fact in, never their generic
+# Fields/Items. The history/ad page contributes nothing at all, not even
+# text. Keyed on each page's own distinctive heading, same content-based
+# approach as _is_eway_bill_page, not a hardcoded page number - a future
+# month's statement may not always be exactly 4 pages, nor in the same
+# order.
+_TEXT_ONLY_PAGE_RE = re.compile(
+    # "P" misprints as "F" in this bill's own template on some pages (its
+    # cover page literally renders "FOSTPAID..." - confirmed on the real
+    # PDF, not an OCR artifact), and OCR commonly drops the space between
+    # adjacent words entirely ("MONTHLYSTATEMENT") - `\s*` throughout
+    # tolerates that without loosening anything a real space wouldn't
+    # already match.
+    r"[pf]ostpaid\s*wi-?fi\s*monthly\s*statement"
+    r"|your\s*charges\s*in\s*detail",
+    re.IGNORECASE,
+)
+
+_PURE_WRAPPER_RE = re.compile(
+    r"bills\s*&\s*payments\s*summary",
+    re.IGNORECASE,
+)
+
+
+def _is_text_only_page(page_text):
+    """True when a page is a postpaid-statement bundle's own cover or
+    charges-in-detail page (see note above) - its raw text is still kept
+    (for telecom_statement.py's own small dedicated parsers), but never
+    its Fields/Items."""
+    if not page_text:
+        return False
+    return bool(_TEXT_ONLY_PAGE_RE.search(page_text))
+
+
+def _is_pure_wrapper_page(page_text):
+    """True when a page is a postpaid-statement bundle's own history/ad
+    or charges-in-detail page (see note above) - contributes nothing at
+    all, not even text."""
+    if not page_text:
+        return False
+    return bool(_PURE_WRAPPER_RE.search(page_text))
+
+
 class OCREngine:
 
     _ocr = None
@@ -1821,9 +1882,21 @@ class OCREngine:
             # as if it were a duplicate, leaving the whole invoice with no
             # fields/items/text at all (format detection then fails with no
             # seller GSTIN to key off).
+            #
+            # Same gap when only a "DUPLICATE FOR TRANSPORTER"-style copy
+            # was ever actually uploaded at all (the accounts team only
+            # received that one page, not the vendor's own "Original for
+            # Recipient" page) - `bool(groups)` guards this exactly like
+            # the e-way bill fold-in just below: only skipped once an
+            # earlier page has ALREADY opened a group (so this one really
+            # is a redundant extra copy of data already captured); with
+            # nothing preceding it, it's processed as an ordinary page
+            # instead; same reasoning either way - never discard the only
+            # real data this file has.
             page_text = page.get("Text", "") or ""
             if (
-                re.search(
+                bool(groups)
+                and re.search(
                     r"(duplicate|triplicate|quadruplicate)\s+(for|copy)"
                     r"|transporter'?s?\s+copy|extra\s+copy",
                     page_text,
@@ -1848,9 +1921,25 @@ class OCREngine:
             # attach to, so it's processed as an ordinary page instead.
             is_eway_bill_page = bool(groups) and _is_eway_bill_page(page_text)
 
+            # A postpaid-statement bundle's own cover/history/detail pages
+            # (see _is_text_only_page/_is_pure_wrapper_page) - never the
+            # real invoice, just a wrapper/trailer around it. Folded into
+            # the SAME group as the e-way bill page is (page_end still
+            # spans it, so the PDF viewer/download still shows the WHOLE
+            # uploaded file, not just its one real invoice page) - only
+            # its own fields/items are skipped below (and the pure-
+            # wrapper page's text too). A file uploaded with ONLY the real
+            # invoice page (or that page plus one wrapper page) has no
+            # page matching either of these at all, so it's unaffected -
+            # content-keyed, not a hardcoded page position.
+            is_text_only_page = _is_text_only_page(page_text)
+            is_pure_wrapper_page = _is_pure_wrapper_page(page_text)
+            is_any_wrapper_page = is_text_only_page or is_pure_wrapper_page
+
             if not groups:
                 groups.append(_new_group())
-            elif (not is_eway_bill_page and page_invoice_no and groups[-1]["invoice_no"]
+            elif (not is_eway_bill_page and not is_any_wrapper_page and page_invoice_no
+                    and groups[-1]["invoice_no"]
                     and _invoice_no_differs(page_invoice_no, groups[-1]["invoice_no"])):
                 groups.append(_new_group())
 
@@ -1859,7 +1948,16 @@ class OCREngine:
                 group["page_start"] = page_no
             group["page_end"] = page_no
 
-            if is_eway_bill_page:
+            if is_eway_bill_page or is_pure_wrapper_page:
+                continue
+
+            if is_text_only_page:
+                # Its own Fields/Items are never trustworthy (see note
+                # above) - but its raw text still goes into the group (the
+                # ONLY path below it reaches), for telecom_statement.py to
+                # later find its own one real fact in.
+                if page.get("Text"):
+                    group["text"].append(page["Text"])
                 continue
 
             if page_invoice_no:
@@ -2798,7 +2896,18 @@ class OCREngine:
                       "verified by", "seal and signature",
                       "system generated invoice", "pan card", "aadhar card",
                       "call status", "subject to", "jurisdiction",
-                      "upi id")
+                      "upi id",
+                      # Supreme Computers' own standard terms-and-conditions
+                      # footer ("Received the products in good condition ...
+                      # Goods once sold cannot be taken back or exchanged.
+                      # Invoice once made cannot be Modified or cancelled.")
+                      # sits directly below the table's own "Total" row with
+                      # no leading serial, so without these it glues onto
+                      # the LAST real item's Description instead of being
+                      # recognized as page furniture - same failure shape
+                      # as every other vendor's own footer block above.
+                      "received the products", "goods once sold",
+                      "cannot be modified or cancelled", "penal interest")
 
 
         def _strip_currency(value):
@@ -4076,7 +4185,30 @@ class OCREngine:
                         if is_number(t.replace(",", "")):
                             return clean_number(t)
                         v = number_with_unit(t)
-                        return v if v is not None else leading_number(t)
+                        if v is not None:
+                            return v
+                        v = leading_number(t)
+                        if v is not None:
+                            return v
+                        # "Less : Rounding Off (-)0.10" - a parenthetical
+                        # "(-)" immediately before the number is Indian-
+                        # invoice shorthand for a negative/deduction amount
+                        # (same idea as a trailing "/-" meaning "only",
+                        # already handled by _strip_currency for an
+                        # ordinary positive amount) - tried only as the
+                        # very last resort, once every ordinary positive-
+                        # number parse above has already failed, so it can
+                        # never turn a genuine positive amount negative by
+                        # mistake. Without this, a charge line shaped like
+                        # this has no Amount at all, failing the mandatory-
+                        # field gate and routing the whole invoice to NEW
+                        # TEMPLATE over a rounding adjustment worth a few
+                        # paise.
+                        m = re.match(r"^\(-\)\s*([\d,]+(?:\.\d+)?)$", t)
+                        if m:
+                            n = clean_number(m.group(1))
+                            return -n if n is not None else None
+                        return None
 
                     amt = None
                     if value_cols and "Amount" in value_cols:
@@ -4370,6 +4502,24 @@ class OCREngine:
                     item["Quantity"] = 1
                 if item.get("Rate") is None:
                     item["Rate"] = item["Amount"]
+
+            # A genuine Item line (not a charge) with no Quantity cell read
+            # at all - some vendor layouts (Supreme Computers, e.g.) print
+            # only a bare unit word ("Nos.") with no leading quantity
+            # figure when it's a single unit, relying on that alone rather
+            # than ever printing "1". Only inferred when the invoice's own
+            # arithmetic already proves it: Rate and Amount both present
+            # and EQUAL is only possible at Quantity 1 (Rate * Qty =
+            # Amount) - derived from the PDF's own stated numbers, not a
+            # guessed constant, so it can never contradict what's actually
+            # printed.
+            elif (
+                item.get("Quantity") is None
+                and item.get("Rate") is not None
+                and item.get("Amount") is not None
+                and item["Rate"] == item["Amount"]
+            ):
+                item["Quantity"] = 1
 
         return items
 

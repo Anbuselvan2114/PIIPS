@@ -32,7 +32,9 @@ from datetime import datetime
 
 import extract_worker
 from ocr_engine import OCREngine
-from invoice_schema import build_invoice_json, resolve_payment_terms, add_days_to_date
+from invoice_schema import (
+    build_invoice_json, resolve_payment_terms, add_days_to_date, _normalize_date,
+)
 from format_model import FormatModel
 import template_store
 import service_api
@@ -488,6 +490,15 @@ class JobManager:
                 data["Due_Date"] = add_days_to_date(
                     data.get("invoice_date", ""), terms_days
                 )
+                # EXPENSES: a telecom/utility statement's own stated Due
+                # Date (see invoice_schema.py's "_stated_due_date") is the
+                # vendor's own real due date, not a guess from assumed/
+                # default payment terms - read it directly instead of
+                # computing one whenever it's actually present.
+                if ctx["invoice_type"] == "EXPENSES":
+                    stated_due = _normalize_date(data.get("_stated_due_date", ""))
+                    if stated_due:
+                        data["Due_Date"] = stated_due
 
                 for it in data.get("items", []):
                     line_no = it.get("Line_No", "")
@@ -852,6 +863,74 @@ class JobManager:
                                     data["Nav_VendorCode"] = filename_vendor_code
                                     data["Pay_to_Vendor_No"] = filename_vendor_code
                                     data["vendor_code_doubtful"] = False
+
+                                # EXPENSES has no genuine separate Ship-to
+                                # party at all - a recurring account bill
+                                # (telecom, electricity, ...) is always
+                                # billed AND "shipped" to the same one
+                                # consumer, with no physical goods shipment
+                                # to a different site - unlike PART/SERVICE,
+                                # which still keep anchor_extract.py's own
+                                # read whenever a layout genuinely has one.
+                                # Overridden unconditionally (not just when
+                                # blank) because these layouts' own stray
+                                # "Consignee"-labelled text almost always
+                                # anchors onto something else entirely by
+                                # mistake (unrelated section headings/labels
+                                # elsewhere on the page - e.g. Airtel's own
+                                # "Registered, Account, Account No" and
+                                # TANGEDCO's own "Distribution Habibula
+                                # Road, rvie Connection Number" instead of a
+                                # real Ship-to Address), never a genuine
+                                # second party - trusting that misread text
+                                # over the already-correct Buyer fields
+                                # would only make it worse, not better.
+                                #
+                                # GSTIN/State are deliberately NOT included
+                                # here - both are read by their own, far more
+                                # reliable mechanisms (GSTIN by its fixed,
+                                # validated 15-character shape; State mostly
+                                # derived straight from that GSTIN, or from a
+                                # cleanly labelled "State:" row) rather than
+                                # the same fragile free-text grid-position
+                                # reading Name/Address/City are - Airtel's
+                                # own Consignee GSTIN already reads correctly
+                                # on its own (33AABCP8005C2ZZ), and blindly
+                                # mirroring Buyer GSTIN here (blank, on a
+                                # layout where only the CONSIGNEE position
+                                # happens to carry it) would silently wipe
+                                # out an already-correct value instead of
+                                # fixing a wrong one.
+                                if invoice_type == "EXPENSES":
+                                    data["consignee_name"] = data.get("buyer_name", "")
+                                    data["consignee_address1"] = data.get("buyer_address1", "")
+                                    data["consignee_address2"] = data.get("buyer_address2", "")
+                                    # No separate "buyer_city" field exists
+                                    # to copy from (city is only ever
+                                    # derived FROM an address, and that
+                                    # derivation is invoice_schema.py's own
+                                    # internal helper, not available here) -
+                                    # blanked rather than left as whatever
+                                    # unreliable text was read, consistent
+                                    # with every other field overridden here.
+                                    data["consignee_city"] = ""
+                                    data["Ship_to_Post_Code"] = data.get("buyer_pincode", "")
+                                    # "Location GST Reg. No." (the ONLY
+                                    # column mapped to buyer_gstin - see
+                                    # excel_export.load_mapping) is this
+                                    # same single consumer's own GSTIN, same
+                                    # idea as Name/Address above - but an
+                                    # EMPTY-only fallback, not an
+                                    # unconditional mirror like those: unlike
+                                    # Name/Address, buyer_gstin's own
+                                    # anchor_extract.py read is sometimes
+                                    # already correct on its own (just not on
+                                    # THIS layout, where only the CONSIGNEE
+                                    # position happens to carry it) - filling
+                                    # it only when genuinely blank can never
+                                    # wipe out an already-right value.
+                                    if not str(data.get("buyer_gstin") or "").strip():
+                                        data["buyer_gstin"] = data.get("consignee_gstin", "")
 
                                 # EXPENSES (split off SERVICE - see
                                 # database.INVOICE_TYPE_VALUES) has no fixed
@@ -1395,9 +1474,16 @@ class JobManager:
             # workflow — Buyer Order Entry — and can't have real Reservation
             # Entry data without a PO to look up in SF in the first place),
             # NEW TEMPLATE (unrecognized format — nothing to check until
-            # it's trained), and DUPLICATE (already-processed invoice,
+            # it's trained), DUPLICATE (already-processed invoice,
             # parked purely for visibility - its own data completeness is
-            # irrelevant, the real copy elsewhere is what matters).
+            # irrelevant, the real copy elsewhere is what matters), and G/L
+            # CODE DOESN'T EXIST (EXPENSES only - its own GL-Code-specific
+            # check already ran above and is final; every item's "No." is
+            # deliberately left blank for this status, same reason BUYER
+            # ORDER NO DOESN'T EXIST is excluded here - without this
+            # exclusion this generic gate would immediately reclassify it
+            # as NEW TEMPLATE/DATA MISMATCH on that same blank "No.",
+            # masking the real GL-Code-specific reason with a generic one).
             # A SERVICE invoice with a missing/doubtful NAV vendor code is
             # NOT excluded here (it's set to the ordinary DATA MISMATCH
             # status above, not its own status) - it still DOES park
@@ -1434,6 +1520,7 @@ class JobManager:
             for i, group in enumerate(grouped["groups"]):
                 if tracker["statuses"][i] in (
                     "BUYER ORDER NO DOESN'T EXIST", "NEW TEMPLATE", "DUPLICATE",
+                    "G/L CODE DOESN'T EXIST",
                 ):
                     continue
                 # InvoiceNo is a mandatory column but lives outside the

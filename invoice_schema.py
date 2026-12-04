@@ -85,15 +85,16 @@ def _normalize_date(value):
 
     value = value.strip()
 
-    # dd-Mon-yy  or  dd-Mon-yyyy (the day-month separator is optional, not
-    # just tolerant of different characters - an informal invoice
-    # sometimes glues them with no gap at all, e.g. "14July.26"). Also
-    # tolerates en/em dashes (–/—) as separators - some invoice
-    # templates print dates as "8 – Oct - 2026" using real dash
+    # dd-Mon-yy  or  dd-Mon-yyyy (BOTH the day-month AND month-year
+    # separators are optional, not just tolerant of different characters -
+    # an informal invoice sometimes glues them with no gap at all, e.g.
+    # "14July.26", or "24 Nov2026" with a space before the month but none
+    # after it). Also tolerates en/em dashes (–/—) as separators - some
+    # invoice templates print dates as "8 – Oct - 2026" using real dash
     # typography, not a plain hyphen, same as that template's addresses
     # ("Chennai – 600002").
     match = re.match(
-        r"(\d{1,2})[-/.–— ]*([A-Za-z0]{3,})[-/.–— ]+(\d{2,4})",
+        r"(\d{1,2})[-/.–— ]*([A-Za-z0]{3,})[-/.–— ]*(\d{2,4})",
         value
     )
 
@@ -1249,6 +1250,20 @@ def build_invoice_json(result, pdf_path=""):
     ocr_items = result.get("Items", [])
     tax_total = result.get("TaxSummary", [])
 
+    # A telecom/utility "charges summary" statement (see telecom_statement.py)
+    # states the Seller's own GSTIN in its charges-in-detail page footer, not
+    # at its ordinary Seller GSTIN position at all - tried only once the
+    # ordinary anchor comes up empty, so it can never override a genuine
+    # letterhead GSTIN read on an ordinary invoice. Computed once, up front,
+    # so every use of "Seller GSTIN/UIN" below (state-code derivation, the
+    # buyer/consignee de-dup check, the no-GST-charged check) agrees with
+    # the final seller_gstin the invoice actually gets.
+    seller_gstin_raw = fields.get("Seller GSTIN/UIN", "") or ""
+    if not seller_gstin_raw:
+        seller_gstin_raw = telecom_statement.find_statement_seller_gstin(
+            result.get("Text", "")
+        )
+
     # ---- parties ---------------------------------------------------------
 
     seller_state_name, seller_state_code = _parse_state(
@@ -1270,7 +1285,7 @@ def build_invoice_json(result, pdf_path=""):
         return g[:2] if len(g) >= 2 and g[:2].isdigit() else ""
 
     if not seller_state_code:
-        seller_state_code = _state_from_gstin(fields.get("Seller GSTIN/UIN", ""))
+        seller_state_code = _state_from_gstin(seller_gstin_raw)
     if not buyer_state_code:
         buyer_state_code = _state_from_gstin(fields.get("Buyer GSTIN/UIN", ""))
     if not consignee_state_code:
@@ -1364,6 +1379,23 @@ def build_invoice_json(result, pdf_path=""):
     seller_pin = _pincode(seller_addr, seller_a1, seller_a2)
     buyer_pin = _pincode(buyer_addr)
     consignee_pin = _pincode(consignee_addr)
+
+    # A utility bill's real street address sits under its own "Distribution"
+    # field instead of any ordinary address label (see telecom_statement.py)
+    # - anchor_extract.py's own read above is always some unrelated grid
+    # cell by mistake (e.g. TANGEDCO's own garbled "Distribution Habibula
+    # Road, rvie Connection Number"). Overridden unconditionally once found,
+    # not just when blank, for the same reason the Buyer/Seller Name
+    # overrides elsewhere in this function are - the existing read is
+    # actively wrong, not merely absent. No reliable second address line or
+    # pincode exists anywhere on this bill family, so both are left blank
+    # rather than keep whatever unrelated text was read for them.
+    utility_distribution_addr = telecom_statement.find_utility_distribution_address(
+        result.get("Text", "")
+    )
+    if utility_distribution_addr:
+        buyer_a1, buyer_a2 = utility_distribution_addr, ""
+        buyer_pin = ""
 
     # A PIN code the party's own address block lost (a bare "110092" line
     # under the letterhead, or none printed there at all) is still read off
@@ -1484,7 +1516,7 @@ def build_invoice_json(result, pdf_path=""):
     # GSTINs on the page are the buyer's — leave the field blank rather than
     # record a wrong Vendor GST Reg. No.
     _ng = lambda g: re.sub(r"[^A-Z0-9]", "", (g or "").upper())
-    seller_gstin_v = fields.get("Seller GSTIN/UIN", "") or ""
+    seller_gstin_v = seller_gstin_raw
     if seller_gstin_v and _ng(seller_gstin_v) in {
         _ng(fields.get("Buyer GSTIN/UIN")), _ng(fields.get("Consignee GSTIN/UIN"))
     } - {""}:
@@ -1528,7 +1560,7 @@ def build_invoice_json(result, pdf_path=""):
     has_case_id_column = "case id" in (result.get("Text", "") or "").lower()
 
     no_gst_charged = (
-        not str(fields.get("Seller GSTIN/UIN", "") or "").strip()
+        not str(seller_gstin_raw or "").strip()
         and _tax_amount(tax_total) is None
         and _gst_amount_from_text(result.get("Text", "")) is None
         and not rate
@@ -1682,6 +1714,12 @@ def build_invoice_json(result, pdf_path=""):
             result.get("Text", "")
         )
         if summary_items:
+            # The real charges table's own HSN/SAC code (see
+            # telecom_statement.find_statement_hsn) - this "This Month's
+            # Charges Summary" cover-page table itself has no HSN column at
+            # all, so it's seeded here from the statement's own standalone
+            # caption instead of being left blank on every fallback item.
+            summary_hsn = telecom_statement.find_statement_hsn(result.get("Text", ""))
             items = []
             for i, sit in enumerate(summary_items, start=1):
                 qty = sit["quantity"]
@@ -1689,7 +1727,7 @@ def build_invoice_json(result, pdf_path=""):
                 items.append({
                     "sl_no": i,
                     "Description": sit["description"],
-                    "hsn": "",
+                    "hsn": summary_hsn,
                     "rate": _money(amt / qty) if qty else _money(amt),
                     "Unit": "",
                     "discount": "",
@@ -1707,10 +1745,55 @@ def build_invoice_json(result, pdf_path=""):
                         f"Service {summary_rate:g}%" if summary_rate else ""
                     ),
                     "PartSpecification": sit["description"],
-                    "ProductNo": "",
+                    # "HSN/SAC Code" (Excel export) is mapped from
+                    # ProductNo, not "hsn" - both set the same way here.
+                    "ProductNo": summary_hsn,
                     "HSN_Type": "Goods",
                     "Nav_Item_No": "",
                 })
+
+    # A utility "Consumer" bill (TANGEDCO's own electricity bill, e.g. -
+    # see telecom_statement.py) prints its real charges as TWO unrelated
+    # tables side-by-side at the same row positions (a Security Deposit
+    # summary box to the left, the actual Particulars/HSN/Amount table to
+    # the right) - there is no reliable way to separate the two generically
+    # (see ocr_engine.py's own table-column logic), so whatever the
+    # ordinary item loop above found is unusably polluted (e.g. "SECURITY
+    # DEPOSIT Energy Charges" / "Balance as on 01-04-2025 ... Fixed
+    # Charges" as two item Descriptions). Only trusted once this bill
+    # family is already confirmed by its own "Consumer" heading (same
+    # marker buyer_name_v's own override above keys on) - never fires for
+    # an ordinary vendor invoice that happens to print "Bill Amount"
+    # somewhere in an unrelated footer. Replaces the item table entirely
+    # with the ONE real line this header itself already states cleanly:
+    # the bill's own quick-pay total - deliberately not attempting to
+    # reconcile a GST % against that unreadable table either.
+    if telecom_statement.find_utility_consumer_name(result.get("Text", "")):
+        bill_amount = telecom_statement.find_utility_bill_amount(result.get("Text", ""))
+        if bill_amount is not None:
+            items = [{
+                "sl_no": 1,
+                "Description": "Bill Amount",
+                "hsn": "",
+                "rate": _money(bill_amount),
+                "Unit": "",
+                "discount": "",
+                "amount": _money(bill_amount),
+                "Document No.": "",
+                "Type": "Item",
+                "_charge": False,
+                "Line_No": 10000,
+                "PurchaseOrderNo": order_no.lower(),
+                "Quantity": 1.0,
+                "Amount": bill_amount,
+                "GST_Base_Amount": bill_amount,
+                "TaxPercentage": "",
+                "HSN_Percentage_Description": "",
+                "PartSpecification": "Bill Amount",
+                "ProductNo": "",
+                "HSN_Type": "Goods",
+                "Nav_Item_No": "",
+            }]
 
     # ---- Freight/courier GST %: reconcile against the invoice's own
     # stated tax amount, not just what's printed on the charge line's own
@@ -1765,6 +1848,18 @@ def build_invoice_json(result, pdf_path=""):
     # Consignee / Ship-to falls back to Buyer / Bill-to when the PDF has no
     # separate consignee block (item 12).
     buyer_name_v = fields.get("Buyer Name", "")
+    # A utility bill calls its buyer the "Consumer" and states the name on
+    # its own dedicated row (see telecom_statement.py) - no ordinary label
+    # anchor ever claims that row at all, so whatever OTHER field happens
+    # to sit first on the SAME visual row (e.g. TANGEDCO's own "Circle")
+    # gets wrongly read as the Buyer Name instead. An unconditional
+    # override once that heading is actually found, not just an empty-
+    # field fallback - the wrong value above is never actually empty.
+    utility_consumer_name = telecom_statement.find_utility_consumer_name(
+        result.get("Text", "")
+    )
+    if utility_consumer_name:
+        buyer_name_v = utility_consumer_name
     buyer_gstin_v = fields.get("Buyer GSTIN/UIN", "")
     consignee_name_v = fields.get("Consignee Name", "")
     consignee_gstin_v = fields.get("Consignee GSTIN/UIN", "")
@@ -1796,11 +1891,28 @@ def build_invoice_json(result, pdf_path=""):
 
     invoice_no_v = _TRAILING_DATE_RE.sub("", fields.get("Invoice No.", "") or "").strip()
     if not invoice_no_v:
+        # A utility bill's own REAL invoice number, squashed onto a grid
+        # row with no separators at all (see telecom_statement.py) - tried
+        # before the bare handwritten reference below, since this is the
+        # vendor's own genuine invoice number, not an internal tracking
+        # code, when both happen to be present on the same page.
+        invoice_no_v = telecom_statement.find_utility_invoice_no(result.get("Text", ""))
+    if not invoice_no_v:
         # Some telecom/utility statements print their own invoice
         # reference as a bare, unlabeled code (see telecom_statement.py) -
-        # only tried once the ordinary labelled "Invoice No." anchor has
-        # come up completely empty.
+        # only tried once the ordinary labelled "Invoice No." anchor AND
+        # the utility grid-row fallback above have both come up empty.
         invoice_no_v = telecom_statement.find_statement_invoice_no(result.get("Text", ""))
+
+    # A telecom/utility "charges summary" statement (see telecom_statement.py)
+    # states its real Seller Name inside a stock legal sentence instead of
+    # its ordinary letterhead position - tried only once that sentence is
+    # actually found, so it can never override a genuine letterhead read on
+    # an ordinary invoice.
+    seller_name_v = (
+        telecom_statement.find_statement_seller_name(result.get("Text", ""))
+        or fields.get("Seller Name", "")
+    )
 
     data = {
         "invoice_no": invoice_no_v,
@@ -1814,7 +1926,7 @@ def build_invoice_json(result, pdf_path=""):
         "buyer_order_no": order_no,
         "buyer_order_doubtful": buyer_order_doubtful,
         "amount_in_words": fields.get("Amount Chargeable (in words)", ""),
-        "seller_name": fields.get("Seller Name", ""),
+        "seller_name": seller_name_v,
         "seller_gstin": seller_gstin_v,
         "seller_state": seller_state_name,
         "payment_terms_code": fields.get("Mode/Terms of Payment", ""),
@@ -1838,7 +1950,7 @@ def build_invoice_json(result, pdf_path=""):
         "seller_address2": seller_a2,
         "Pay_to_Address1": seller_a1,
         "Pay_to_Address2": seller_a2,
-        "Pay_to_Name": fields.get("Seller Name", ""),
+        "Pay_to_Name": seller_name_v,
         "Due_Date": "",
         "consignee_city": consignee_city,
         "buyer_state_GST_code": buyer_state_code,
@@ -1857,6 +1969,14 @@ def build_invoice_json(result, pdf_path=""):
         # Hand-written GL Code(s) (see gl_code.py) - processor.py's SERVICE
         # branch distributes these onto data["items"]; unused for PART.
         "_gl_codes": gl_codes,
+        # A telecom/utility statement's own stated Due Date (see
+        # telecom_statement.py) - processor.py's EXPENSES branch overrides
+        # its own computed-from-payment-terms Due_Date with this when
+        # present, since it's the vendor's own stated date, not a 30-day
+        # default guess; unused for PART/SERVICE.
+        "_stated_due_date": telecom_statement.find_statement_due_date(
+            result.get("Text", "")
+        ),
         "Location_Code": "",
         "Location_State_Code": "",
         "GST_Order_Address_State": "",

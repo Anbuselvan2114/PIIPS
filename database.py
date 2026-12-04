@@ -1276,6 +1276,29 @@ def is_batch_locked(batch_name):
         conn.close()
 
 
+def batch_invoice_type(batch_name):
+    """This batch's own invoice type ('PART'/'SERVICE'/'EXPENSES'), or None
+    if the batch has no rows at all. A batch is always one single invoice
+    type - minted per <Entity>\\<InvoiceType>\\<Name> template key (see
+    processor.py's _batch_name_for) - so one row is all there ever is.
+    Sample: batch_invoice_type('PIIPS_Batch_20260722_101500_PT_EXPENSES_Services_Chennai')
+        -> 'EXPENSES'"""
+    ensure_menu_schema()
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT TOP 1 it.InvoiceTypeName FROM dbo.tbl_Purchase_Tracker pt "
+            "JOIN dbo.tbl_InvoiceType it ON it.InvoiceTypeId = pt.InvoiceTypeID "
+            "WHERE pt.BatchName = ?",
+            batch_name,
+        )
+        row = cur.fetchone()
+        return row[0] if row else None
+    finally:
+        conn.close()
+
+
 def mark_batch_downloaded(batch_name, user_id=None, doc_no=None, entry_no=None):
     """Record that a batch's Excel was just downloaded (for the Dashboard's
     Batch Status column - see list_batches). Upserts one row per batch.
@@ -3393,7 +3416,8 @@ def get_invoice_field_check(header_id):
                  # than hiding the row outright.
                  "fields": with_hsn_fields(ln, with_nav_part_description(ln, field_rows(
                      "Purchase Line",
-                     [f for f in excel_export.required_fields_for_line_type(ln.get("Type"))
+                     [f for f in excel_export.required_fields_for_line_type(
+                         ln.get("Type"), invoice_type_actual if is_service else None)
                       if f != "HSN/SAC Code"],
                      ln)))}
                 for i, ln in enumerate(line_rows)
