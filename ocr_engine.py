@@ -3041,6 +3041,16 @@ class OCREngine:
                     col = min(value_cols, key=lambda c: abs(w["x"] - value_cols[c]))
                     if col in ("GST", "IGST"):
                         continue
+                    # Discount/Warranty are tracked only as partition
+                    # anchors (see detect_table_columns/extract_items'
+                    # own identical exclusion), never a real output field -
+                    # a non-numeric Warranty value ("Direct", "On-site",
+                    # a warranty serial number) would otherwise survive
+                    # every check below and leak into the description on
+                    # a wrapped continuation row, the same bleed already
+                    # fixed for a row's own first/primary line.
+                    if col in ("Discount", "Warranty"):
+                        continue
                     # A value that OCR glued to its own unit ("20.00 Nos",
                     # "398.31Nos") is still a leaked Quantity/Rate/Amount
                     # figure, not description text - is_number(t) alone
@@ -3093,7 +3103,8 @@ class OCREngine:
         value_cols = {
             key: columns[key]
             for key in ("SI", "Description", "HSN", "Quantity", "Rate",
-                        "Per", "Amount", "Discount", "IGST", "GST", "Total")
+                        "Per", "Amount", "Discount", "IGST", "GST", "Total",
+                        "Warranty")
             if columns and key in columns
         }
 
@@ -3656,11 +3667,15 @@ class OCREngine:
                     if any(k in lower for k in EXCLUDE_KW):
                         last_peelable_addition = None
                         continue
-                    cont = desc
-                    for w in cont_words:
-                        t = w["text"].strip()
-                        if t and not is_unit(t) and not is_number(t):
-                            cont += " " + t
+                    # descriptive_text (not a plain is_unit/is_number
+                    # filter) so a word sitting under a recognised but
+                    # unwanted column - Warranty, GST, IGST - is dropped
+                    # here too, the same as it already is for every OTHER
+                    # continuation-line path that calls it (e.g. Supreme
+                    # Computers' own "Direct"/"Warranty <code>" Warranty-
+                    # column values no longer bleed into the Description).
+                    extra = descriptive_text(cont_words)
+                    cont = (desc + " " + extra).strip() if extra else desc
                     cont = cont.strip()
                     # OCR often splits a size like "8GB" into a stray "8"
                     # (mistaken for a serial) + "GB..."; reattach the digit
@@ -4045,8 +4060,26 @@ class OCREngine:
                         if col == "Total":
                             continue
 
-                        # Numbers under other columns (e.g. discount) are
-                        # ignored; free text becomes description.
+                        # Discount/Warranty are tracked only as partition
+                        # anchors (see detect_table_columns), never read
+                        # back as a field of their own - discarded
+                        # unconditionally, not just when numeric. A
+                        # Discount cell's own "0 %" never parses as a
+                        # plain number (the "%" and the space both defeat
+                        # is_number()), so without this it fell through
+                        # to the generic "free text becomes description"
+                        # case below anyway; Warranty's own value
+                        # ("Direct", "On-site", ...) is never numeric at
+                        # all, so it ALWAYS fell through there before this
+                        # column even existed - e.g. Supreme Computers'
+                        # own "GSAY0128Grandstream GWN7660E AX3000 Wi-Fi
+                        # Direct 0 % 6 AP Warranty 35B04F0685" bled in
+                        # both this way.
+                        if col in ("Discount", "Warranty"):
+                            continue
+
+                        # Numbers under other columns are ignored; free
+                        # text becomes description.
                         if not is_number(txt):
                             current_item["Description"] += " " + txt
 
@@ -4568,6 +4601,7 @@ class OCREngine:
             "sgst",
             "total",
             "price",
+            "warranty",
         ]
 
         def _is_data_tok(t):
@@ -4680,6 +4714,19 @@ class OCREngine:
 
             elif "disc" in txt:
                 columns["Discount"] = x
+
+            elif "warranty" in txt:
+                # A non-numeric column (e.g. Supreme Computers' own
+                # "Warranty" column, valued "Direct"/"On-site" per row) -
+                # kept only as a partition anchor (see extract_items'
+                # value_cols, same idea as IGST/CGST/SGST below) so its own
+                # value never bleeds into the item's Description the way
+                # "GSAY0128Grandstream GWN7660E AX3000 Wi-Fi Direct 0 % 6
+                # AP Warranty 35B04F0685" did - nothing here ever reads
+                # the Warranty column's own value out, it's dropped
+                # entirely, the same as any other recognized-but-unused
+                # column (IGST/CGST/SGST) already is.
+                columns["Warranty"] = x
 
             elif "taxable" in txt:
                 # Pre-tax base amount; authoritative Amount column.
