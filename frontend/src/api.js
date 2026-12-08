@@ -310,6 +310,21 @@ export const exportBatchFile = async (batch, userId) => {
   return { blob, filename: match ? match[1] : `${batch}_export.xlsx` };
 };
 
+// Super Admin only - soft-deletes one batch (marks its tracker rows
+// deleted rather than removing any record - see database.soft_delete_batch).
+export const deleteBatch = (batch, user_id) =>
+  request("/api/batches/delete", {
+    method: "POST",
+    body: JSON.stringify({ batch, user_id }),
+  });
+
+// Super Admin only - soft-deletes every batch currently on the Dashboard.
+export const deleteAllBatches = (user_id) =>
+  request("/api/batches/delete-all", {
+    method: "POST",
+    body: JSON.stringify({ user_id }),
+  });
+
 // Super Admin only - the Reports menu. Each report runs a parameterless
 // stored procedure server-side (see database.REPORTS/run_report); this
 // file never knows a report's own columns, just passes its key through.

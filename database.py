@@ -4424,6 +4424,17 @@ _MENU_TABLE_DDL = [
     "ALTER TABLE dbo.tbl_Purchase_Tracker ADD RejectedByID INT NULL",
     "IF COL_LENGTH('dbo.tbl_Purchase_Tracker','RejectedDatetime') IS NULL "
     "ALTER TABLE dbo.tbl_Purchase_Tracker ADD RejectedDatetime DATETIME NULL",
+    # Soft-delete a whole batch (Dashboard's per-batch trash icon / "Delete
+    # All" button, Super Admin only) - marks every tracker row under that
+    # BatchName rather than removing any record. usp_ListBatches excludes
+    # these from the Dashboard entirely; nothing else reads IsDeleted, so a
+    # deleted batch's rows stay exactly as they were for audit purposes.
+    "IF COL_LENGTH('dbo.tbl_Purchase_Tracker','IsDeleted') IS NULL "
+    "ALTER TABLE dbo.tbl_Purchase_Tracker ADD IsDeleted BIT NOT NULL DEFAULT 0",
+    "IF COL_LENGTH('dbo.tbl_Purchase_Tracker','DeletedByID') IS NULL "
+    "ALTER TABLE dbo.tbl_Purchase_Tracker ADD DeletedByID INT NULL",
+    "IF COL_LENGTH('dbo.tbl_Purchase_Tracker','DeletedDatetime') IS NULL "
+    "ALTER TABLE dbo.tbl_Purchase_Tracker ADD DeletedDatetime DATETIME NULL",
     "IF COL_LENGTH('dbo.tbl_Purchase_Tracker','InvoiceTypeID') IS NULL "
     "ALTER TABLE dbo.tbl_Purchase_Tracker ADD InvoiceTypeID INT NULL "
     "CONSTRAINT FK_Purchase_Tracker_InvoiceType REFERENCES dbo.tbl_InvoiceType(InvoiceTypeId)",
@@ -4737,6 +4748,38 @@ _MENU_PROC_DDL = [
          WHERE TemplateId = @TemplateId AND IsActive = 0;
 
         SELECT 1 AS Activated;
+    END
+    """,
+    # ---- Batch soft-delete (Dashboard, Super Admin only) -----------------
+    """
+    CREATE OR ALTER PROCEDURE dbo.usp_SoftDeleteBatch
+        @BatchName NVARCHAR(200),
+        @UserId    INT = NULL
+    AS
+    BEGIN
+        SET NOCOUNT ON;
+        -- Sample: EXEC dbo.usp_SoftDeleteBatch @BatchName='PIIPS_Batch_20260722_101500', @UserId=7
+        UPDATE dbo.tbl_Purchase_Tracker
+           SET IsDeleted = 1, DeletedByID = @UserId, DeletedDatetime = GETDATE(),
+               LastModifiedById = @UserId, LastModifiedDatetime = GETDATE()
+         WHERE BatchName = @BatchName AND ISNULL(IsDeleted, 0) = 0;
+
+        SELECT @@ROWCOUNT AS Affected;
+    END
+    """,
+    """
+    CREATE OR ALTER PROCEDURE dbo.usp_SoftDeleteAllBatches
+        @UserId INT = NULL
+    AS
+    BEGIN
+        SET NOCOUNT ON;
+        -- Sample: EXEC dbo.usp_SoftDeleteAllBatches @UserId=7
+        UPDATE dbo.tbl_Purchase_Tracker
+           SET IsDeleted = 1, DeletedByID = @UserId, DeletedDatetime = GETDATE(),
+               LastModifiedById = @UserId, LastModifiedDatetime = GETDATE()
+         WHERE BatchName IS NOT NULL AND ISNULL(IsDeleted, 0) = 0;
+
+        SELECT @@ROWCOUNT AS Affected;
     END
     """,
     # ---- Dashboard / invoice processing: bulk insert -------------------
@@ -5499,7 +5542,7 @@ _MENU_PROC_DDL = [
                         THEN 1 ELSE 0 END) AS exportable
         FROM dbo.tbl_Purchase_Tracker pt
         JOIN dbo.tbl_Purchase_Header h ON h.Id = pt.Purchase_Header_ID
-        WHERE pt.BatchName IS NOT NULL
+        WHERE pt.BatchName IS NOT NULL AND ISNULL(pt.IsDeleted, 0) = 0
         GROUP BY pt.BatchName
         ORDER BY pt.BatchName DESC;
 
@@ -5511,7 +5554,7 @@ _MENU_PROC_DDL = [
         SELECT pt.BatchName, s.StatusId, s.StatusName, COUNT(*) AS Cnt
         FROM dbo.tbl_Purchase_Tracker pt
         LEFT JOIN dbo.tbl_status s ON s.StatusId = pt.StatusID
-        WHERE pt.BatchName IS NOT NULL
+        WHERE pt.BatchName IS NOT NULL AND ISNULL(pt.IsDeleted, 0) = 0
         GROUP BY pt.BatchName, s.StatusId, s.StatusName;
     END
     """,
@@ -6416,6 +6459,50 @@ def delete_template(template_key, user_id=None):
             log_event("TEMPLATE_DEACTIVATED", entity="TEMPLATE", invoice_no=template_key,
                       user_id=user_id, detail=f"Template deactivated: {template_key}")
         return ok
+    finally:
+        conn.close()
+
+
+def soft_delete_batch(batch_name, user_id=None):
+    """Soft-delete one batch (Dashboard's per-batch trash icon, Super Admin
+    only): marks every tbl_Purchase_Tracker row under this BatchName
+    IsDeleted=1 rather than removing any record - usp_ListBatches then
+    excludes it from the Dashboard entirely. Returns the number of tracker
+    rows affected (0 if the batch doesn't exist or was already deleted).
+    Sample: soft_delete_batch('PIIPS_Batch_20260722_101500', 7)"""
+    ensure_menu_schema()
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute("EXEC dbo.usp_SoftDeleteBatch ?, ?", batch_name, user_id)
+        row = cur.fetchone()
+        conn.commit()
+        affected = (row[0] if row else 0) or 0
+        if affected:
+            log_event("BATCH_DELETED", entity="BATCH", batch=batch_name,
+                      user_id=user_id, detail=f"Batch deleted: {batch_name}")
+        return affected
+    finally:
+        conn.close()
+
+
+def soft_delete_all_batches(user_id=None):
+    """Soft-delete every batch currently on the Dashboard (the "Delete All"
+    button, Super Admin only) - same mechanism as soft_delete_batch, just
+    unscoped. Returns the number of tracker rows affected.
+    Sample: soft_delete_all_batches(7)"""
+    ensure_menu_schema()
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute("EXEC dbo.usp_SoftDeleteAllBatches ?", user_id)
+        row = cur.fetchone()
+        conn.commit()
+        affected = (row[0] if row else 0) or 0
+        if affected:
+            log_event("ALL_BATCHES_DELETED", entity="BATCH",
+                      user_id=user_id, detail=f"All batches deleted ({affected} invoice(s))")
+        return affected
     finally:
         conn.close()
 

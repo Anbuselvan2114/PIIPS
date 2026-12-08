@@ -4,8 +4,9 @@ import {
   getBatches, downloadBatchFile, exportBatchFile, getBatchHistory, getStatusCounts,
   getInvoicesByStatus, getInvoicesByBatch, setInvoiceExcluded,
   getInvoiceFieldCheck, markAsNewTemplate, revertNewTemplate,
+  deleteBatch, deleteAllBatches,
 } from "./api";
-import { DataTable, Modal, PdfModal, RunBar, runPercent, isPreparing } from "./components";
+import { DataTable, Modal, PdfModal, RunBar, runPercent, isPreparing, confirmDialog } from "./components";
 
 // Dark categorical palette — one fixed, distinct hue per tbl_status slot
 // (indexed by status_id). Sized past the number of statuses so colours never
@@ -129,7 +130,12 @@ export default function Dashboard({ user }) {
   const [batchError, setBatchError] = useState(null);
   const [downloadingBatch, setDownloadingBatch] = useState(null);
   const [exportingBatch, setExportingBatch] = useState(null);
+  const [deletingBatch, setDeletingBatch] = useState(null);
+  const [deletingAll, setDeletingAll] = useState(false);
   const isSuperAdmin = ["super admin", "developer"].includes((user?.user_type || "").toLowerCase());
+  // Batch delete isn't enabled on live yet - held back there only, same
+  // check app.py's /api/batches/delete* endpoints enforce server-side.
+  const canDeleteBatches = isSuperAdmin && window.location.hostname !== "piips.precisionit.co.in";
   // Batch History is also offered to Viewer - a read-only role that's
   // otherwise locked out of every Super-Admin-only action on this page
   // (Export, Mark as New Template, Revert, ...), but History is itself
@@ -627,6 +633,35 @@ export default function Dashboard({ user }) {
     finally { setExportingBatch(null); }
   };
 
+  // Super Admin only - soft-deletes one batch (marks its tracker rows
+  // deleted rather than removing any record - see database.soft_delete_batch).
+  const doDeleteBatch = async (batch) => {
+    if (!(await confirmDialog(`Delete batch "${batch}"?`,
+          { confirmLabel: "Delete", danger: true }))) return;
+    setBatchError(null); setDeletingBatch(batch);
+    try {
+      await deleteBatch(batch, user?.user_id);
+      loadBatches();
+    } catch (e) { setBatchError(e.message); }
+    finally { setDeletingBatch(null); }
+  };
+
+  // Super Admin only - soft-deletes every batch currently on the Dashboard.
+  // Dual confirmation (two separate prompts) since this is far broader than
+  // deleting a single batch - easy to click by mistake with real consequences.
+  const doDeleteAllBatches = async () => {
+    if (!(await confirmDialog(`Delete ALL ${batches.length} batch(es) on the Dashboard?`,
+          { confirmLabel: "Continue", danger: true }))) return;
+    if (!(await confirmDialog("Are you absolutely sure? This hides every batch from the Dashboard.",
+          { confirmLabel: "Yes, delete all", danger: true }))) return;
+    setBatchError(null); setDeletingAll(true);
+    try {
+      await deleteAllBatches(user?.user_id);
+      loadBatches();
+    } catch (e) { setBatchError(e.message); }
+    finally { setDeletingAll(false); }
+  };
+
   const batchColumns = [
     ...(isSuperAdmin ? [{
       key: "_export", label: "", sortable: false,
@@ -635,6 +670,16 @@ export default function Dashboard({ user }) {
                 title="Download this batch's existing data as-is (no changes made)"
                 onClick={() => doExport(row.batch)}>
           {exportingBatch === row.batch ? "…" : "⬇"}
+        </button>
+      ),
+    }] : []),
+    ...(canDeleteBatches ? [{
+      key: "_delete", label: "", sortable: false,
+      render: (row) => (
+        <button className="btn btn-subtle btn-sm" disabled={deletingBatch === row.batch}
+                title="Delete this batch (soft delete - data is kept, just hidden)"
+                onClick={() => doDeleteBatch(row.batch)}>
+          {deletingBatch === row.batch ? "…" : "🗑"}
         </button>
       ),
     }] : []),
@@ -745,6 +790,12 @@ export default function Dashboard({ user }) {
           <div className="card">
             <div className="card-title-row">
               <h3>Batches</h3><div style={{ flex: 1 }} />
+              {canDeleteBatches && (
+                <button className="btn btn-danger btn-sm" disabled={deletingAll || !batches.length}
+                        onClick={doDeleteAllBatches}>
+                  {deletingAll ? "Deleting…" : "🗑 Delete All"}
+                </button>
+              )}
               <button className="btn btn-subtle btn-sm" onClick={loadBatches}>Refresh</button>
             </div>
             {(() => {

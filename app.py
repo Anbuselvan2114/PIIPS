@@ -553,6 +553,20 @@ class DbConfigModel(BaseModel):
     password: Optional[str] = None        # blank/None = keep existing password
 
 
+_LIVE_HOST = "piips.precisionit.co.in"
+
+
+def _require_not_live(request: Request):
+    """Raise 403 if this call is coming from the live site
+    (piips.precisionit.co.in) - same Origin/Referer sniff _base_url uses to
+    tell deployments apart, since all three (local/uat/live) run the exact
+    same code with no server-side environment flag. Batch delete is held
+    back on live for now; uat and local are unaffected."""
+    origin = request.headers.get("origin") or request.headers.get("referer") or ""
+    if _LIVE_HOST in origin:
+        raise HTTPException(status_code=403, detail="Batch delete isn't enabled on live yet.")
+
+
 def _require_developer(user_id):
     """Raise 403 unless user_id is an active Super Admin. Requires a working DB
     (users live there); the very first connection is still bootstrapped via
@@ -1936,6 +1950,51 @@ def export_batch(batch: str, user_id: Optional[int] = None):
         filename=f"{safe}_export.xlsx",
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     )
+
+
+class BatchNameModel(BaseModel):
+    batch: str
+    user_id: Optional[int] = None
+
+
+class UserIdOnlyModel(BaseModel):
+    user_id: Optional[int] = None
+
+
+@app.post("/api/batches/delete")
+def delete_batch(payload: BatchNameModel, request: Request):
+    """Super Admin only: soft-delete one batch (Dashboard's per-batch trash
+    icon) - marks its tracker rows deleted rather than removing any record,
+    see database.soft_delete_batch."""
+    import database
+
+    _require_developer(payload.user_id)
+    _require_not_live(request)
+    name = (payload.batch or "").strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="batch is required")
+    try:
+        affected = database.soft_delete_batch(name, payload.user_id)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=500, detail=f"Database error: {exc}")
+    if not affected:
+        raise HTTPException(status_code=404, detail=f"Batch '{name}' not found")
+    return {"deleted": True}
+
+
+@app.post("/api/batches/delete-all")
+def delete_all_batches(payload: UserIdOnlyModel, request: Request):
+    """Super Admin only: soft-delete every batch currently on the Dashboard
+    (the "Delete All" button) - see database.soft_delete_all_batches."""
+    import database
+
+    _require_developer(payload.user_id)
+    _require_not_live(request)
+    try:
+        affected = database.soft_delete_all_batches(payload.user_id)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=500, detail=f"Database error: {exc}")
+    return {"deleted": True, "affected": affected}
 
 
 # ==========================================================================
