@@ -11,7 +11,7 @@ const stackStyle = { flexDirection: "column", alignItems: "stretch", maxWidth: 4
 export default function UserManagement({ user }) {
   const [users, setUsers] = useState([]);
   const [types, setTypes] = useState([]);
-  const [form, setForm] = useState({ username: "", email: "", user_type_id: "", password: "" });
+  const [form, setForm] = useState({ username: "", full_name: "", email: "", user_type_id: "", password: "" });
   const [message, setMessage] = useState(null);
   const [loading, setLoading] = useState(true);
   const [typeEdits, setTypeEdits] = useState({});   // user_id -> pending selected type id
@@ -51,12 +51,13 @@ export default function UserManagement({ user }) {
       const r = await createUser(
         form.username.trim(), form.email.trim(), Number(form.user_type_id), user?.user_id,
         isViewerType ? form.password : undefined,
+        form.full_name.trim() || undefined,
       );
       const text = isViewerType
         ? `User "${form.username.trim()}" created with the password you set.`
         : `User "${form.username.trim()}" created. Their initial password is their username - they must change it at first login.${emailNote(r)}`;
       setMessage({ ok: true, text });
-      setForm({ username: "", email: "", user_type_id: types[0]?.id ?? "", password: "" });
+      setForm({ username: "", full_name: "", email: "", user_type_id: types[0]?.id ?? "", password: "" });
       refresh();
     } catch (e) { setMessage({ ok: false, text: e.message }); }
   };
@@ -120,7 +121,7 @@ export default function UserManagement({ user }) {
     setHistoryLoading(u.UserId);
     try {
       const r = await getUserLoginHistory(u.UserId, user?.user_id);
-      setHistory({ username: u.UserName, events: r.events || [] });
+      setHistory({ username: u.FullName || u.UserName, events: r.events || [] });
     } catch (e) { setMessage({ ok: false, text: e.message }); }
     finally { setHistoryLoading(null); }
   };
@@ -142,6 +143,13 @@ export default function UserManagement({ user }) {
             <div className="input-group">
               <span className="ico">👤</span>
               <input value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} placeholder="User name" />
+            </div>
+          </div>
+          <div className="field">
+            <label className="label">User Full Name <span className="hint">(optional)</span></label>
+            <div className="input-group">
+              <span className="ico">🪪</span>
+              <input value={form.full_name} onChange={(e) => setForm({ ...form, full_name: e.target.value })} placeholder="Full name" />
             </div>
           </div>
           <div className="field">
@@ -175,15 +183,16 @@ export default function UserManagement({ user }) {
         <h3>Users ({users.length})</h3>
         <DataTable
           rows={users.map((u) => ({
-            _key: u.UserId, user: u.UserName, type: u.UserTypeName || u.UserTypeID,
+            _key: u.UserId, user: u.UserName, fullName: u.FullName || "—", type: u.UserTypeName || u.UserTypeID,
             email: u.Email || "—",
             password: u.MustChangePassword ? u.UserName : "",
             active: u.IsActive ? "Active" : "Inactive", created: u.CreatedDatetime || "—", _u: u,
           }))}
-          searchKeys={["user", "type", "email", "active", "created"]}
+          searchKeys={["user", "fullName", "type", "email", "active", "created"]}
           empty="No users yet."
           columns={[
             { key: "user", label: "User" },
+            { key: "fullName", label: "Full Name" },
             { key: "email", label: "Email" },
             { key: "password", label: "Password", sortable: false,
               render: (r) => r._u.MustChangePassword

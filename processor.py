@@ -420,44 +420,31 @@ class JobManager:
             if job.mode == "process":
                 job.set_prep(70, "Preparing (starting extraction workers)")
 
-            # Super Admin toggles (config_store's "allow_scanned_pdfs_part"/
-            # "_service") for whether a scanned/photocopied invoice of that
-            # type gets OCR-extracted instead of rejected outright - see
-            # ocr_engine.read_pdf's own docstring for the full rationale.
-            # Loaded once per run, not per file.
+            # Whether a scanned/photocopied invoice gets OCR-extracted
+            # instead of rejected outright is now a PER-TEMPLATE setting
+            # (tbl_Template.AllowScannedPdfs, set on the Template screen) -
+            # see ocr_engine.read_pdf's own docstring for the full
+            # rationale. A brand-new, not-yet-trained vendor (New_Format)
+            # has no template yet to carry that flag, so training mode
+            # falls back to the one remaining global Configuration toggle
+            # instead. Loaded once per run, not per file.
             try:
                 import config_store
-                _scan_cfg = config_store.load_config()
-                allow_scanned_part = bool(_scan_cfg.get("allow_scanned_pdfs_part"))
-                allow_scanned_service = bool(_scan_cfg.get("allow_scanned_pdfs_service"))
-                allow_scanned_expenses = bool(_scan_cfg.get("allow_scanned_pdfs_expenses"))
+                allow_scanned_new_vendor = bool(
+                    config_store.load_config().get("allow_scanned_pdfs_new_vendor")
+                )
             except Exception:  # noqa: BLE001 - default to the safe/off behaviour
-                allow_scanned_part = False
-                allow_scanned_service = False
-                allow_scanned_expenses = False
+                allow_scanned_new_vendor = False
 
             def _allow_scanned_for(src_path):
                 """Whether a scanned/photocopied file at `src_path` may be
-                OCR-extracted, per the Super Admin toggle for its type."""
+                OCR-extracted: training mode uses the one global "new
+                vendor" toggle (no template exists yet to ask); normal
+                processing uses that file's own template's toggle."""
                 if job.mode == "train":
-                    # New_Format is a flat folder - no <entity>/<invoice_type>
-                    # structure to resolve the type from - so a scanned file
-                    # is OCR'd as long as ANY type's toggle is on, so it
-                    # can still be learned as a trained format instead of
-                    # being stuck as permanently unsupported.
-                    return allow_scanned_part or allow_scanned_service or allow_scanned_expenses
-                invoice_type_here = template_store.invoice_type_for_path(
-                    job.source_folder, src_path
-                )
-                if invoice_type_here == "SERVICE":
-                    return allow_scanned_service
-                if invoice_type_here == "PART":
-                    return allow_scanned_part
-                if invoice_type_here == "EXPENSES":
-                    return allow_scanned_expenses
-                # Type unresolvable from this path - conservative default,
-                # matching the original off-by-default behaviour.
-                return False
+                    return allow_scanned_new_vendor
+                entry, _key = template_store.static_for_path(job.source_folder, src_path)
+                return bool(entry.get("AllowScannedPdfs"))
 
             def _finish_group(ctx, verdict):
                 """Complete one invoice given its verdict (computed

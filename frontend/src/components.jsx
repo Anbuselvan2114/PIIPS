@@ -88,7 +88,8 @@ export function PasswordInput({
 // contract a plain <select> has. Built for File Explorer's Template
 // dropdown (which can grow to many entries a native <select> makes
 // tedious to scan) but generic enough for any string-option picker.
-export function SearchableSelect({ value, onChange, options, placeholder = "Search…", disabled, emptyLabel }) {
+export function SearchableSelect({ value, onChange, options, placeholder = "Search…", disabled, emptyLabel,
+                                    groupBy, renderGroupHeader }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState(value || "");
   const [activeIdx, setActiveIdx] = useState(-1);
@@ -100,10 +101,16 @@ export function SearchableSelect({ value, onChange, options, placeholder = "Sear
   useEffect(() => () => clearTimeout(blurTimer.current), []);
 
   const q = query.trim().toLowerCase();
-  const filtered = useMemo(
-    () => options.filter((o) => !q || o.toLowerCase().includes(q)),
-    [options, q]
-  );
+  const filtered = useMemo(() => {
+    const base = options.filter((o) => !q || o.toLowerCase().includes(q));
+    if (!groupBy) return base;
+    // Stable-sort by group so same-group entries cluster together while
+    // keeping each group's own original relative order.
+    return base
+      .map((o, i) => ({ o, i, g: groupBy(o) }))
+      .sort((a, b) => (a.g === b.g ? a.i - b.i : String(a.g).localeCompare(String(b.g))))
+      .map((x) => x.o);
+  }, [options, q, groupBy]);
 
   const commit = (v) => { onChange(v); setQuery(v); setOpen(false); setActiveIdx(-1); };
   const revert = () => { setQuery(value || ""); setOpen(false); setActiveIdx(-1); };
@@ -132,16 +139,27 @@ export function SearchableSelect({ value, onChange, options, placeholder = "Sear
         <div style={{
           position: "absolute", top: "100%", left: 0, right: 0, zIndex: 50,
           background: "var(--surface)", border: "1px solid var(--border)",
-          borderRadius: "var(--radius-sm)", marginTop: 2, maxHeight: 220,
+          borderRadius: "var(--radius-sm)", marginTop: 2, maxHeight: 320,
           overflowY: "auto", boxShadow: "0 8px 24px rgba(0,0,0,.12)",
         }}>
-          {filtered.map((o, i) => (
-            <div key={o} onMouseDown={() => commit(o)}
-                 onMouseEnter={() => setActiveIdx(i)}
-                 className={`searchable-select-option${i === activeIdx ? " active" : ""}`}>
-              {o}
-            </div>
-          ))}
+          {filtered.map((o, i) => {
+            const g = groupBy ? groupBy(o) : null;
+            const showHeader = groupBy && (i === 0 || g !== groupBy(filtered[i - 1]));
+            return (
+              <div key={o}>
+                {showHeader && (
+                  <div className="searchable-select-group-header">
+                    {renderGroupHeader ? renderGroupHeader(g) : g}
+                  </div>
+                )}
+                <div onMouseDown={() => commit(o)}
+                     onMouseEnter={() => setActiveIdx(i)}
+                     className={`searchable-select-option${i === activeIdx ? " active" : ""}`}>
+                  {o}
+                </div>
+              </div>
+            );
+          })}
         </div>
       )}
       {open && filtered.length === 0 && emptyLabel && (
@@ -168,7 +186,8 @@ export function SearchableSelect({ value, onChange, options, placeholder = "Sear
 export function DataTable({ columns, rows, searchKeys, pageSize = 10,
                             pageSizeOptions, empty, actions,
                             defaultSortKey = null, defaultSortDir = "asc",
-                            rowStyle, groupBy, renderGroupHeader, hideSearch }) {
+                            rowStyle, groupBy, renderGroupHeader, hideSearch,
+                            hidePaging }) {
   const [query, setQuery] = useState("");
   const [sortKey, setSortKey] = useState(defaultSortKey);
   const [sortDir, setSortDir] = useState(defaultSortDir);
@@ -176,7 +195,7 @@ export function DataTable({ columns, rows, searchKeys, pageSize = 10,
   // When pageSizeOptions is given, the user can change rows-per-page (incl.
   // "All"); otherwise the fixed `pageSize` prop is used.
   const [size, setSize] = useState(pageSize);
-  const effectiveSize = size === "all" ? Math.max(rows.length, 1) : size;
+  const effectiveSize = (hidePaging || size === "all") ? Math.max(rows.length, 1) : size;
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -303,11 +322,15 @@ export function DataTable({ columns, rows, searchKeys, pageSize = 10,
           </label>
         )}
         <div style={{ flex: 1 }} />
-        <button className="btn btn-subtle btn-sm" disabled={cur <= 0}
-                onClick={() => setPage(cur - 1)}>‹ Prev</button>
-        <span className="muted" style={{ fontSize: 13 }}>Page {cur + 1} / {pageCount}</span>
-        <button className="btn btn-subtle btn-sm" disabled={cur >= pageCount - 1}
-                onClick={() => setPage(cur + 1)}>Next ›</button>
+        {!hidePaging && (
+          <>
+            <button className="btn btn-subtle btn-sm" disabled={cur <= 0}
+                    onClick={() => setPage(cur - 1)}>‹ Prev</button>
+            <span className="muted" style={{ fontSize: 13 }}>Page {cur + 1} / {pageCount}</span>
+            <button className="btn btn-subtle btn-sm" disabled={cur >= pageCount - 1}
+                    onClick={() => setPage(cur + 1)}>Next ›</button>
+          </>
+        )}
       </div>
     </div>
   );

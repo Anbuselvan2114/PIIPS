@@ -43,21 +43,20 @@ DEFAULT_CONFIG = {
     # {"uat"|"live": {"at": iso-str, "by": username, "status": "Success"|"Failed"}}
     # - last Publish outcome per environment, shown on the Publish page.
     "publish_status": {},
-    # Off by default (the original, conservative behaviour): an invoice
-    # with no embedded text layer (a scan/photocopy) is rejected outright
-    # rather than OCR-extracted, since a first-time vendor's unknown layout
-    # read purely off a scanned image is unreliable. Toggled on, a scanned
-    # invoice of that type is OCR'd instead - safe specifically for a
-    # vendor whose born-digital layout PIIPS already knows, since it'll
-    # simply match (or fail to match) the same trained format as always.
-    # Kept separate per invoice type (PART/SERVICE/EXPENSES) rather than
-    # one shared toggle, so enabling it for one doesn't also silently
-    # start OCR'ing scanned invoices of another. Super Admin only (see
-    # app.py's /api/config/scanned-pdfs). A genuine handheld-photo page is
-    # still rejected either way (see ocr_engine._looks_like_photo_page).
-    "allow_scanned_pdfs_part": False,
-    "allow_scanned_pdfs_service": False,
-    "allow_scanned_pdfs_expenses": False,
+    # Off by default (the original, conservative behaviour): a scanned/
+    # photocopied invoice (no embedded text layer) from a vendor with NO
+    # template yet (New_Format - training mode) is rejected outright rather
+    # than OCR-read, since a first-time vendor's unknown layout read purely
+    # off a scanned image is unreliable. There's no template yet to carry
+    # a per-vendor toggle at that point, so this one global Configuration-
+    # screen setting is all training mode has to go on. Super Admin only
+    # (see app.py's /api/config/scanned-pdfs). Once a vendor IS trained,
+    # its own template's "Allow scanned/photocopied PDFs" checkbox (Template
+    # screen, tbl_Template.AllowScannedPdfs) takes over instead - see
+    # processor.py's _allow_scanned_for. A genuine handheld-photo page is
+    # still rejected either way regardless of any toggle (see
+    # ocr_engine._looks_like_photo_page).
+    "allow_scanned_pdfs_new_vendor": False,
 }
 
 # Legacy keys that used to hold folder paths; migrated into folder_path.
@@ -66,6 +65,14 @@ _LEGACY_FOLDER_KEYS = ("output_folder", "pdf_folder")
 # Legacy single toggle that used to apply to both invoice types at once;
 # migrated into the two allow_scanned_pdfs_* keys above.
 _LEGACY_SCANNED_PDFS_KEY = "allow_scanned_pdfs"
+
+# Legacy PER-INVOICE-TYPE toggles (moved to a per-template setting - see
+# "allow_scanned_pdfs_new_vendor" above); migrated into that one key below
+# so an environment that had any of these on for training purposes doesn't
+# silently lose that after upgrading.
+_LEGACY_SCANNED_PDFS_TYPE_KEYS = (
+    "allow_scanned_pdfs_part", "allow_scanned_pdfs_service", "allow_scanned_pdfs_expenses",
+)
 
 
 # ---------------------------------------------------------------------------
@@ -151,18 +158,23 @@ def load_config():
             # Corrupt / unreadable file -> fall back to defaults
             saved = {}
 
-    # Migrate the old single scanned-PDFs toggle into the two per-type
-    # keys - only when this environment's saved file actually had the old
-    # key AND has never been through this migration before (neither new
-    # key saved yet), so a later explicit Off for just one type isn't
-    # overwritten back to the old shared value on every load.
-    if _LEGACY_SCANNED_PDFS_KEY in saved and not (
-        "allow_scanned_pdfs_part" in saved or "allow_scanned_pdfs_service" in saved
-    ):
-        legacy_val = bool(saved[_LEGACY_SCANNED_PDFS_KEY])
-        config["allow_scanned_pdfs_part"] = legacy_val
-        config["allow_scanned_pdfs_service"] = legacy_val
+    # Migrate the old per-invoice-type scanned-PDFs toggles (and, one layer
+    # further back, the original single shared toggle) into the one
+    # remaining "new vendor" key - only when this environment's saved file
+    # actually had an old key AND has never been through this migration
+    # before (the new key not saved yet), so a later explicit Off isn't
+    # overwritten back to a stale legacy value on every load. ANY of the
+    # old type toggles being on is enough (matches training mode's old
+    # "OR of all three" behaviour).
+    if "allow_scanned_pdfs_new_vendor" not in saved:
+        legacy_any = any(bool(saved.get(k)) for k in _LEGACY_SCANNED_PDFS_TYPE_KEYS) or bool(
+            saved.get(_LEGACY_SCANNED_PDFS_KEY)
+        )
+        if legacy_any:
+            config["allow_scanned_pdfs_new_vendor"] = True
     config.pop(_LEGACY_SCANNED_PDFS_KEY, None)
+    for _legacy_key in _LEGACY_SCANNED_PDFS_TYPE_KEYS:
+        config.pop(_legacy_key, None)
 
     # Migrate the old two-folder config (output_folder / pdf_folder) into the
     # single folder_path, then drop the legacy keys.

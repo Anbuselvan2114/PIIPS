@@ -25,7 +25,7 @@ ACCEPTED_EXTS = (".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".web
 # every route (including the admin ones) to anyone who can reach the site.
 app = FastAPI(
     title="Precision Intelligent Invoice Processing Suite",
-    version="2.3",
+    version="2.4",
     docs_url=None,
     redoc_url=None,
     openapi_url=None,
@@ -171,10 +171,8 @@ def _run_part_description_migration_impl():
         from invoice_schema import build_invoice_json
 
         ocr = OCREngine()
-        # Part Description Mapping is PART-only by definition (see this
-        # function's own docstring/scope), so the PART toggle is the
-        # correct one here regardless of SERVICE's own setting.
-        allow_scanned = bool(cfg.get("allow_scanned_pdfs_part"))
+        import template_store
+        input_folder = (config_store.folders(create=False) or {}).get("input", "")
         fixed_lines = 0
         fixed_invoices = 0
         for po, fname in candidates:
@@ -185,6 +183,10 @@ def _run_part_description_migration_impl():
                 path = config_store.find_pdf(fname)
                 if not path:
                     continue
+                # Allow-scanned is now this file's own template's setting
+                # (tbl_Template.AllowScannedPdfs), not a blanket per-type one.
+                entry, _key = template_store.static_for_path(input_folder, path)
+                allow_scanned = bool(entry.get("AllowScannedPdfs"))
                 ocr_result = ocr.read_pdf(path, allow_scanned=allow_scanned)
                 invoice_groups = ocr_result.get("Invoices") or [ocr_result]
                 data = build_invoice_json(invoice_groups[0], path)
@@ -344,22 +346,21 @@ def get_config():
 
 class ScannedPdfsModel(BaseModel):
     enabled: bool
-    invoice_type: Literal["PART", "SERVICE", "EXPENSES"]
     user_id: Optional[int] = None
 
 
 @app.post("/api/config/scanned-pdfs")
 def set_scanned_pdfs(payload: ScannedPdfsModel):
-    """Super Admin toggle: whether a scanned/photocopied invoice of the
-    given type (PART, SERVICE or EXPENSES, no embedded text layer) gets
-    OCR-extracted instead of rejected outright. Kept separate per invoice
-    type so turning it on for one doesn't also start OCR'ing scanned
-    invoices of another - see config_store.DEFAULT_CONFIG's own comment
-    for the full rationale."""
+    """Super Admin toggle: whether a scanned/photocopied invoice from a
+    brand-new, not-yet-trained vendor (training/New_Format - no template
+    exists yet to carry its own setting) gets OCR-extracted instead of
+    rejected outright. Once a vendor IS trained, its own template's
+    "Allow scanned/photocopied PDFs" checkbox (Template screen) takes over
+    instead - see config_store.DEFAULT_CONFIG's own comment for the full
+    rationale."""
     _require_developer(payload.user_id)
-    key = f"allow_scanned_pdfs_{payload.invoice_type.lower()}"
-    config_store.save_config({key: bool(payload.enabled)})
-    return {"ok": True, key: bool(payload.enabled)}
+    config_store.save_config({"allow_scanned_pdfs_new_vendor": bool(payload.enabled)})
+    return {"ok": True, "allow_scanned_pdfs_new_vendor": bool(payload.enabled)}
 
 
 def _writable(path):
@@ -2444,6 +2445,7 @@ class TemplateModel(BaseModel):
     # Set only when renaming an existing template (Template Edit screen's
     # Template name field) - the key it's being renamed FROM.
     original_key: Optional[str] = None
+    allow_scanned_pdfs: bool = False
 
 
 class TemplateKeyModel(BaseModel):
@@ -2481,6 +2483,7 @@ def save_template(payload: TemplateModel):
         key, folder = template_store.save_template(
             payload.entity, payload.invoice_type, payload.name, payload.po_format,
             payload.static, payload.user_id, original_key=payload.original_key,
+            allow_scanned_pdfs=payload.allow_scanned_pdfs,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -2734,6 +2737,7 @@ class UserCreateModel(BaseModel):
     # Viewer accounts only: a Super Admin assigns the password directly
     # instead of one being auto-generated and emailed - see api_create_user.
     password: Optional[str] = None
+    full_name: Optional[str] = None
 
 
 class UserActiveModel(BaseModel):
@@ -2827,6 +2831,7 @@ def api_create_user(payload: UserCreateModel, request: Request):
             name, payload.user_type_id, email or None, payload.created_by,
             password=payload.password if is_viewer else name,
             force_change=None if is_viewer else True,
+            full_name=payload.full_name,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))

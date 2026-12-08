@@ -251,6 +251,13 @@ input:disabled, select:disabled { background: var(--surface-2); color: var(--mut
    for a long/growing option list, e.g. File Explorer's Template picker */
 .searchable-select-option { padding: 7px 12px; cursor: pointer; font-size: 14px; }
 .searchable-select-option:hover, .searchable-select-option.active { background: var(--surface-2); }
+.searchable-select-group-header {
+  position: sticky; top: 0; z-index: 1; padding: 6px 12px;
+  background: var(--primary-050); color: var(--primary-600); font-weight: 700;
+  font-size: 11px; text-transform: uppercase; letter-spacing: .04em;
+  border-bottom: 1px solid var(--border); border-top: 1px solid var(--border);
+}
+.searchable-select-group-header:first-child { border-top: none; }
 
 /* generic input with a leading icon */
 .input-group {

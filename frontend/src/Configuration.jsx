@@ -22,34 +22,30 @@ export default function Configuration({ user }) {
       setHistoryLoading(false);
     }
   };
-  const [scannedPdfsEnabled, setScannedPdfsEnabledState] = useState({ PART: false, SERVICE: false, EXPENSES: false });
-  const [scannedPdfsBusy, setScannedPdfsBusy] = useState({ PART: false, SERVICE: false, EXPENSES: false });
-  const [scannedPdfsMsg, setScannedPdfsMsg] = useState({ PART: null, SERVICE: null, EXPENSES: null });
+  const [scannedPdfsEnabled, setScannedPdfsEnabledState] = useState(false);
+  const [scannedPdfsBusy, setScannedPdfsBusy] = useState(false);
+  const [scannedPdfsMsg, setScannedPdfsMsg] = useState(null);
 
   useEffect(() => {
     getConfig()
       .then((cfg) => {
         setFolderPath(cfg.folder_path || "");
-        setScannedPdfsEnabledState({
-          PART: !!cfg.allow_scanned_pdfs_part,
-          SERVICE: !!cfg.allow_scanned_pdfs_service,
-          EXPENSES: !!cfg.allow_scanned_pdfs_expenses,
-        });
+        setScannedPdfsEnabledState(!!cfg.allow_scanned_pdfs_new_vendor);
       })
       .catch((e) => setMessage({ ok: false, text: e.message }));
   }, []);
 
-  const onToggleScannedPdfs = async (invoiceType) => {
-    const next = !scannedPdfsEnabled[invoiceType];
-    setScannedPdfsBusy((prev) => ({ ...prev, [invoiceType]: true }));
-    setScannedPdfsMsg((prev) => ({ ...prev, [invoiceType]: null }));
+  const onToggleScannedPdfs = async () => {
+    const next = !scannedPdfsEnabled;
+    setScannedPdfsBusy(true);
+    setScannedPdfsMsg(null);
     try {
-      await setScannedPdfsEnabled(next, invoiceType, user?.user_id);
-      setScannedPdfsEnabledState((prev) => ({ ...prev, [invoiceType]: next }));
+      await setScannedPdfsEnabled(next, user?.user_id);
+      setScannedPdfsEnabledState(next);
     } catch (e) {
-      setScannedPdfsMsg((prev) => ({ ...prev, [invoiceType]: { ok: false, text: e.message } }));
+      setScannedPdfsMsg({ ok: false, text: e.message });
     } finally {
-      setScannedPdfsBusy((prev) => ({ ...prev, [invoiceType]: false }));
+      setScannedPdfsBusy(false);
     }
   };
 
@@ -113,35 +109,32 @@ export default function Configuration({ user }) {
 
       {isSuperAdmin && (
         <div className="card">
-          <h3>Scanned / Photocopied PDFs</h3>
+          <h3>Scanned / Photocopied PDFs — New Vendors</h3>
           <p className="hint">
             By default, an invoice with no embedded text layer (a scan or
             photocopy) is rejected as unsupported rather than OCR-read,
             since a first-time vendor's layout read purely off a scanned
-            image is unreliable. Turning this on for a type lets a scanned
-            or photocopied invoice of that type be OCR-extracted instead —
-            safe in particular for a vendor whose layout is already
-            trained, since it'll simply match (or fail to match) the same
-            trained format as any other invoice. A genuine handheld photo
-            is still rejected either way. Each invoice type has its own
-            toggle, so turning it on for one doesn't affect the others.
+            image is unreliable. This toggle only covers a brand-new vendor
+            that has <b>no template yet</b> (Model Training / New_Format) —
+            there's nothing else to ask at that point. Once a vendor is
+            trained, its own Template's "Allow scanned/photocopied PDFs"
+            checkbox takes over instead. A genuine handheld photo is still
+            rejected either way.
           </p>
-          {["PART", "SERVICE", "EXPENSES"].map((invoiceType) => (
-            <div key={invoiceType} style={{ marginTop: 10 }}>
-              <label style={{ display: "inline-flex", alignItems: "center", gap: 10, cursor: "pointer" }}>
-                <input type="checkbox" checked={scannedPdfsEnabled[invoiceType]}
-                       disabled={scannedPdfsBusy[invoiceType]}
-                       onChange={() => onToggleScannedPdfs(invoiceType)} />
-                <span>Allow scanned/photocopied {invoiceType} invoices to be processed</span>
-              </label>
-              {scannedPdfsMsg[invoiceType] && (
-                <div className={`alert ${scannedPdfsMsg[invoiceType].ok ? "alert-success" : "alert-danger"}`}
-                     style={{ marginTop: 10 }}>
-                  {scannedPdfsMsg[invoiceType].text}
-                </div>
-              )}
-            </div>
-          ))}
+          <div style={{ marginTop: 10 }}>
+            <label style={{ display: "inline-flex", alignItems: "center", gap: 10, cursor: "pointer" }}>
+              <input type="checkbox" checked={scannedPdfsEnabled}
+                     disabled={scannedPdfsBusy}
+                     onChange={onToggleScannedPdfs} />
+              <span>Allow scanned/photocopied PDFs for new (untrained) vendors</span>
+            </label>
+            {scannedPdfsMsg && (
+              <div className={`alert ${scannedPdfsMsg.ok ? "alert-success" : "alert-danger"}`}
+                   style={{ marginTop: 10 }}>
+                {scannedPdfsMsg.text}
+              </div>
+            )}
+          </div>
         </div>
       )}
 

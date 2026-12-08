@@ -95,10 +95,10 @@ export const saveConfig = (folderPath, userId) =>
     body: JSON.stringify({ folder_path: folderPath, user_id: userId }),
   });
 
-export const setScannedPdfsEnabled = (enabled, invoiceType, user_id) =>
+export const setScannedPdfsEnabled = (enabled, user_id) =>
   request("/api/config/scanned-pdfs", {
     method: "POST",
-    body: JSON.stringify({ enabled, invoice_type: invoiceType, user_id }),
+    body: JSON.stringify({ enabled, user_id }),
   });
 
 export const getApiConfig = () => request("/api/api-config");
@@ -414,10 +414,10 @@ export const getUserLoginHistory = (targetUserId, callerUserId) =>
 // Sign out on the server too (stamps the logout time, cancels the token).
 export const logoutSession = () => request("/api/logout", { method: "POST", body: "{}" });
 
-export const createUser = (username, email, user_type_id, created_by, password) =>
+export const createUser = (username, email, user_type_id, created_by, password, full_name) =>
   request("/api/users", {
     method: "POST",
-    body: JSON.stringify({ username, email, user_type_id, created_by, password }),
+    body: JSON.stringify({ username, email, user_type_id, created_by, password, full_name }),
   });
 
 export const setUserActive = (user_id, is_active, modified_by) =>

@@ -69,9 +69,14 @@ export default function Template({ user }) {
             const isActive = t.IsActive !== false;
             return { _key: key, template: key, entity: key.split("\\")[0],
                      invoiceType: key.split("\\")[1],
-                     po: t.PO_Number_Format || "", statics: count, isActive };
+                     po: t.PO_Number_Format || "", statics: count, isActive,
+                     allowScanned: !!t.AllowScannedPdfs };
           })}
           searchKeys={["template", "entity", "invoiceType", "po"]} empty="No templates yet."
+          defaultSortKey="invoiceType"
+          groupBy={(row) => row.invoiceType}
+          renderGroupHeader={(invoiceType) => <strong>{invoiceType}</strong>}
+          hidePaging
           columns={[
             { key: "template", label: "Template",
               render: (r) => <button className="btn-link mono" style={{ fontWeight: 600 }}
@@ -80,6 +85,10 @@ export default function Template({ user }) {
             { key: "invoiceType", label: "Invoice Type" },
             { key: "po", label: "PO Number Format" },
             { key: "statics", label: "Static values" },
+            { key: "allowScanned", label: "Scanned/Photocopied",
+              render: (r) => <span style={{ fontWeight: 600, color: r.allowScanned ? "var(--success)" : "var(--muted)" }}>
+                                {r.allowScanned ? "Allowed" : "Not allowed"}
+                              </span> },
             { key: "isActive", label: "Status",
               render: (r) => <span style={{ fontWeight: 600, color: r.isActive ? "var(--success)" : "var(--danger)" }}>
                                 {r.isActive ? "Active" : "Inactive"}
@@ -132,6 +141,13 @@ function TemplateEdit({ data, sources, editKey, user, onBack }) {
   const [invoiceType, setInvoiceType] = useState(editKey ? editKey.split("\\")[1] : (invoiceTypes || [])[0] || "");
   const [name, setName] = useState(editKey ? editKey.split("\\").slice(2).join("\\") : "");
   const [poFormat, setPoFormat] = useState(existing?.PO_Number_Format || "");
+  // Default when creating a new template: PART/SERVICE start not allowed,
+  // EXPENSES starts allowed. A Super Admin can still check/uncheck it
+  // either way - these are just sensible starting points, not a lock.
+  const defaultAllowScanned = (it) => it === "EXPENSES";
+  const [allowScannedPdfs, setAllowScannedPdfs] = useState(
+    editKey ? !!existing?.AllowScannedPdfs : defaultAllowScanned(invoiceType)
+  );
   const [values, setValues] = useState(() => {
     const v = {}; (sheets || []).forEach((s) => (v[s] = { ...(existing?.[s] || {}) })); return v;
   });
@@ -181,6 +197,25 @@ function TemplateEdit({ data, sources, editKey, user, onBack }) {
     setAddedFields((a) => ({ ...a, [sheet]: [...(a[sheet] || []), col] }));
     setPendingField((p) => ({ ...p, [sheet]: "" }));
   };
+  // Clears this column's static value (so Save drops it, deactivating the
+  // row server-side - see usp_SaveTemplate's "NOT MATCHED BY SOURCE" merge
+  // branch) and un-adds it, so the row disappears from the list via an
+  // explicit action instead of vanishing the instant its text field is
+  // typed down to empty.
+  const removeField = (sheet, col) => {
+    setValues((v) => {
+      const next = { ...v, [sheet]: { ...(v[sheet] || {}) } };
+      delete next[sheet][col];
+      return next;
+    });
+    setAddedFields((a) => ({ ...a, [sheet]: (a[sheet] || []).filter((c) => c !== col) }));
+  };
+
+  const isSuperAdmin = ["super admin", "developer"].includes((user?.user_type || "").toLowerCase());
+  const onInvoiceTypeChange = (it) => {
+    setInvoiceType(it);
+    if (!editKey) setAllowScannedPdfs(defaultAllowScanned(it));
+  };
 
   const onSave = async () => {
     setMessage(null);
@@ -193,6 +228,7 @@ function TemplateEdit({ data, sources, editKey, user, onBack }) {
       const r = await saveTemplate({
         entity, invoice_type: invoiceType, name, po_format: poFormat, static: staticObj,
         user_id: user?.user_id, original_key: currentKey || undefined,
+        allow_scanned_pdfs: allowScannedPdfs,
       });
       setMessage({ ok: true, text: currentKey && currentKey !== r.key ? `Renamed to "${r.key}".` : `Saved "${r.key}".` });
       setCurrentKey(r.key);
@@ -216,7 +252,7 @@ function TemplateEdit({ data, sources, editKey, user, onBack }) {
           </div>
           <div className="field" style={{ flex: "0 0 140px" }}>
             <label className="label">Invoice Type</label>
-            <select value={invoiceType} disabled={!!editKey} onChange={(e) => setInvoiceType(e.target.value)}>
+            <select value={invoiceType} disabled={!!editKey} onChange={(e) => onInvoiceTypeChange(e.target.value)}>
               {(invoiceTypes || []).map((it) => <option key={it} value={it}>{it}</option>)}
             </select>
           </div>
@@ -229,6 +265,22 @@ function TemplateEdit({ data, sources, editKey, user, onBack }) {
             <input value={poFormat} onChange={(e) => setPoFormat(e.target.value)} placeholder="PO-2627-" />
           </div>
         </div>
+        {isSuperAdmin && (
+          <div className="field" style={{ marginTop: 10 }}>
+            <label style={{ display: "inline-flex", alignItems: "center", gap: 10, cursor: "pointer" }}>
+              <input type="checkbox" checked={allowScannedPdfs}
+                     onChange={(e) => setAllowScannedPdfs(e.target.checked)} />
+              <span>Allow scanned/photocopied PDFs for this template</span>
+            </label>
+            <p className="hint" style={{ marginTop: 4 }}>
+              By default a scanned/photocopied invoice (no embedded text layer) under this
+              template is rejected as unsupported rather than OCR-read. Turning this on lets
+              one be OCR-extracted instead — safe here since this template's layout is already
+              trained, so it'll simply match (or fail to match) the same trained format as any
+              other invoice. A genuine handheld photo is still rejected either way.
+            </p>
+          </div>
+        )}
         <p className="hint">Enter static values for columns <b>not mapped</b> in Field Mapping. Mapped columns are filled from the invoice JSON and hidden here.</p>
       </div>
 
@@ -284,6 +336,11 @@ function TemplateEdit({ data, sources, editKey, user, onBack }) {
                     <input value={(values[sheet] || {})[r.column] || ""}
                            onChange={(e) => setVal(sheet, r.column, e.target.value)}
                            placeholder="static value" />
+                  ) },
+                { key: "remove", label: "", sortable: false,
+                  render: (r) => (
+                    <button className="btn btn-subtle btn-sm"
+                            onClick={() => removeField(sheet, r.column)}>Remove</button>
                   ) },
               ]} />
           </div>

@@ -1356,7 +1356,7 @@ def get_batch_download_history(batch_name, limit=200):
     try:
         cur = conn.cursor()
         cur.execute(
-            "SELECT a.Id, a.EventDatetime, a.Action, a.Detail, u.UserName "
+            "SELECT a.Id, a.EventDatetime, a.Action, a.Detail, COALESCE(NULLIF(u.FullName, ''), u.UserName) AS UserName "
             "FROM dbo.tbl_Audit_Event a LEFT JOIN dbo.tbl_User u ON u.UserId = a.UserId "
             "WHERE a.Entity = 'BATCH' AND a.Action IN ('BATCH_PROCESSED', 'BATCH_DOWNLOADED') "
             "AND a.BatchName = ? "
@@ -2742,11 +2742,9 @@ def reextract_and_fix_description(candidate, ocr=None, output_folder=None):
     if not path:
         return None
 
-    cfg = config_store.load_config()
-    allow_scanned = bool(cfg.get(
-        f"allow_scanned_pdfs_{invoice_type.lower()}"
-        if invoice_type in ("PART", "SERVICE", "EXPENSES") else "allow_scanned_pdfs_part"
-    ))
+    input_folder = (config_store.folders(create=False) or {}).get("input", "")
+    entry, _key = template_store.static_for_path(input_folder, path)
+    allow_scanned = bool(entry.get("AllowScannedPdfs"))
     ocr = ocr or OCREngine()
     ocr_result = ocr.read_pdf(path, allow_scanned=allow_scanned)
     invoice_groups = ocr_result.get("Invoices") or [ocr_result]
@@ -4235,6 +4233,14 @@ _MENU_TABLE_DDL = [
     # existed; existing rows are backfilled by migrate_template_invoice_type.
     "IF COL_LENGTH('dbo.tbl_Template','InvoiceType') IS NULL "
     "ALTER TABLE dbo.tbl_Template ADD InvoiceType NVARCHAR(20) NULL",
+    # Whether a scanned/photocopied invoice under THIS template is OCR-
+    # extracted instead of rejected outright - moved here from a blanket
+    # per-invoice-type Configuration toggle, since whether a vendor's own
+    # scan quality is trustworthy is really a per-template (per-vendor)
+    # call, not a per-invoice-type one. Off by default, same conservative
+    # starting point the old per-type toggles had.
+    "IF COL_LENGTH('dbo.tbl_Template','AllowScannedPdfs') IS NULL "
+    "ALTER TABLE dbo.tbl_Template ADD AllowScannedPdfs BIT NOT NULL DEFAULT 0",
     # Template static values (child of tbl_Template) — normalized one row
     # per (template, sheet, column).
     """
@@ -4618,7 +4624,8 @@ _MENU_PROC_DDL = [
         @Static         dbo.TemplateStaticTVP READONLY,
         @UserId         INT = NULL,
         @InvoiceType    NVARCHAR(20) = NULL,
-        @OldTemplateKey NVARCHAR(500) = NULL
+        @OldTemplateKey NVARCHAR(500) = NULL,
+        @AllowScannedPdfs BIT = 0
     AS
     BEGIN
         SET NOCOUNT ON;
@@ -4639,15 +4646,15 @@ _MENU_PROC_DDL = [
         IF @TemplateId IS NULL
         BEGIN
             INSERT INTO dbo.tbl_Template
-                (Entity, Name, TemplateKey, PONumberFormat, InvoiceType, CreatedById, CreatedDatetime, IsActive)
-            VALUES (@Entity, @Name, @TemplateKey, @PONumberFormat, @InvoiceType, @UserId, GETDATE(), 1);
+                (Entity, Name, TemplateKey, PONumberFormat, InvoiceType, CreatedById, CreatedDatetime, IsActive, AllowScannedPdfs)
+            VALUES (@Entity, @Name, @TemplateKey, @PONumberFormat, @InvoiceType, @UserId, GETDATE(), 1, @AllowScannedPdfs);
             SET @TemplateId = SCOPE_IDENTITY();
         END
         ELSE
         BEGIN
             UPDATE dbo.tbl_Template
                SET Entity = @Entity, Name = @Name, TemplateKey = @TemplateKey, PONumberFormat = @PONumberFormat,
-                   InvoiceType = @InvoiceType,
+                   InvoiceType = @InvoiceType, AllowScannedPdfs = @AllowScannedPdfs,
                    IsActive = 1, ModifiedById = @UserId, ModifiedDatetime = GETDATE()
              WHERE Id = @TemplateId;
         END
@@ -5096,7 +5103,8 @@ _MENU_PROC_DDL = [
         @PasswordHash      NVARCHAR(256),
         @Email             NVARCHAR(200) = NULL,
         @CreatedById       INT = NULL,
-        @MustChangePassword BIT = 1
+        @MustChangePassword BIT = 1,
+        @FullName          NVARCHAR(200) = NULL
     AS
     BEGIN
         SET NOCOUNT ON;
@@ -5105,14 +5113,17 @@ _MENU_PROC_DDL = [
         -- and-emailed-temp-password flow) - a Viewer account, whose
         -- password a Super Admin assigns directly as a persistent
         -- credential rather than a temp one, passes 0.
+        -- @FullName is purely informational (not used for login/display
+        -- elsewhere yet) and optional - a user created before this field
+        -- existed, or without one entered, just has it NULL.
         IF EXISTS (SELECT 1 FROM dbo.tbl_user WHERE UserName = @UserName)
         BEGIN
             SELECT -1 AS Status;   -- already exists
             RETURN;
         END
         INSERT INTO dbo.tbl_user
-            (UserName, UserTypeID, Password, Email, MustChangePassword, IsActive, CreatedById, CreatedDatetime)
-        VALUES (@UserName, @UserTypeID, @PasswordHash, @Email, @MustChangePassword, 1, @CreatedById, GETDATE());
+            (UserName, UserTypeID, Password, Email, MustChangePassword, IsActive, CreatedById, CreatedDatetime, FullName)
+        VALUES (@UserName, @UserTypeID, @PasswordHash, @Email, @MustChangePassword, 1, @CreatedById, GETDATE(), @FullName);
         SELECT 0 AS Status;
     END
     """,
@@ -5368,7 +5379,7 @@ _MENU_PROC_DDL = [
         -- must only ever see ACTIVE templates (invoice processing itself)
         -- filters IsActive on the Python side, never relies on this
         -- proc excluding inactive rows.
-        SELECT Id, TemplateKey, PONumberFormat, IsActive
+        SELECT Id, TemplateKey, PONumberFormat, IsActive, AllowScannedPdfs
         FROM dbo.tbl_Template WITH (NOLOCK);
 
         SELECT sv.TemplateId, sv.SheetName, sv.ColumnName, sv.StaticValue
@@ -5400,7 +5411,7 @@ _MENU_PROC_DDL = [
         SET NOCOUNT ON;
         -- Sample: EXEC dbo.usp_ListUsers
         SELECT u.UserId, u.UserName, u.UserTypeID, t.UserTypeName, u.IsActive,
-               u.Email, u.MustChangePassword,
+               u.Email, u.FullName, u.MustChangePassword,
                u.CreatedById, u.CreatedDatetime,
                u.LastModifiedById, u.LastModifiedDatetime
         FROM dbo.tbl_user u WITH (NOLOCK)
@@ -6165,8 +6176,9 @@ def get_templates_data():
         cur.execute("EXEC dbo.usp_GetTemplates")
 
         temps, id_to_key = {}, {}
-        for tid, key, po, is_active in cur.fetchall():
-            temps[key] = {"PO_Number_Format": po or "", "IsActive": bool(is_active)}
+        for tid, key, po, is_active, allow_scanned in cur.fetchall():
+            temps[key] = {"PO_Number_Format": po or "", "IsActive": bool(is_active),
+                          "AllowScannedPdfs": bool(allow_scanned)}
             id_to_key[tid] = key
 
         if cur.nextset():
@@ -6211,7 +6223,7 @@ def get_template_history(template_key, limit=200):
     try:
         cur = conn.cursor()
         cur.execute(
-            "SELECT a.Id, a.EventDatetime, a.Action, a.Detail, u.UserName "
+            "SELECT a.Id, a.EventDatetime, a.Action, a.Detail, COALESCE(NULLIF(u.FullName, ''), u.UserName) AS UserName "
             "FROM dbo.tbl_Audit_Event a LEFT JOIN dbo.tbl_User u ON u.UserId = a.UserId "
             "WHERE a.Entity = 'TEMPLATE' AND a.InvoiceNo = ? "
             "ORDER BY a.EventDatetime DESC", template_key)
@@ -6236,13 +6248,13 @@ def get_config_history(kind=None, limit=200):
         cur = conn.cursor()
         if kind:
             cur.execute(
-                "SELECT a.Id, a.EventDatetime, a.Action, a.Detail, u.UserName "
+                "SELECT a.Id, a.EventDatetime, a.Action, a.Detail, COALESCE(NULLIF(u.FullName, ''), u.UserName) AS UserName "
                 "FROM dbo.tbl_Audit_Event a LEFT JOIN dbo.tbl_User u ON u.UserId = a.UserId "
                 "WHERE a.Entity = 'CONFIG' AND a.Action = ? "
                 "ORDER BY a.EventDatetime DESC", kind)
         else:
             cur.execute(
-                "SELECT a.Id, a.EventDatetime, a.Action, a.Detail, u.UserName "
+                "SELECT a.Id, a.EventDatetime, a.Action, a.Detail, COALESCE(NULLIF(u.FullName, ''), u.UserName) AS UserName "
                 "FROM dbo.tbl_Audit_Event a LEFT JOIN dbo.tbl_User u ON u.UserId = a.UserId "
                 "WHERE a.Entity = 'CONFIG' "
                 "ORDER BY a.EventDatetime DESC")
@@ -6357,12 +6369,15 @@ def template_incomplete_batches(entity, invoice_type, name):
         conn.close()
 
 
-def save_template(entity, name, template_key, po_format, static, user_id=None, invoice_type=None, old_template_key=None):
+def save_template(entity, name, template_key, po_format, static, user_id=None, invoice_type=None,
+                   old_template_key=None, allow_scanned_pdfs=False):
     """Upsert one template header and MERGE its static values in bulk.
     `old_template_key`, when given and different from `template_key`, is a
     RENAME: the row is found by the OLD key and its Name/TemplateKey are
     updated in place (see usp_SaveTemplate's own comment) instead of this
-    becoming a new template.
+    becoming a new template. `allow_scanned_pdfs`: whether a scanned/
+    photocopied invoice under this template is OCR-extracted instead of
+    rejected outright.
     Sample: save_template('SPR', 'Bosch', 'SPR\\PART\\Bosch', 'SPRPUR/2026/', {'Purchase Header': {'Location_Code': 'CHN'}}, 7, 'PART')"""
     ensure_menu_schema()
     rows = [
@@ -6375,9 +6390,10 @@ def save_template(entity, name, template_key, po_format, static, user_id=None, i
     try:
         cur = conn.cursor()
         cur.execute(
-            "EXEC dbo.usp_SaveTemplate ?, ?, ?, ?, ?, ?, ?, ?",
+            "EXEC dbo.usp_SaveTemplate ?, ?, ?, ?, ?, ?, ?, ?, ?",
             entity, name, template_key, (po_format or None), rows, user_id, invoice_type,
             old_template_key if old_template_key and old_template_key != template_key else None,
+            1 if allow_scanned_pdfs else 0,
         )
         conn.commit()
     finally:
@@ -6631,6 +6647,7 @@ def init_user_table():
             "LastModifiedById": "INT NULL",
             "LastModifiedDatetime": "DATETIME NULL",
             "Email": "NVARCHAR(200) NULL",
+            "FullName": "NVARCHAR(200) NULL",
             "MustChangePassword": "BIT NOT NULL DEFAULT 0",
             "LastLoginDatetime": "DATETIME NULL",
             "LastLogoutDatetime": "DATETIME NULL",
@@ -6987,7 +7004,7 @@ def list_users():
         conn.close()
 
 
-def create_user(username, user_type_id, email, created_by=None, password=None, force_change=None):
+def create_user(username, user_type_id, email, created_by=None, password=None, force_change=None, full_name=None):
     """Create a user (raises if the name exists). Normally a system-
     generated temporary password is used and returned so the caller can
     email it. `password`: an admin-assigned password instead of an
@@ -6995,6 +7012,7 @@ def create_user(username, user_type_id, email, created_by=None, password=None, f
     directly by a Super Admin rather than through the email-a-temp-
     password flow (see api_create_user). Whichever password was actually
     used is returned; it is not persisted anywhere in plaintext.
+    `full_name`: optional, purely informational.
     Sample: create_user('jsmith', 1, 'jsmith@precisionit.co.in', 7)"""
     init_user_table()
     ensure_menu_schema()
@@ -7010,9 +7028,9 @@ def create_user(username, user_type_id, email, created_by=None, password=None, f
     try:
         cur = conn.cursor()
         cur.execute(
-            "EXEC dbo.usp_CreateUser ?, ?, ?, ?, ?, ?",
+            "EXEC dbo.usp_CreateUser ?, ?, ?, ?, ?, ?, ?",
             username, user_type_id, hash_password(temp_password), email, created_by,
-            1 if must_change else 0,
+            1 if must_change else 0, (full_name or "").strip() or None,
         )
         row = cur.fetchone()
         conn.commit()
@@ -7646,7 +7664,8 @@ def get_audit(header_id=None, batch=None, user=None, action=None, entity=None,
     if search:
         where.append("(a.FileName LIKE ? OR a.InvoiceNo LIKE ? OR a.BatchName LIKE ? OR a.Detail LIKE ? OR u.UserName LIKE ?)")
         args.extend([f"%{search}%"] * 5)
-    sql = ("SELECT TOP (?) a.Id, a.EventDatetime, a.UserId, ISNULL(u.UserName, 'System') AS UserName, a.Entity, "
+    sql = ("SELECT TOP (?) a.Id, a.EventDatetime, a.UserId, "
+           "ISNULL(COALESCE(NULLIF(u.FullName, ''), u.UserName), 'System') AS UserName, a.Entity, "
            "a.BatchName, a.Purchase_Header_ID, a.FileName, a.InvoiceNo, a.Action, a.FromStatus, a.ToStatus, a.Detail "
            "FROM dbo.tbl_Audit_Event a LEFT JOIN dbo.tbl_User u ON u.UserId = a.UserId"
            + (" WHERE " + " AND ".join(where) if where else "")
@@ -7831,7 +7850,7 @@ def batch_download_who(batch_names):
         cur = conn.cursor()
         ph = ", ".join("?" for _ in names)
         cur.execute(
-            f"SELECT a.BatchName, u.UserName, a.EventDatetime, "
+            f"SELECT a.BatchName, COALESCE(NULLIF(u.FullName, ''), u.UserName), a.EventDatetime, "
             f"ROW_NUMBER() OVER (PARTITION BY a.BatchName ORDER BY a.EventDatetime DESC, a.Id DESC) rn, "
             f"COUNT(*) OVER (PARTITION BY a.BatchName) cnt "
             f"FROM dbo.tbl_Audit_Event a LEFT JOIN dbo.tbl_User u ON u.UserId = a.UserId "

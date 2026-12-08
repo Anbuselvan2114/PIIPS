@@ -62,14 +62,17 @@ def folder_for(entity, invoice_type, name):
     return folder, base
 
 
-def save_template(entity, invoice_type, name, po_format, static, user_id=None, original_key=None):
+def save_template(entity, invoice_type, name, po_format, static, user_id=None, original_key=None,
+                   allow_scanned_pdfs=False):
     """`original_key`, when given and different from the key this call
     computes, is a RENAME (Template Edit screen's Template name field,
     admin-editable): the existing folder is moved to the new name and the
     existing DB row is updated in place - see usp_SaveTemplate. Entity and
     Invoice Type stay fixed in the UI (only `name` is editable there), but
     this is written generically off `original_key` in case that ever
-    changes."""
+    changes. `allow_scanned_pdfs`: whether a scanned/photocopied invoice
+    under this template is OCR-extracted instead of rejected outright -
+    see processor.py's _allow_scanned_for."""
     entity = (entity or "").strip()
     invoice_type = (invoice_type or "").strip()
     name = (name or "").strip().strip("/\\ ")
@@ -146,11 +149,21 @@ def save_template(entity, invoice_type, name, po_format, static, user_id=None, o
     import database
     try:
         database.save_template(entity, name, key, po_format or "", clean_static, user_id, invoice_type,
-                                old_template_key=original_key if is_rename else None)
+                                old_template_key=original_key if is_rename else None,
+                                allow_scanned_pdfs=allow_scanned_pdfs)
     except Exception as exc:  # noqa: BLE001 - most likely UQ_Template on a stale/inactive key
         if is_rename:
             raise ValueError(f'Could not rename to "{name}" - that key may already be in use: {exc}')
         raise
+
+    # The History popup only ever showed activate/deactivate events - a
+    # template's own creation (and rename) never left a trace there at all.
+    if is_new:
+        database.log_event("TEMPLATE_CREATED", entity="TEMPLATE", invoice_no=key,
+                            user_id=user_id, detail=f"Template created: {key}")
+    elif is_rename:
+        database.log_event("TEMPLATE_RENAMED", entity="TEMPLATE", invoice_no=key,
+                            user_id=user_id, detail=f"Template renamed: {original_key} -> {key}")
     return key, folder
 
 
