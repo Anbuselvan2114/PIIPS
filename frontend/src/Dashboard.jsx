@@ -676,7 +676,7 @@ export default function Dashboard({ user }) {
     ...(canDeleteBatches ? [{
       key: "_delete", label: "", sortable: false,
       render: (row) => (
-        <button className="btn btn-subtle btn-sm" disabled={deletingBatch === row.batch}
+        <button className="btn btn-danger btn-sm" disabled={deletingBatch === row.batch}
                 title="Delete this batch (soft delete - data is kept, just hidden)"
                 onClick={() => doDeleteBatch(row.batch)}>
           {deletingBatch === row.batch ? "…" : "🗑"}
