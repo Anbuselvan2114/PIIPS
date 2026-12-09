@@ -414,6 +414,33 @@ def _is_garbled_tax_invoice_title(low):
     )
 
 
+_COPY_MARKER_PHRASES = (
+    "original copy for recipient", "original for recipient",
+    "duplicate copy for transporter", "duplicate for transporter",
+    "triplicate copy for supplier", "triplicate for supplier",
+)
+
+
+def _is_garbled_copy_marker(text):
+    """A GST document-copy marker ("Original Copy for Recipient",
+    "Duplicate for Transporter") that OCR garbled badly enough that none
+    of LABEL_WORDS' literal phrases match it (e.g. "Criginal Copy tor
+    Recipient" - 'O' misread as 'C', 'f' misread as 't') - _label_span
+    never recognizes it, so the whole garbled line falls through as real
+    Name/Address content instead of being skipped like a clean copy
+    marker would be. Matched fuzzily against the row's own leading words
+    (same length as the reference phrase, so a long trailing
+    continuation some vendors append - "...provided by Bharti Airtel
+    Limited" - doesn't dilute the ratio) - a genuine company name/
+    address line is never this close a fuzzy match to one of these 6
+    fixed phrases."""
+    low = text.strip().lower()
+    return any(
+        difflib.SequenceMatcher(None, low[:len(phrase)], phrase).ratio() >= 0.8
+        for phrase in _COPY_MARKER_PHRASES
+    )
+
+
 _TITLE_WORDS = {
     "tax", "invoice", "bill", "of", "supply", "cash", "memo", "challan",
     "delivery", "cum", "original", "duplicate", "triplicate", "for",
@@ -479,6 +506,7 @@ def _is_label(text):
     low = text.lower()
     return (any(lbl in low for lbl in LABEL_WORDS)
             or _is_garbled_tax_invoice_title(low)
+            or _is_garbled_copy_marker(low)
             or _is_document_title(low))
 
 
@@ -578,6 +606,39 @@ def _looks_like_url_line(text):
 
 
 _HASH_FRAGMENT_RE = re.compile(r"^[0-9a-fA-F]{10,}$")
+
+# A stray extra "e" OCR'd onto the end of the "Ltd"/"Limited" company-suffix
+# abbreviation ("Supreme Computers India Pvt Ltde", "Precision TechServe
+# Private Limitede") - no real company's own legal suffix ends this way, so
+# it's always a character-recognition artifact (some source PDFs trigger it
+# on EVERY name on the page, suggesting a shared rendering/font quirk for
+# that document rather than a one-off misread), never genuine name text.
+_TRAILING_E_SUFFIX_RE = re.compile(r"(?i)\b(ltd|limited)e\b")
+
+# The common legal-suffix words that end a genuine company name - used to
+# find where a Name candidate's real content ends when address text (a
+# trailing city + 6-digit PIN code) is glued onto the SAME OCR row right
+# after it with no punctuation of its own ("Precision TechServe Private
+# Limited Chennai 600017").
+_COMPANY_SUFFIX_RE = re.compile(
+    r"(?i)\b(?:private\s+limited|pvt\.?\s*ltd\.?|limited|ltd\.?|llp|inc\.?)\b"
+)
+
+
+def _split_trailing_pincode_address(text):
+    """(name, address_tail) - `address_tail` is None unless `text` ends with
+    a recognized company-suffix word (Ltd/Limited/Pvt Ltd/...) FOLLOWED by
+    more text that itself ends in a 6-digit PIN code - a city/address
+    fragment belonging on the next (Address) line, not glued onto the Name.
+    Conservative: a Name with no recognized suffix word at all (so there's
+    no safe anchor to split on) is returned unchanged."""
+    matches = list(_COMPANY_SUFFIX_RE.finditer(text))
+    if not matches:
+        return text, None
+    tail = text[matches[-1].end():].strip(" ,.-")
+    if tail and re.search(r"\d{6}", tail):
+        return text[:matches[-1].end()].strip(), tail
+    return text, None
 
 
 def _looks_like_hash_fragment(text):
@@ -1328,6 +1389,12 @@ def extract(header_rows, footer_rows, page_width):
         # below to recognize logo artwork printed far to the left of the
         # letterhead's real text column.
         name_x = {}
+        # Set when a "Shipped From:" / "Ship From:" caption (see LABEL_WORDS)
+        # is seen for a section - the next genuine content row reached for
+        # that same section is the real dispatch company name, overriding
+        # whatever Name was already picked up (right or wrong) rather than
+        # being folded into its Address. See the two consumption sites below.
+        shipped_from_pending = {}
         for ri, row in enumerate(scan_rows):
                 if ri in consumed_as_continuation:
                     continue
@@ -1565,6 +1632,28 @@ def extract(header_rows, footer_rows, page_width):
                             section = name
                             switched = True
                             break
+                    # A free-form invoice with no "Bill To"/"Ship To" caption
+                    # at all - just a bare "To," salutation (see
+                    # EXACT_SECTION_MARKERS above) - can have the document's
+                    # own title banner glued onto that same row with no
+                    # punctuation of its own ("To Rental Invoice", "To Tax
+                    # Invoice") instead of sitting on its own separate line.
+                    # Recognize the title by its LAST word being a known
+                    # title-anchor word (see _TITLE_ANCHOR_WORDS -
+                    # "invoice"/"challan"/etc., words no real company name
+                    # ends its own name on) and few enough words to plausibly
+                    # be a title rather than genuine buyer-name content -
+                    # treated the same as the bare "To," case (marker-only,
+                    # switch and discard) rather than the leftover "To
+                    # <Title>" text wrongly surviving (once the title word
+                    # itself is separately trimmed off below) as this
+                    # section's own Name.
+                    if not switched and stripped.startswith("to "):
+                        rest_words = stripped[3:].split()
+                        if (1 <= len(rest_words) <= 3
+                                and rest_words[-1] in _TITLE_ANCHOR_WORDS):
+                            section = "Buyer"
+                            switched = True
                 if switched:
                     any_switch = True
                     # The winning marker phrase can share its row with real
@@ -1677,6 +1766,23 @@ def extract(header_rows, footer_rows, page_width):
                         # seller's own letterhead.
                         section = "Buyer"
 
+                # "Shipped From:" captions the Seller's own dispatch company
+                # (see LABEL_WORDS) - flag it so the next genuine content row
+                # reached for this section (below) becomes the authoritative
+                # Seller Name, even overriding a wrong Name already claimed
+                # from an earlier, unrelated row (e.g. a garbled letterhead
+                # fragment sitting above it). Checked here, ahead of every
+                # noise filter below (GSTIN/phone/hash/etc.) - the row's own
+                # remainder after the label (often an IRN hash) can otherwise
+                # get misread as one of those (e.g. a long hex IRN hash
+                # matching the bare-phone-number check) and `continue` away
+                # before the label itself is ever looked at downstream.
+                if section == "Seller":
+                    lead_span = _label_span(text)
+                    if (lead_span is not None and lead_span[0] == 0
+                            and low[lead_span[0]:lead_span[1]] in ("shipped from", "ship from")):
+                        shipped_from_pending[section] = True
+
                 # GSTIN on this line -> party gstin (see _gstin_from_text
                 # for why the original, un-stripped text is tried first)
                 val = _gstin_from_text(text)
@@ -1782,9 +1888,10 @@ def extract(header_rows, footer_rows, page_width):
                 if span is not None:
                     start, end = span
                     if start == 0:
+                        matched_label = low[start:end]
                         # "Contact Person.: Mr.Ramesh 9940681023" - a person to
                         # call, not part of the party's name or address.
-                        if low[start:end] in ("contact person", "contect person"):
+                        if matched_label in ("contact person", "contect person"):
                             continue
                         text = text[end:].lstrip(" :,-.")
                         # "Shipped From:" (label) sharing its row with the right
@@ -1864,10 +1971,66 @@ def extract(header_rows, footer_rows, page_width):
                 if re.match(r"(?i)(irn|ack)\b", text):
                     continue
 
+                # A GST document-copy marker OCR garbled past any literal
+                # LABEL_WORDS match (see _is_garbled_copy_marker) - metadata,
+                # never a party name or address line.
+                if _is_garbled_copy_marker(text):
+                    continue
+
+                # "Shipped From:" (see above) flagged this section for an
+                # override - this is the first genuine content row reached
+                # since then (every metadata/label/noise row in between
+                # already hit its own `continue` above), so it's the real
+                # dispatch company name. Replace whatever Name this section
+                # already has - right or wrong - instead of letting it fall
+                # through to the ordinary Address-append branch below.
+                if shipped_from_pending.get(section):
+                    # The real name can still share this row with an
+                    # e-invoice "Ack. No : <value>"/"Ack. Date : <value>"/
+                    # "IRN ..." caption glued on past the divider's own cut
+                    # point (e.g. "Supreme Computers India Pvt Ltd Ack. No :
+                    # 152627202905506") - trim it off the same way a
+                    # trailing label is trimmed off an address line
+                    # elsewhere, rather than keeping it as part of the Name.
+                    name_text = text
+                    meta = re.search(r"(?i)\b(?:irn|ack\.?\s*no|ack\.?\s*date)\b", name_text)
+                    if meta:
+                        name_text = name_text[:meta.start()].rstrip(" ,;:-")
+                    if not name_text:
+                        continue
+                    out[f"{section} Name"] = name_text
+                    named[section] = True
+                    name_x[section] = left[0]["x"]
+                    shipped_from_pending[section] = False
+                    continue
+
                 # A bare customer/account code ("Bill To- C000568") captions the
                 # block but is not the company name - the name follows.
-                if not named[section] and re.fullmatch(r"[A-Za-z]{1,3}\d{4,10}", text.strip()):
-                    continue
+                if not named[section]:
+                    code_match = re.match(r"^[A-Za-z]{1,3}\d{4,10}\b", text.strip())
+                    if code_match:
+                        remainder = text.strip()[code_match.end():].strip(" :,-.")
+                        if not remainder:
+                            continue
+                        # The code can be glued directly onto the section's
+                        # own trailing address content on the same OCR row
+                        # ("Bill To- C000568 No: 22, Habibullah Road
+                        # T.Nagar") instead of sitting alone on its own
+                        # line - when what's left after it looks like a
+                        # door/building-number address opener ("No: 22,
+                        # ...", "No.18/18, ..."), it's address text, not the
+                        # party's name - keep it as Address and leave the
+                        # Name slot open for the row that actually carries
+                        # the real name.
+                        if re.match(r"(?i)^no\.?\s*:?\s*\d", remainder):
+                            key = f"{section} Address"
+                            out[key] = (
+                                f"{out[key]}\n{remainder}".strip()
+                                if out.get(key) else remainder
+                            )
+                            continue
+                        text = remainder
+                        low = text.lower()
 
                 # First non-label line = party name; rest = address
                 if not named[section]:
@@ -1890,9 +2053,16 @@ def extract(header_rows, footer_rows, page_width):
                         # the same way so the real name on the row right
                         # after it is what gets claimed here instead.
                         continue
-                    out.setdefault(f"{section} Name", text)
+                    name_text, addr_tail = _split_trailing_pincode_address(text)
+                    out.setdefault(f"{section} Name", name_text)
                     named[section] = True
                     name_x[section] = left[0]["x"]
+                    if addr_tail:
+                        addr_key = f"{section} Address"
+                        out[addr_key] = (
+                            f"{out[addr_key]}\n{addr_tail}".strip()
+                            if out.get(addr_key) else addr_tail
+                        )
                     # Some 2-line logos stack the company name across two
                     # consecutive rows (e.g. "Hewlett Packard" / "Enterprise"
                     # - the actual two-line HPE wordmark, or "Anakage
@@ -2143,6 +2313,13 @@ def extract(header_rows, footer_rows, page_width):
             fields["Buyer State Name"] = pos
 
     _split_embedded_buyer_block(fields)
+
+    for _name_key in ("Seller Name", "Buyer Name", "Consignee Name"):
+        _val = fields.get(_name_key)
+        if _val:
+            fields[_name_key] = _TRAILING_E_SUFFIX_RE.sub(
+                lambda m: m.group(1), _val
+            )
 
     return fields
 

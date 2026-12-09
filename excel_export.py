@@ -338,6 +338,25 @@ def _description_override(sheet, col, inv, item, smap):
     return None
 
 
+def _address_override(sheet, col, inv):
+    """Purchase Header's "Pay-to Address"/"Buy-from Address" can be given a
+    template static value (same Template screen mechanism as the
+    Description override above) for a vendor whose own printed address
+    block is unreliable to extract (e.g. a utility bill with no standard
+    letterhead address at all, or OCR noise that consistently garbles it) -
+    when set, it wins over the normally-mapped OCR value. Unlike
+    Description, there's no twin field to divert the real value into: the
+    static value here IS the intended replacement, not a fallback for data
+    that's merely missing. Returns None for every other sheet/column, or
+    when this column has no static override configured at all (the
+    ordinary case - the normal mapped OCR value is used exactly as
+    before)."""
+    if sheet != "Purchase Header" or col not in ("Pay-to Address", "Buy-from Address"):
+        return None
+    static_addr = (inv.get("_static") or {}).get("Purchase Header", {}).get(col, "")
+    return static_addr or None
+
+
 def _row(inv, item, sheet, smap, cols):
     """Build one row dict: relationship keys win, else mapped, else static."""
     row = {}
@@ -345,6 +364,8 @@ def _row(inv, item, sheet, smap, cols):
         ov = _link_override(sheet, c, inv, item)
         if ov is None:
             ov = _description_override(sheet, c, inv, item, smap)
+        if ov is None:
+            ov = _address_override(sheet, c, inv)
         row[c] = ov if ov is not None else _cell_value(inv, item, sheet, smap, c)
     if sheet == "Purchase Line" and item is not None:
         # The PDF's own raw HSN reading, kept alongside the mapped

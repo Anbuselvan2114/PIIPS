@@ -274,9 +274,19 @@ def _hsn_lookup_items(data, order_no):
     for item in data.get("items", []) or []:
         if item.get("_charge"):
             continue  # freight / courier lines aren't Navision parts
+        # Ask about both the displayed (noise-stripped) Description and the
+        # pre-cleanup text (see ocr_engine/invoice_schema's
+        # _description_raw), when they differ: which one SF's own
+        # registered PartSpecification matches isn't consistent across
+        # vendors - some keep serials/alternate P/N codes inline, some were
+        # entered without them - so _apply_hsn_map tries both rather than
+        # assuming one convention everywhere.
         desc = str(item.get("Description", "")).strip()
         if desc:
             items.append({"PartSpecification": desc, "PurchaseOrderNo": order_no})
+        raw_desc = str(item.get("_description_raw") or "").strip()
+        if raw_desc and raw_desc != desc:
+            items.append({"PartSpecification": raw_desc, "PurchaseOrderNo": order_no})
     return items
 
 
@@ -327,11 +337,23 @@ def _apply_hsn_map(data, order_no, hsn_map):
             item["TaxPercentage"] = info["TaxPercentage"]
             item["GST_%"] = info["TaxPercentage"]
 
+    def _lookup(desc_item):
+        # Try the displayed (noise-stripped) Description first - the
+        # convention that already works for most vendors - and only fall
+        # back to the pre-cleanup text when that finds nothing, rather than
+        # preferring one over the other everywhere (see _hsn_lookup_items).
+        info = hsn_map.get((_clean(order_no), _clean(desc_item.get("Description"))))
+        if info:
+            return info
+        raw_desc = desc_item.get("_description_raw")
+        if raw_desc:
+            info = hsn_map.get((_clean(order_no), _clean(raw_desc)))
+        return info
+
     for item in items:
         if item.get("_charge"):
             continue
-        info = hsn_map.get((_clean(order_no), _clean(item.get("Description"))))
-        _apply_info(item, info)
+        _apply_info(item, _lookup(item))
 
     # A vendor can print the SAME physical part twice on one PO as separate
     # serialized units (e.g. "18.5 LED MONITOR ... RAA06UW05165" / "...
@@ -365,8 +387,7 @@ def _apply_hsn_map(data, order_no, hsn_map):
         )
         if sibling is None:
             continue
-        info = hsn_map.get((_clean(order_no), _clean(sibling.get("Description"))))
-        _apply_info(item, info)
+        _apply_info(item, _lookup(sibling))
 
 
 # ---------------------------------------------------------------------------

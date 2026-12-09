@@ -1769,6 +1769,20 @@ class OCREngine:
                             # ordinary letterhead's first lines would.
                             boxes = self._header_image_boxes(page, boxes) + boxes
                             inputs.append((boxes, None, False))   # fast path
+                        elif not is_broken_font and not page.get_images(full=True):
+                            # A scan/photocopy always carries its content as
+                            # a pasted raster image - a page with no
+                            # embedded image at all can never be one, no
+                            # matter how little text it has (e.g. a
+                            # near-blank trailing/signature page below
+                            # _pdf_text_boxes's word/char floor). Treat it
+                            # as the empty-but-genuine born-digital page it
+                            # is, rather than rasterising/OCR'ing a page
+                            # with nothing to OCR and misflagging the WHOLE
+                            # document as scanned (see read_pdf's
+                            # IsScanned), which can wrongly reject every
+                            # page under a template that disallows scans.
+                            inputs.append(([], None, False))
                         else:
                             inputs.append((
                                 None, self._render_pdf_page(pdf_path, page.number + 1),
@@ -4555,6 +4569,15 @@ class OCREngine:
         # Cleanup
 
         for seq, item in enumerate(items, start=1):
+
+            # Service First's own registered part text (matched against in
+            # service_api._apply_hsn_map) keeps serials/alternate P/N codes
+            # inline that the noise-stripping below removes for display -
+            # save the fully row-merged text now, before any of it runs, so
+            # that exact-string match still has the best chance of lining up
+            # with SF's own wording instead of silently losing it to cleanup
+            # noise-removal that SF's side was never applying.
+            item["_description_raw"] = item.get("Description", "")
 
             # Device serial numbers ("Serial Number:CN05NT8RPRC00626041SA08",
             # "S/N: CN-0657PN-64180-...") are never part of the item's name:

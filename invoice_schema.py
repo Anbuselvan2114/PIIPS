@@ -1598,6 +1598,12 @@ def build_invoice_json(result, pdf_path=""):
             if not it.get("Rate"):
                 it["Rate"] = amt_n
         raw_desc = it.get("Description", "")
+        # ocr_engine's own noise-stripping (serials, alternate P/N codes,
+        # ...) already ran by the time raw_desc is read here - _description_raw
+        # is the fully row-merged text from before any of that, closer to
+        # what Service First has registered for this part (see
+        # service_api._apply_hsn_map's exact-match lookup).
+        sf_match_desc = it.get("_description_raw") or raw_desc
         is_charge = bool(it.get("charge"))
 
         # The invoice-level rate covers layouts with a proper tax-summary
@@ -1694,6 +1700,7 @@ def build_invoice_json(result, pdf_path=""):
                 else ("Goods 0%" if (no_gst_charged and not is_charge) else "")
             ),
             "PartSpecification": desc,
+            "_description_raw": sf_match_desc,
             # Seed from the PDF's own table HSN/SAC column so it's used
             # whenever the Service First HSN lookup doesn't return a match
             # for this line (enrich_items overwrites it when SF does).
