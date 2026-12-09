@@ -313,11 +313,38 @@ def _link_override(sheet, col, inv, item):
     return None
 
 
+def _description_override(sheet, col, inv, item, smap):
+    """Purchase Line "Description" can be given a template static value
+    (Template.jsx's deliberate carve-out letting Description be configured
+    even though it's normally PDF-mapped - see Template.jsx's
+    isDescriptionOverride) for a vendor whose own printed description is
+    noise-filled and better replaced with a clean fixed value. When that
+    static value is set, it wins for "Description" - but rather than just
+    discarding the invoice's real extracted text, that original wording is
+    diverted into "Narration" instead, so it's not lost. Returns None for
+    every other sheet/column, or when Description has no static override at
+    all (the ordinary case - Narration is then left untouched/blank exactly
+    as it always was)."""
+    if sheet != "Purchase Line" or item is None:
+        return None
+    static_desc = (inv.get("_static") or {}).get("Purchase Line", {}).get("Description", "")
+    if not static_desc:
+        return None
+    if col == "Description":
+        return static_desc
+    if col == "Narration":
+        desc_spec = smap.get("Description", "")
+        return _resolve(desc_spec, inv, item) if desc_spec else (item.get("Description") or "")
+    return None
+
+
 def _row(inv, item, sheet, smap, cols):
     """Build one row dict: relationship keys win, else mapped, else static."""
     row = {}
     for c in cols:
         ov = _link_override(sheet, c, inv, item)
+        if ov is None:
+            ov = _description_override(sheet, c, inv, item, smap)
         row[c] = ov if ov is not None else _cell_value(inv, item, sheet, smap, c)
     if sheet == "Purchase Line" and item is not None:
         # The PDF's own raw HSN reading, kept alongside the mapped

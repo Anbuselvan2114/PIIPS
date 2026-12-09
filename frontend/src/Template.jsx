@@ -182,11 +182,22 @@ function TemplateEdit({ data, sources, editKey, user, onBack }) {
   // gap when a particular bill states none at all (e.g. a GST-
   // unregistered recipient, or a layout that just never prints it).
   const isLocationGstReg = (sheet, col) => sheet === "Purchase Header" && col === "Location GST Reg. No.";
+  // Purchase Line "Description" is normally PDF-read (per-line, varies by
+  // invoice) so the ordinary "already mapped -> not template-editable" rule
+  // hides it - but a vendor whose own printed description is noise-filled
+  // can have it deliberately overridden here with one clean static value
+  // instead. When set, the invoice's real extracted description isn't
+  // discarded - it's diverted into "Narration" instead (see
+  // excel_export._description_override). Leave this field unconfigured
+  // (the ordinary case) and nothing changes: Description stays PDF-read,
+  // Narration stays blank, exactly as before.
+  const isDescriptionOverride = (sheet, col) => sheet === "Purchase Line" && col === "Description";
   const unmapped = (sheet) => (columns[sheet] || []).filter((c) =>
-    isServiceNo(sheet, c) || isLocationGstReg(sheet, c) || !(mapping[sheet] && mapping[sheet][c]));
+    isServiceNo(sheet, c) || isLocationGstReg(sheet, c) || isDescriptionOverride(sheet, c)
+    || !(mapping[sheet] && mapping[sheet][c]));
   const setVal = (sheet, col, val) => setValues((v) => ({ ...v, [sheet]: { ...v[sheet], [col]: val } }));
   const sourceOf = (sheet, col) => {
-    const base = (isServiceNo(sheet, col) || isLocationGstReg(sheet, col))
+    const base = (isServiceNo(sheet, col) || isLocationGstReg(sheet, col) || isDescriptionOverride(sheet, col))
       ? "Template" : ((sources[sheet] || {})[col] || "Template");
     const hasStatic = Boolean((values[sheet] || {})[col]);
     return base === "Template" && !hasStatic ? "None" : base;
@@ -303,9 +314,22 @@ function TemplateEdit({ data, sources, editKey, user, onBack }) {
           .map((col) => ({ _key: col, column: col, source: sourceOf(sheet, col) }));
 
         // Candidates for the dropdown: blank, not-yet-added "None" columns.
-        const noneOptions = unmapped(sheet).filter(
-          (col) => sourceOf(sheet, col) === "None" && !added.includes(col)
-        );
+        // Purchase Line's "Description"/"Narration" are mutually exclusive -
+        // Narration only ever holds the invoice's own real description as
+        // an automatic side effect of overriding Description with a static
+        // value (see excel_export._description_override), so once either
+        // one is configured the other is hidden rather than offered as a
+        // second, independently-set static field.
+        const configuredCols = rows.map((r) => r.column);
+        const descNarrationPair = ["Description", "Narration"];
+        const noneOptions = unmapped(sheet).filter((col) => {
+          if (sourceOf(sheet, col) !== "None" || added.includes(col)) return false;
+          if (sheet === "Purchase Line" && descNarrationPair.includes(col)) {
+            const other = col === "Description" ? "Narration" : "Description";
+            if (configuredCols.includes(other)) return false;
+          }
+          return true;
+        });
 
         const addControls = (
           <>
