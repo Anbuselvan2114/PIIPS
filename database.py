@@ -1576,29 +1576,51 @@ def _assign_document_numbers(cur, header_rows, batch_name=None):
     _find_no_collision, passed this same `batch_name` so a match that's
     actually one of this batch's OWN other headers is never treated as a
     collision) before writing anything - raises ValueError and writes
-    nothing at all if one is found (a concurrent download's race, or two
-    headers whose no-template fallback happens to collide), rather than
-    silently letting two batches share a Document No."""
+    nothing at all if one is found (a concurrent download's race), rather
+    than silently letting two batches share a Document No.
+
+    Document No. always comes from the invoice's own template - never a
+    made-up fallback - so a header whose live PO_Number_Format can't be
+    resolved at all is refused outright instead of silently using its
+    vendor Invoice No. (which looked like an arbitrary/random number next
+    to the expected PO-format sequence). In normal use this is unreachable:
+    template_store.save_template refuses to rename a template that already
+    has batches/invoices under it, and a UI "Delete" only deactivates a
+    template (keeps the row, so its PO_Number_Format stays resolvable) -
+    this only fires if a template row was hard-deleted or renamed outside
+    the app entirely while invoices still referenced its old path."""
     header_rows = sorted(header_rows, key=lambda r: r.get("Id") or 0)
     header_ids = [row.get("Id") for row in header_rows]
     po_fmt_by_header = _po_number_formats_for_headers(cur, header_ids)
+    unresolved = [
+        row for row in header_rows
+        if row.get("Id") is not None and not po_fmt_by_header.get(row.get("Id"))
+    ]
+    if unresolved:
+        listing = "\n".join(
+            f"- {(row.get('InvoiceNo') or ('header #' + str(row.get('Id')))).strip()}"
+            for row in unresolved
+        )
+        raise ValueError(
+            "Can't mint a Document No. for the following invoice(s) - their "
+            "template's PO Number Format is blank, or the template has been "
+            "renamed/deleted since they were processed:\n"
+            f"{listing}\nFix the template (set/restore its PO Number Format), "
+            "then try the download again."
+        )
+
     seq_by_prefix = {}
     proposed = {}
     for row in header_rows:
         header_id = row.get("Id")
         if header_id is None:
             continue
-        po_fmt = po_fmt_by_header.get(header_id, "")
+        po_fmt = po_fmt_by_header[header_id]
         row["PO_Number_Format"] = po_fmt
-        if po_fmt:
-            if po_fmt not in seq_by_prefix:
-                seq_by_prefix[po_fmt] = _next_doc_no_seq(cur, po_fmt, header_ids)
-            new_no = f"{po_fmt}{seq_by_prefix[po_fmt]:06d}"
-            seq_by_prefix[po_fmt] += 1
-        else:
-            # No template prefix on record - fall back to the invoice's own
-            # number so it's at least deterministic, never blank.
-            new_no = (row.get("InvoiceNo") or f"DOC{header_id}").strip()
+        if po_fmt not in seq_by_prefix:
+            seq_by_prefix[po_fmt] = _next_doc_no_seq(cur, po_fmt, header_ids)
+        new_no = f"{po_fmt}{seq_by_prefix[po_fmt]:06d}"
+        seq_by_prefix[po_fmt] += 1
         proposed[header_id] = new_no
 
     collision = _find_no_collision(cur, proposed, batch_name)
