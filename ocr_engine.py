@@ -372,6 +372,45 @@ _BARE_SERIAL_LIST_RE = re.compile(
 )
 
 
+# A rental/lease invoice's own restated billing period ("Rental Charges
+# From : 22-10-2026 To : 21-11-2026") - administrative boilerplate repeated
+# on every such invoice regardless of item, never part of the item's own
+# name. Both dates are required so a genuine "From ... To ..." describing
+# the item itself (rare, but not the label this is built around) isn't
+# touched without the distinctive "Rental Charges" lead-in.
+_RENTAL_CHARGES_PERIOD_RE = re.compile(
+    r"(?i)Rental\s+Charges\s+From\s*:?\s*[\d./-]+\s*To\s*:?\s*[\d./-]+"
+)
+
+# A restated Purchase Order reference ("REF P.O.PO-2627-101648-", "Ref PO
+# No: 12345") glued into the Description - the label makes it unambiguous
+# this is a cross-reference, not the item's own name.
+_REF_PO_RESTATEMENT_RE = re.compile(r"(?i)\bREF\.?\s*P\.?\s*O\.?\s*(?:No\.?)?\s*[:#]?\s*[A-Za-z0-9\-/]*")
+
+# A restated validity/expiry date ("Validity till 21/7/2027", "P.O VALID
+# TILL 22-10-2026") - same reasoning as the rental period above. An
+# optional leading dash/"P.O" prefix (however that restatement happened to
+# be worded on this invoice) is swallowed too, so it doesn't survive as an
+# orphan fragment once the date itself is removed.
+_VALIDITY_TILL_RE = re.compile(r"(?i)[-\s]*(?:P\.?O\.?\s*)?valid(?:ity)?\s+till\s*:?\s*[\d./-]+")
+
+# A rental/lease invoice that restates the end-customer's name inline
+# ("CLIENT NAME - DIMEXON DIAMONDS LTD") - verified absent from every
+# other invoice ever processed, so this trio only ever fires on that
+# narrow, distinctive layout. Once that label shows up: the leading
+# "<DC.No>/<DC.No> <DCDate>" pair restated at the very start of the cell
+# is noise (see _LEADING_REF_DATE_RE), everything from "CLIENT NAME"
+# onward (the restated name plus whatever technical spec paragraph
+# follows it) is noise, and the bare asset-tag code immediately preceding
+# "CLIENT NAME" (e.g. "F2WS542", "1PL99V2" - no label of its own, unlike
+# _SERIAL_NO_RE's cases) is noise too - what's left between them is the
+# item's genuine product name.
+_CLIENT_NAME_PRESENT_RE = re.compile(r"(?i)CLIENT\s+NAME")
+_LEADING_REF_DATE_RE = re.compile(r"^\s*\S+/\S+\s+\d{1,2}/\d{1,2}/\d{4}\s*")
+_CLIENT_NAME_ONWARD_RE = re.compile(r"(?i)CLIENT\s+NAME.*$", re.DOTALL)
+_TRAILING_ASSET_TAG_RE = re.compile(r"\s+[A-Z0-9]{5,10}\s*$")
+
+
 # A page that IS a government-generated E-way Bill copy in its own right -
 # not an ordinary invoice page that merely prints its OWN "E-way Bill No."
 # as one field among many (that alone doesn't make the page an e-way bill;
@@ -4507,6 +4546,22 @@ class OCREngine:
             item["Description"] = _DELL_TAG_RE.sub(" ", item["Description"])
             # Unlabelled bare serial lists ("3ZXRTD4 / 59YRTD4 / HT2S7D4 /").
             item["Description"] = _BARE_SERIAL_LIST_RE.sub(" ", item["Description"])
+            # Rental period / PO cross-reference / validity-till boilerplate
+            # restated inline in the Description (common on rental/lease
+            # invoices) - administrative noise, never the item's own name.
+            item["Description"] = _RENTAL_CHARGES_PERIOD_RE.sub(" ", item["Description"])
+            item["Description"] = _REF_PO_RESTATEMENT_RE.sub(" ", item["Description"])
+            item["Description"] = _VALIDITY_TILL_RE.sub(" ", item["Description"])
+            # A restated end-customer "CLIENT NAME -" marks a rental invoice
+            # layout rare enough (see _CLIENT_NAME_PRESENT_RE's own comment)
+            # that the item's genuine product name can be isolated: strip
+            # the leading "<ref>/<ref> <date>" pair, everything from
+            # "CLIENT NAME" onward, and the bare asset tag immediately
+            # before it.
+            if _CLIENT_NAME_PRESENT_RE.search(item["Description"]):
+                item["Description"] = _LEADING_REF_DATE_RE.sub("", item["Description"])
+                item["Description"] = _CLIENT_NAME_ONWARD_RE.sub("", item["Description"])
+                item["Description"] = _TRAILING_ASSET_TAG_RE.sub("", item["Description"])
 
             item["Description"] = re.sub(
                 r"\s+",
