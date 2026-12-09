@@ -372,6 +372,27 @@ _BARE_SERIAL_LIST_RE = re.compile(
 )
 
 
+# A table row's own serial-number column bleeding into the start of the
+# Description cell ("2|GSAY0128Grandstream GWN7660E...", "1|HPMN032HP..."):
+# a misdetected column boundary on that one row carries the adjacent
+# "Sl.No" cell's digit plus the column's vertical rule character into the
+# Description text. A genuine description never starts with a bare number
+# immediately followed by "|", so this is always noise, never content.
+_LEADING_SL_NO_PIPE_RE = re.compile(r"^\s*\d{1,3}\s*\|\s*")
+
+# A Unit-of-Measure + money-shaped amount cluster bleeding into the middle
+# of the Description cell ("Mother Board Nos19,980.00Nos Lenovo..."; "CARD
+# Nos 4,900.00 Nos 4,900.00 HP..."), splitting the item's short name from
+# its own continuation/spec line - the row's Unit/Rate columns were
+# re-printed inline instead of staying in their own cells. One or more
+# repeated UOM+amount tokens, with an optional trailing bare UOM, are
+# always this column bleed (a genuine description never contains a
+# standalone UOM word glued directly to a 2-decimal money figure).
+_UOM_AMOUNT_CLUSTER_RE = re.compile(
+    r"(?i)\b(?:(?:nos|pcs|pc|set|sets|box|boxes|unit|units|qty)\s*[\d,]+\.\d{2}\s*)+"
+    r"(?:nos|pcs|pc|set|sets|box|boxes|unit|units|qty)?\b"
+)
+
 # A rental/lease invoice's own restated billing period ("Rental Charges
 # From : 22-10-2026 To : 21-11-2026") - administrative boilerplate repeated
 # on every such invoice regardless of item, never part of the item's own
@@ -4546,6 +4567,12 @@ class OCREngine:
             item["Description"] = _DELL_TAG_RE.sub(" ", item["Description"])
             # Unlabelled bare serial lists ("3ZXRTD4 / 59YRTD4 / HT2S7D4 /").
             item["Description"] = _BARE_SERIAL_LIST_RE.sub(" ", item["Description"])
+            # Misdetected column boundary carrying the row's own Sl.No. +
+            # table rule into the start of the Description cell.
+            item["Description"] = _LEADING_SL_NO_PIPE_RE.sub("", item["Description"])
+            # Unit/Rate column reprinted inline, splitting the item's name
+            # from its own continuation/spec line.
+            item["Description"] = _UOM_AMOUNT_CLUSTER_RE.sub(" ", item["Description"])
             # Rental period / PO cross-reference / validity-till boilerplate
             # restated inline in the Description (common on rental/lease
             # invoices) - administrative noise, never the item's own name.
