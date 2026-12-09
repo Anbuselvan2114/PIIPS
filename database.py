@@ -2142,7 +2142,7 @@ def _invoice_list(where_sql, params):
             "FROM dbo.tbl_Purchase_Tracker pt WITH (NOLOCK) "
             "JOIN dbo.tbl_Purchase_Header h WITH (NOLOCK) ON h.Id = pt.Purchase_Header_ID "
             "LEFT JOIN dbo.tbl_status s WITH (NOLOCK) ON s.StatusId = pt.StatusID "
-            f"WHERE {where_sql} ORDER BY h.Id"
+            f"WHERE ISNULL(pt.IsDeleted, 0) = 0 AND ({where_sql}) ORDER BY h.Id"
         )
         cur.execute(sql, *params)
         out = []
@@ -5130,7 +5130,8 @@ _MENU_PROC_DDL = [
         -- NOLOCK: pure display (Dashboard tiles), never gates a write decision.
         SELECT s.StatusId, s.StatusName, COUNT(pt.Id) AS Cnt
         FROM dbo.tbl_status s WITH (NOLOCK)
-        LEFT JOIN dbo.tbl_Purchase_Tracker pt WITH (NOLOCK) ON pt.StatusID = s.StatusId
+        LEFT JOIN dbo.tbl_Purchase_Tracker pt WITH (NOLOCK)
+               ON pt.StatusID = s.StatusId AND ISNULL(pt.IsDeleted, 0) = 0
         GROUP BY s.StatusId, s.StatusName, s.DisplayOrder
         ORDER BY ISNULL(s.DisplayOrder, s.StatusId);
     END

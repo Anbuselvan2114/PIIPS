@@ -1010,8 +1010,21 @@ class JobManager:
                         except Exception:  # noqa: BLE001 - file move is best-effort
                             traceback.print_exc()
 
+                    # No Purchase_Header ever gets created for a file that
+                    # fails this early (unlike NEW TEMPLATE/UNSUPPORTED
+                    # verdicts reached further down, which do) - "rel" is
+                    # what _reset_moved_files needs to find and reset this
+                    # file's upload-log entry, since there's no linked
+                    # tracker row for usp_GetInitiatedFiles to recognise as
+                    # reprocessable otherwise (see that method's docstring).
+                    try:
+                        rel = os.path.relpath(src_path, job.source_folder).replace("\\", "/")
+                    except Exception:  # noqa: BLE001
+                        rel = None
+
                     records = [{
                         "file": filename,
+                        "rel": rel,
                         "status": "error",
                         "error": str(exc),
                         "moved_to": moved_to,
@@ -1692,9 +1705,15 @@ class JobManager:
 
     @staticmethod
     def _reset_moved_files(job):
-        """Files whose format wasn't trained get moved to New_Format during a
-        run. Reset their input-file log entry to StatusID = 0 so any user can
-        upload the same PDF again once the format has been trained."""
+        """A file that fails outright - corrupt/unreadable, or a scanned/
+        photocopied PDF this template didn't yet allow - gets moved to
+        UNSUPPORTED ("error") with no Purchase_Header row ever created for
+        it, so tbl_InputFile_Log's own StatusID is the only thing marking it
+        done. Reset it to 0 so any user can upload the same PDF again once
+        the issue's fixed (e.g. the template's "Allow scanned/photocopied
+        PDFs" is turned on) - without this, usp_GetInitiatedFiles has no
+        linked tracker row to recognise as reprocessable and would otherwise
+        call the exact same file "already initiated" forever."""
         try:
             import config_store
             if not (config_store.load_config().get("db_connection") or "").strip():
@@ -1702,7 +1721,7 @@ class JobManager:
             import database
             rels = [
                 r.get("rel") for r in job.results
-                if r.get("status") == "unknown" and r.get("rel")
+                if r.get("status") in ("unknown", "error") and r.get("rel")
             ]
             if rels:
                 database.reset_input_files(rels)
