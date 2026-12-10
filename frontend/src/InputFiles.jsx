@@ -1,8 +1,58 @@
 import { useEffect, useRef, useState } from "react";
-import { getInputFiles, uploadInputFiles, getTemplates } from "./api";
+import { getInputFiles, uploadInputFiles, getTemplates, getStatusFiles } from "./api";
 import { DataTable, SearchableSelect } from "./components";
 
+const RETRY_TABS = [
+  { key: "upload", label: "Upload" },
+  { key: "UNSUPPORTED", label: "Unsupported" },
+  { key: "PENDING IN SF", label: "Pending in SF" },
+  { key: "DELETED", label: "Deleted", superAdminOnly: true },
+];
+
+// File Explorer's Unsupported / Pending in SF / Deleted tabs: a plain
+// listing of whatever is sitting in that status folder (mirrors Training.jsx's
+// New_Format file list). Listing only - no Retry action here.
+function RetryFileList({ status, user }) {
+  const [files, setFiles] = useState([]);
+  const [error, setError] = useState(null);
+  const [loading, setLoading] = useState(false);
+
+  const load = () => {
+    setLoading(true);
+    getStatusFiles(status, user?.user_id)
+      .then((r) => setFiles(r.files || []))
+      .catch((e) => setError(e.message))
+      .finally(() => setLoading(false));
+  };
+
+  useEffect(() => {
+    setError(null); setFiles([]);
+    load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [status]);
+
+  return (
+    <div className="card">
+      <div className="card-title-row">
+        <h3>Files in {status} ({files.length})</h3>
+        <button className="btn btn-subtle btn-sm" onClick={load} disabled={loading}>Refresh</button>
+      </div>
+      {error && <div className="alert alert-danger">{error}</div>}
+      <DataTable
+        rows={files.map((f) => ({ _key: f.name, name: f.name, size: f.size }))}
+        searchKeys={["name"]} empty={`No files in ${status}.`}
+        columns={[
+          { key: "name", label: "File" },
+          { key: "size", label: "Size", render: (r) => `${(r.size / 1024).toFixed(1)} KB` },
+        ]} />
+    </div>
+  );
+}
+
 export default function InputFiles({ user }) {
+  const isSuperAdmin = ["super admin", "developer"].includes((user?.user_type || "").toLowerCase());
+  const tabs = RETRY_TABS.filter((t) => !t.superAdminOnly || isSuperAdmin);
+  const [mode, setMode] = useState("upload");
   const [templates, setTemplates] = useState([]);
   const [tpl, setTpl] = useState("");            // selected template key e.g. "PT\\Services_Chennai"
   const [folder, setFolder] = useState("");
@@ -72,6 +122,19 @@ export default function InputFiles({ user }) {
 
   return (
     <div className="page">
+      <div className="row" style={{ gap: 6, marginBottom: 4 }}>
+        {tabs.map((t) => (
+          <button key={t.key}
+                  className={`btn btn-sm ${mode === t.key ? "btn-primary" : "btn-subtle"}`}
+                  onClick={() => setMode(t.key)}>
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {mode !== "upload" && <RetryFileList status={mode} user={user} />}
+
+      {mode === "upload" && <>
       <div className="card">
         <h3>File explorer</h3>
         <p className="hint">Pick a template, then drop invoice PDFs — they are copied into that template's folder under <code>Input</code>.</p>
@@ -145,6 +208,7 @@ export default function InputFiles({ user }) {
             ]} />
         )}
       </div>
+      </>}
     </div>
   );
 }

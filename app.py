@@ -21,6 +21,13 @@ from format_model import FormatModel
 
 ACCEPTED_EXTS = (".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp")
 
+# Statuses File Explorer's retry tabs are allowed to list/retry from. Kept
+# deliberately separate from database.STATUS_VALUES (which also has e.g.
+# LOADED/POSTED/COMPLETED) - the two new endpoints below must never accept
+# an arbitrary status string, or a client could yank an already-posted
+# invoice's PDF back into Input for reprocessing.
+_RETRY_STATUS_FOLDERS = ("UNSUPPORTED", "PENDING IN SF", "DELETED")
+
 # The interactive API docs / OpenAPI schema are switched off: they publish
 # every route (including the admin ones) to anyone who can reach the site.
 app = FastAPI(
@@ -2203,6 +2210,86 @@ def input_files(subpath: str = ""):
             items.append({"name": name, "size": os.path.getsize(path)})
 
     return {"folder": folder, "files": items}
+
+
+@app.get("/api/input/status-files")
+def input_status_files(status: str, user_id: Optional[int] = None):
+    """List files sitting in a status folder eligible for File Explorer's
+    retry tabs (Unsupported / Pending In SF / Deleted) - same shape as
+    /api/train/files' New_Format listing, just a different source folder.
+    Deleted is Super Admin only (same gate as the Dashboard's own batch
+    delete); Unsupported/Pending In SF are open to anyone with File
+    Explorer access, same as the ordinary Upload tab."""
+    status_u = (status or "").strip().upper()
+    if status_u not in _RETRY_STATUS_FOLDERS:
+        raise HTTPException(status_code=400, detail=f"Unsupported status: {status}")
+    if status_u == "DELETED":
+        _require_developer(user_id)
+    else:
+        _require_not_viewer(user_id)
+
+    folder = config_store.status_folder(status_u, create=True)
+    items = []
+    for name in sorted(os.listdir(folder)):
+        path = os.path.join(folder, name)
+        if os.path.isfile(path) and name.lower().endswith(ACCEPTED_EXTS):
+            items.append({"name": name, "size": os.path.getsize(path)})
+
+    return {"folder": folder, "files": items}
+
+
+class RetryFilesModel(BaseModel):
+    status: str
+    filenames: List[str]
+    user_id: Optional[int] = None
+
+
+@app.post("/api/input/retry")
+def retry_input_files(payload: RetryFilesModel):
+    """File Explorer's retry action for the Unsupported / Pending In SF /
+    Deleted tabs: move each named file back into its original Input
+    subfolder (recovered from tbl_InputFile_Log, since the file is now only
+    known by name) and mark that upload-log row freshly INITIATED - the same
+    end state an ordinary /api/input/upload leaves a new file in. Processing
+    itself is NOT started here; like any other initiated file, it only runs
+    once the user deliberately clicks Start Processing (so one retry call
+    doesn't force a batch to begin without that choice, and doesn't collide
+    with the one-job-at-a-time guard). For Pending In SF / Deleted this
+    produces a fresh, independent header once processed; the old row is
+    left exactly as it was."""
+    import database
+
+    status_u = (payload.status or "").strip().upper()
+    if status_u not in _RETRY_STATUS_FOLDERS:
+        raise HTTPException(status_code=400, detail=f"Unsupported status: {payload.status}")
+    if status_u == "DELETED":
+        _require_developer(payload.user_id)
+    else:
+        _require_not_viewer(payload.user_id)
+
+    retried, failed = [], []
+    for name in payload.filenames or []:
+        fn = os.path.basename(name or "")
+        if not fn:
+            continue
+        log_row = database.latest_input_file_log(fn)
+        if not log_row or not log_row.get("relpath"):
+            failed.append({"file": fn, "reason":
+                           "No upload record found for this file - re-upload it "
+                           "normally via the Template picker instead."})
+            continue
+        dest, _already_there = config_store.move_pdf_to_input(fn, status_u, log_row["relpath"])
+        if not dest:
+            failed.append({"file": fn, "reason": f"File not found in the {status_u} folder."})
+            continue
+        try:
+            database.mark_input_file_initiated(log_row["id"])
+        except Exception as exc:  # noqa: BLE001
+            failed.append({"file": fn, "reason": f"Database update failed: {exc}"})
+            continue
+        retried.append(fn)
+
+    return {"retried": retried, "failed": failed}
 
 
 @app.post("/api/input/upload")

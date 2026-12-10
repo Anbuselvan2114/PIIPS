@@ -1773,8 +1773,12 @@ def build_invoice_json(result, pdf_path=""):
     # an ordinary vendor invoice that happens to print "Bill Amount"
     # somewhere in an unrelated footer. Replaces the item table entirely
     # with the ONE real line this header itself already states cleanly:
-    # the bill's own quick-pay total - deliberately not attempting to
-    # reconcile a GST % against that unreadable table either.
+    # the bill's own quick-pay total. GST % is NOT reconciled against that
+    # unreadable table (same reasoning as before), but a power-distribution
+    # "Consumer" bill is specifically electricity supply, which Indian GST
+    # law exempts outright (not a per-vendor guess - every bill matching
+    # this exact statement shape is the same exempt supply), so the rate is
+    # known to be 0%, not unknown.
     if telecom_statement.find_utility_consumer_name(result.get("Text", "")):
         bill_amount = telecom_statement.find_utility_bill_amount(result.get("Text", ""))
         if bill_amount is not None:
@@ -1794,8 +1798,8 @@ def build_invoice_json(result, pdf_path=""):
                 "Quantity": 1.0,
                 "Amount": bill_amount,
                 "GST_Base_Amount": bill_amount,
-                "TaxPercentage": "",
-                "HSN_Percentage_Description": "",
+                "TaxPercentage": "0",
+                "HSN_Percentage_Description": "Goods 0%",
                 "PartSpecification": "Bill Amount",
                 "ProductNo": "",
                 "HSN_Type": "Goods",

@@ -642,6 +642,7 @@ export default function Dashboard({ user }) {
     try {
       await deleteBatch(batch, user?.user_id);
       loadBatches();
+      loadStatusCounts();
     } catch (e) { setBatchError(e.message); }
     finally { setDeletingBatch(null); }
   };
@@ -658,6 +659,7 @@ export default function Dashboard({ user }) {
     try {
       await deleteAllBatches(user?.user_id);
       loadBatches();
+      loadStatusCounts();
     } catch (e) { setBatchError(e.message); }
     finally { setDeletingAll(false); }
   };

@@ -801,6 +801,49 @@ def reset_input_files(relpaths):
         conn.close()
 
 
+def latest_input_file_log(filename):
+    """{"id", "relpath", "header_id", "status_id"} for the most recent
+    upload-log row with this FileName (File Explorer's retry action, which
+    only knows a bare filename - the file is sitting in a status folder, not
+    under its original RelPath anymore). None if it was never logged (e.g.
+    placed on disk by something other than the upload endpoint).
+    Sample: latest_input_file_log('inv1.pdf')"""
+    filename = (filename or "").strip()
+    if not filename:
+        return None
+    ensure_menu_schema()
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute("EXEC dbo.usp_GetLatestInputLogByFileName ?", filename)
+        row = cur.fetchone()
+        if not row:
+            return None
+        log_id, relpath, header_id, status_id = row
+        return {"id": log_id, "relpath": relpath, "header_id": header_id, "status_id": status_id}
+    finally:
+        conn.close()
+
+
+def mark_input_file_initiated(log_id):
+    """Flip one upload-log row (by Id) back to a real 'INITIATED' status and
+    detach it from whatever header it used to point at (File Explorer's
+    retry action, after the PDF has been moved back into Input).
+    Sample: mark_input_file_initiated(42)"""
+    if not log_id:
+        return 0
+    ensure_menu_schema()
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute("EXEC dbo.usp_MarkInputFileInitiated ?", log_id)
+        row = cur.fetchone()
+        conn.commit()
+        return (row[0] if row else 0) or 0
+    finally:
+        conn.close()
+
+
 def get_processed_invoices():
     """
     {(invoice_no, buyer_order_no_lower): {"batch": earliest_batch,
@@ -5364,7 +5407,7 @@ _MENU_PROC_DDL = [
         ;WITH wanted AS (SELECT value AS RelPath FROM OPENJSON(@Paths)),
         ranked AS (
             SELECT l.RelPath, l.FileName, l.InitiatedByID, l.InitiatedDatetime, l.StatusID,
-                   s.StatusName,
+                   s.StatusName, pt.IsDeleted,
                    ROW_NUMBER() OVER (PARTITION BY l.RelPath
                                       ORDER BY l.InitiatedDatetime DESC, l.Id DESC) AS rn
             FROM dbo.tbl_InputFile_Log l
@@ -5384,11 +5427,21 @@ _MENU_PROC_DDL = [
         -- deliberately excluded from this list - its fix path is Part
         -- Description Mapping, not a re-upload (see _REPROCESSABLE_STATUSES'
         -- own comment) - so a re-upload of one now IS treated as a duplicate.
+        -- A soft-deleted invoice (IsDeleted=1 - see soft_delete_batch/
+        -- soft_delete_all_batches) keeps whatever StatusID it had at the
+        -- moment it was deleted (deletion never changes StatusID, only the
+        -- IsDeleted flag) - so without this check, re-uploading the same
+        -- file after deleting its batch would still be blocked as a
+        -- duplicate of a status like COMPLETED/POSTED that was never meant
+        -- to guard against this. A deleted invoice is gone from every other
+        -- view already; re-uploading it must be allowed the same way File
+        -- Explorer's own Deleted-tab retry already allows it.
         SELECT r.RelPath, r.FileName, r.InitiatedByID, u.UserName AS InitiatedByName,
                r.InitiatedDatetime
         FROM ranked r
         LEFT JOIN dbo.tbl_user u ON u.UserId = r.InitiatedByID
         WHERE r.rn = 1 AND ISNULL(r.StatusID, -1) <> 0
+          AND ISNULL(r.IsDeleted, 0) = 0
           AND ISNULL(r.StatusName, '') NOT IN ('EXCLUDED', 'PENDING IN SF', 'NEW TEMPLATE', 'UNSUPPORTED',
                                                 'G/L CODE DOESN''T EXIST');
     END
@@ -5408,6 +5461,49 @@ _MENU_PROC_DDL = [
            SET l.StatusID = 0
         FROM dbo.tbl_InputFile_Log l
         JOIN OPENJSON(@Paths) j ON j.value = l.RelPath;
+    END
+    """,
+    # ---- File Explorer retry: most recent upload-log row for a filename --
+    # A file being retried from a status folder (Unsupported/Pending In SF/
+    # Deleted) is only known by name, not its original RelPath - this looks
+    # that up so the retry can restore it to the right Input subfolder.
+    """
+    CREATE OR ALTER PROCEDURE dbo.usp_GetLatestInputLogByFileName
+        @FileName NVARCHAR(400)
+    AS
+    BEGIN
+        SET NOCOUNT ON;
+        -- Sample: EXEC dbo.usp_GetLatestInputLogByFileName @FileName='inv1.pdf'
+        IF OBJECT_ID('dbo.tbl_InputFile_Log') IS NULL
+        BEGIN
+            SELECT TOP 0 CAST(NULL AS INT) AS Id, CAST(NULL AS NVARCHAR(1000)) AS RelPath,
+                         CAST(NULL AS INT) AS Purchase_Header_ID, CAST(NULL AS INT) AS StatusID;
+            RETURN;
+        END
+        SELECT TOP 1 Id, RelPath, Purchase_Header_ID, StatusID
+        FROM dbo.tbl_InputFile_Log
+        WHERE FileName = @FileName
+        ORDER BY InitiatedDatetime DESC, Id DESC;
+    END
+    """,
+    # ---- File Explorer retry: mark one upload-log row freshly initiated ---
+    # Flips the exact log row (by Id, never by name/path - so only the row
+    # just looked up by usp_GetLatestInputLogByFileName is touched) back to
+    # a real 'INITIATED' status and detaches it from whatever (now stale)
+    # header it used to point at, so a retry is visibly "re-initiated" to
+    # anyone looking at the upload log, not just internally reset.
+    """
+    CREATE OR ALTER PROCEDURE dbo.usp_MarkInputFileInitiated
+        @Id INT
+    AS
+    BEGIN
+        SET NOCOUNT ON;
+        -- Sample: EXEC dbo.usp_MarkInputFileInitiated @Id=42
+        DECLARE @sid INT = (SELECT StatusId FROM dbo.tbl_status WHERE StatusName = 'INITIATED');
+        UPDATE dbo.tbl_InputFile_Log
+           SET StatusID = @sid, Purchase_Header_ID = NULL
+         WHERE Id = @Id;
+        SELECT @@ROWCOUNT AS Affected;
     END
     """,
     # ---- Reads: menu (Create Field / Field Mapping / Template) -----------
@@ -5624,6 +5720,14 @@ _MENU_PROC_DDL = [
         -- own batch, own Document No. once downloaded - while this
         -- original Pending In SF row is left exactly as it was, parked out
         -- of the way like an Excluded one.
+        --
+        -- A header whose tracker row is soft-deleted (IsDeleted = 1 - see
+        -- database.soft_delete_batch/soft_delete_all_batches) is excluded
+        -- from this result for the same reason as Pending In SF: a deleted
+        -- invoice retried from File Explorer's "Deleted" tab must come back
+        -- as a genuinely new, independent header, not get silently merged
+        -- back onto (or flagged DUPLICATE against) the row that was just
+        -- deleted.
         SELECT h.InvoiceNo, MIN(pt.BatchName) AS BatchName,
                MIN(h.Id) AS HeaderId,
                MAX(CASE WHEN s.StatusName IN (
@@ -5635,6 +5739,7 @@ _MENU_PROC_DDL = [
         LEFT JOIN dbo.tbl_status s ON s.StatusId = pt.StatusID
         WHERE h.InvoiceNo IS NOT NULL AND h.InvoiceNo <> ''
           AND ISNULL(s.StatusName, '') <> 'PENDING IN SF'
+          AND ISNULL(pt.IsDeleted, 0) = 0
         GROUP BY h.InvoiceNo;
     END
     """,
@@ -6486,14 +6591,61 @@ def delete_template(template_key, user_id=None):
         conn.close()
 
 
+def invoice_filenames_for_delete(batch_name=None):
+    """FileName for every active (IsDeleted=0) tracker row about to be
+    soft-deleted - captured BEFORE usp_SoftDeleteBatch/usp_SoftDeleteAllBatches
+    runs, since that proc's own IsDeleted=1 update means a query made AFTER
+    it would find nothing (every other read path already filters IsDeleted).
+    batch_name=None scopes to every batch (Delete All); otherwise the exact
+    same WHERE predicate usp_SoftDeleteBatch itself uses, so the file list
+    and the proc's own affected-row count agree.
+    Sample: invoice_filenames_for_delete('PIIPS_Batch_20260722_101500')"""
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        if batch_name:
+            cur.execute(
+                "SELECT FileName FROM dbo.tbl_Purchase_Tracker "
+                "WHERE ISNULL(IsDeleted, 0) = 0 AND FileName IS NOT NULL AND BatchName = ?",
+                batch_name)
+        else:
+            cur.execute(
+                "SELECT FileName FROM dbo.tbl_Purchase_Tracker "
+                "WHERE ISNULL(IsDeleted, 0) = 0 AND FileName IS NOT NULL")
+        return [row[0] for row in cur.fetchall()]
+    finally:
+        conn.close()
+
+
+def _move_deleted_files(filenames, batch_name=None):
+    """Best-effort: move each now-soft-deleted invoice's PDF into the
+    DELETED status folder (same move-on-flag-change pattern already used by
+    set_excluded), same convention as everywhere else in this file - one
+    file's failure is logged and skipped, never raised, so it can't turn a
+    successful delete into a half-applied one."""
+    import traceback
+    import config_store
+    for fn in filenames or []:
+        try:
+            dest = config_store.move_pdf_to_status(fn, "DELETED")
+            if not dest:
+                log_event("DELETE_FILE_MOVE_FAILED", entity="BATCH", batch=batch_name,
+                          file_name=fn, detail="PDF not found on disk during delete")
+        except Exception:  # noqa: BLE001 - one bad file must not undo the delete
+            traceback.print_exc()
+
+
 def soft_delete_batch(batch_name, user_id=None):
     """Soft-delete one batch (Dashboard's per-batch trash icon, Super Admin
     only): marks every tbl_Purchase_Tracker row under this BatchName
     IsDeleted=1 rather than removing any record - usp_ListBatches then
-    excludes it from the Dashboard entirely. Returns the number of tracker
-    rows affected (0 if the batch doesn't exist or was already deleted).
+    excludes it from the Dashboard entirely - and best-effort moves each
+    affected PDF into the DELETED status folder (see _move_deleted_files).
+    Returns the number of tracker rows affected (0 if the batch doesn't
+    exist or was already deleted).
     Sample: soft_delete_batch('PIIPS_Batch_20260722_101500', 7)"""
     ensure_menu_schema()
+    filenames = invoice_filenames_for_delete(batch_name)
     conn = get_connection()
     try:
         cur = conn.cursor()
@@ -6504,6 +6656,7 @@ def soft_delete_batch(batch_name, user_id=None):
         if affected:
             log_event("BATCH_DELETED", entity="BATCH", batch=batch_name,
                       user_id=user_id, detail=f"Batch deleted: {batch_name}")
+            _move_deleted_files(filenames, batch_name)
         return affected
     finally:
         conn.close()
@@ -6512,9 +6665,11 @@ def soft_delete_batch(batch_name, user_id=None):
 def soft_delete_all_batches(user_id=None):
     """Soft-delete every batch currently on the Dashboard (the "Delete All"
     button, Super Admin only) - same mechanism as soft_delete_batch, just
-    unscoped. Returns the number of tracker rows affected.
+    unscoped, including the best-effort move of every affected PDF into the
+    DELETED status folder. Returns the number of tracker rows affected.
     Sample: soft_delete_all_batches(7)"""
     ensure_menu_schema()
+    filenames = invoice_filenames_for_delete()
     conn = get_connection()
     try:
         cur = conn.cursor()
@@ -6525,6 +6680,7 @@ def soft_delete_all_batches(user_id=None):
         if affected:
             log_event("ALL_BATCHES_DELETED", entity="BATCH",
                       user_id=user_id, detail=f"All batches deleted ({affected} invoice(s))")
+            _move_deleted_files(filenames)
         return affected
     finally:
         conn.close()

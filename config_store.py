@@ -412,6 +412,49 @@ def move_pdf_to_status(filename, status_name, src_path=None):
     return dest
 
 
+def move_pdf_to_input(filename, status_name, relpath):
+    """
+    File Explorer's retry action (Unsupported/Pending In SF/Deleted tabs):
+    move `filename` out of `status_name`'s folder and back into
+    <Input>/<dirname(relpath)>, ready for reprocessing.
+
+    Looks ONLY in status_folder(status_name) (where the tab it was retried
+    from expects it) and, failing that, in the destination Input folder
+    itself (a prior retry already moved it there but a later step failed -
+    retrying again should not error out just because there's nothing left to
+    move). Deliberately does NOT fall back to a Folder-Path-wide search or
+    the ALL_INVOICES archive the way find_pdf/move_pdf_to_status do - a
+    missing status-folder copy is a real problem worth surfacing, not
+    something to paper over by relocating an unrelated archived duplicate.
+
+    Returns (dest_path, already_there) - ("", False) if not found anywhere.
+    """
+    base = (load_config().get("folder_path") or "").strip()
+    filename = os.path.basename(filename or "")
+    if not base or not filename or not relpath:
+        return "", False
+
+    rel_dir = "/".join(
+        p for p in os.path.dirname(relpath.replace("\\", "/")).split("/") if p
+    )
+    dest_dir = os.path.join(base, "Input", *rel_dir.split("/")) if rel_dir else os.path.join(base, "Input")
+    dest = os.path.join(dest_dir, filename)
+
+    if os.path.isfile(dest):
+        return dest, True
+
+    src = os.path.join(status_folder(status_name), filename)
+    if not os.path.isfile(src):
+        return "", False
+
+    try:
+        os.makedirs(dest_dir, exist_ok=True)
+        shutil.move(src, dest)
+    except OSError:
+        return "", False
+    return dest, False
+
+
 def expire_stale_files(status_name, days, target_status):
     """Move any PDF sitting in `status_name`'s folder for more than `days`
     (by filesystem modified time) into `target_status`'s folder. Used for

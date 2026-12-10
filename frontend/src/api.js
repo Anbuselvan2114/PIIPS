@@ -544,6 +544,19 @@ export const uploadInputFiles = async (fileList, subpath = "", user_id) => {
   return res.json();
 };
 
+// File Explorer's retry tabs (Unsupported / Pending in SF / Deleted) - list
+// the files sitting in that status folder, and retry one or more of them
+// (move back into Input, mark re-initiated, start a processing run).
+export const getStatusFiles = (status, user_id) =>
+  request(`/api/input/status-files?status=${encodeURIComponent(status)}`
+    + (user_id != null ? `&user_id=${encodeURIComponent(user_id)}` : ""));
+
+export const retryInputFiles = (status, filenames, user_id) =>
+  request("/api/input/retry", {
+    method: "POST",
+    body: JSON.stringify({ status, filenames, user_id }),
+  });
+
 export const getPublishConfig = (user_id) =>
   request(`/api/publish-config${user_id != null ? `?user_id=${user_id}` : ""}`);
 
