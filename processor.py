@@ -1577,6 +1577,29 @@ class JobManager:
                                 JobManager._copy(src, job.mirror_folder)
                         except Exception:  # noqa: BLE001 - best-effort
                             traceback.print_exc()
+                elif missing and matched[i].get("_invoice_type") in ("SERVICE", "EXPENSES"):
+                    # Per the same instruction that moved the Nav Vendor
+                    # Code gap above to NEW TEMPLATE: a SERVICE/EXPENSES
+                    # invoice never parks at DATA MISMATCH - any missing
+                    # required field(s) go here too, not just that one case.
+                    # new_format isn't set here (this isn't a format-
+                    # recognition gap, same reasoning as the Nav Vendor Code
+                    # case), but the file is still staged into New_Format so
+                    # it's not stranded without a retry path.
+                    tracker["statuses"][i] = "NEW TEMPLATE"
+                    tracker["isactives"][i] = False
+                    if not matched[i].get("reason"):
+                        matched[i]["reason"] = "Missing required field(s): " + ", ".join(missing_names)
+                    rel = matched[i].get("rel") or matched[i].get("file")
+                    src = (os.path.join(job.source_folder, rel.replace("/", os.sep))
+                           if rel else None)
+                    if src and job.unknown_folder:
+                        try:
+                            JobManager._copy(src, job.unknown_folder)
+                            if job.mirror_folder:
+                                JobManager._copy(src, job.mirror_folder)
+                        except Exception:  # noqa: BLE001 - best-effort
+                            traceback.print_exc()
                 elif missing:
                     tracker["statuses"][i] = "DATA MISMATCH"
                     tracker["isactives"][i] = False
