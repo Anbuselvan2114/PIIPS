@@ -759,9 +759,19 @@ class JobManager:
                             # genuine (empty) invoice would save a PART
                             # purchase with no parts on it; treated the same
                             # as an unrecognized format instead.
+                            # An EXPENSES invoice with no item line at all is
+                            # the same situation - per explicit instruction,
+                            # parked as NEW TEMPLATE (not UNSUPPORTED) so it
+                            # surfaces in the training queue instead of
+                            # alongside corrupt/unreadable files, even though
+                            # the GSTIN/format itself already matched one
+                            # that's already trained.
                             no_real_items = (
                                 invoice_type == "PART"
                                 and not any(not it.get("_charge") for it in data.get("items", []))
+                            ) or (
+                                invoice_type == "EXPENSES"
+                                and not data.get("items")
                             )
                             # A scanned page whose format DID match an
                             # already-trained one, but whose Vendor Invoice
@@ -796,6 +806,8 @@ class JobManager:
                                     if fmt_name is None else
                                     "Vendor Invoice No. not extracted — needs training"
                                     if not inv_no else
+                                    "No line item could be read from this Expenses invoice — needs training"
+                                    if invoice_type == "EXPENSES" else
                                     "No item line found on a PART invoice — needs training"
                                 )
                                 verdict = {"status": "NEW TEMPLATE", "is_active": False,
@@ -944,12 +956,10 @@ class JobManager:
                                 gl_code_verdict = None
                                 if invoice_type == "EXPENSES":
                                     gl_codes = data.get("_gl_codes") or []
+                                    # An empty items list already routed to
+                                    # NEW TEMPLATE via no_real_items above -
+                                    # items is never empty here.
                                     items = data.get("items") or []
-                                    if not items:
-                                        raise ValueError(
-                                            "No line item could be read from "
-                                            "this Expenses invoice."
-                                        )
                                     if not gl_codes:
                                         gl_code_verdict = {
                                             "status": "G/L CODE DOESN'T EXIST",
@@ -976,12 +986,25 @@ class JobManager:
                                 if gl_code_verdict:
                                     verdict = gl_code_verdict
                                 elif not str(data.get("Nav_VendorCode") or "").strip():
-                                    verdict = {"status": "DATA MISMATCH",
+                                    # Per explicit instruction: a SERVICE/
+                                    # EXPENSES invoice missing its Nav Vendor
+                                    # Code is parked as NEW TEMPLATE (not
+                                    # DATA MISMATCH) - new_format=True still
+                                    # copies it into New_Format the same way
+                                    # every other NEW TEMPLATE verdict does.
+                                    # database.invoices_vendor_code_missing
+                                    # (the Vendor Code Entry menu) matches on
+                                    # the blank vendor-code column directly,
+                                    # not this status name, so it still finds
+                                    # these invoices the same as before.
+                                    verdict = {"status": "NEW TEMPLATE",
                                                "is_active": False, "is_synced": False,
+                                               "new_format": True,
                                                "reason": "Nav vendor code is empty in pdf"}
                                 elif data.get("vendor_code_doubtful"):
-                                    verdict = {"status": "DATA MISMATCH",
+                                    verdict = {"status": "NEW TEMPLATE",
                                                "is_active": False, "is_synced": False,
+                                               "new_format": True,
                                                "reason": "Nav vendor code format is doubtful — please verify"}
                                 else:
                                     verdict = {"status": "READY TO LOAD", "is_active": True, "is_synced": False}

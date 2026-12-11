@@ -393,6 +393,30 @@ _UOM_AMOUNT_CLUSTER_RE = re.compile(
     r"(?:nos|pcs|pc|set|sets|box|boxes|unit|units|qty)?\b"
 )
 
+# A "Financial Year" marker on its own continuation/spec line ("AMC FOR
+# NSDL EQUITY ISIN: INE2PP801014 FOR FY 2026-27") sometimes loses BOTH
+# surrounding gaps to OCR, gluing it to the word right before it and to
+# its own year range ("...INE2PP801014 FORFY2026-27"). The "after FY"
+# gap (FY2026-27 -> FY 2026-27) is safe to restore unconditionally - "FY"
+# is only ever immediately followed by a year-range shape (4/2-digit
+# year, a dash, a 2-digit year) when it means Financial Year, never as
+# part of a genuine continuous word. The "before FY" gap is narrower on
+# purpose: only recognized short connector words (FOR/OF/IN/TO/FROM/
+# DURING/UPTO/TILL) qualify, NOT any letter - a bare letter-before-FY
+# check would also fire mid-word on real words that happen to end "...FY"
+# (VERIFY, SATISFY, CERTIFY, ...), wrongly splitting them in two. Case-
+# sensitive (this marker and its connector words are always printed in
+# caps on these invoices) so an unrelated lowercase word is never
+# touched. Each gap is fixed independently - a line that already has one
+# of the two spaces right keeps it untouched.
+_FY_YEAR_GLUED_RE = re.compile(
+    "|".join(
+        rf"(?<=\b{word})(?=FY\d{{2,4}}-\d{{2,4}}\b)"
+        for word in ("FOR", "OF", "IN", "TO", "FROM", "DURING", "UPTO", "TILL")
+    )
+    + r"|(?<=FY)(?=\d{2,4}-\d{2,4}\b)"
+)
+
 # A rental/lease invoice's own restated billing period ("Rental Charges
 # From : 22-10-2026 To : 21-11-2026") - administrative boilerplate repeated
 # on every such invoice regardless of item, never part of the item's own
@@ -2310,6 +2334,14 @@ class OCREngine:
         if start is None:
             return summary
 
+        # Set once a row below is decoded as a genuine two-rate (Central
+        # Tax + State Tax, i.e. CGST+SGST) breakdown - lets this table's own
+        # trailing "Total" row (which restates summed amounts only, with no
+        # rate cell of its own to anchor on - see below) be decoded the
+        # same way, instead of falling through to the single-IGST ratio
+        # scheme that was never built for this layout.
+        saw_two_group = False
+
         for row in footer_rows[start + 1:]:
 
             words = sorted(
@@ -2348,6 +2380,49 @@ class OCREngine:
                 "SGST_Amount": "",
                 "Total": "",
             }
+
+            rest_texts = [w["text"].strip() for w in words[1:]]
+
+            # A genuine Central Tax + State Tax summary table (e.g. VSM
+            # Enterprises) prints TWO separate rate% cells per HSN row -
+            # "Taxable | 9% Amt | 9% Amt | Total" - not the single IGST-
+            # style column this function was originally built for. The
+            # ratio-bucket scheme below has only one slot for a rate/amount
+            # pair, so both groups' numbers collide into that one
+            # IGST_Rate_%/IGST_Amount pair, inventing a nonsense combined
+            # "rate" (e.g. a State-Tax AMOUNT like "10.80" getting read back
+            # as if it were a plausible 10.8% rate) - decode positionally
+            # by the two "%" cells' own position instead, which generalises
+            # to any vendor using this two-column GST layout.
+            pct_idx = [i for i, t in enumerate(rest_texts) if "%" in t]
+            if len(pct_idx) == 2:
+                i1, i2 = pct_idx
+                if i1 > 0:
+                    entry["Taxable"] = rest_texts[0]
+                entry["CGST_Rate_%"] = rest_texts[i1]
+                if i1 + 1 < i2:
+                    entry["CGST_Amount"] = rest_texts[i1 + 1]
+                entry["SGST_Rate_%"] = rest_texts[i2]
+                if i2 + 1 < len(rest_texts):
+                    entry["SGST_Amount"] = rest_texts[i2 + 1]
+                if len(rest_texts) > i2 + 2:
+                    entry["Total"] = rest_texts[-1]
+                saw_two_group = True
+                summary.append(entry)
+                continue
+
+            # This same table's own "Total" row sums the two groups' amounts
+            # without restating a rate (no "%" cell at all) - "Taxable |
+            # CGST Amount | SGST Amount | Total", exactly 4 cells - decoded
+            # the same way once this table is already known to be the
+            # two-group style above (never fires for an ordinary single-
+            # IGST table's own Total row, which only ever has 3 cells:
+            # Taxable, Amount, Total).
+            if saw_two_group and len(rest_texts) == 4:
+                (entry["Taxable"], entry["CGST_Amount"],
+                 entry["SGST_Amount"], entry["Total"]) = rest_texts
+                summary.append(entry)
+                continue
 
             for w in words[1:]:
 
@@ -2746,7 +2821,30 @@ class OCREngine:
             # became a fully bogus extra line item.
             "taxable value",
 
+            # Some layouts caption this line "Total In Words" rather than
+            # "Amount in Words" (e.g. Synaesthesia's invoice template) -
+            # without this entry, that whole amount-in-words/summary block
+            # never ends the table at all (no other FOOTER_WORDS entry
+            # happens to appear anywhere below it either), so the table
+            # swallows every remaining row on the page - including the
+            # payment/bank-details block - as bogus extra item rows.
+            "total in words",
+
         ]
+
+        # OCR sometimes drops the space inside a multi-word footer marker
+        # ("SubTotal" for "Sub Total", "AmountinWords" for "Amount in
+        # Words") - a plain substring check against the keyword (which
+        # always has its normal spacing) then never matches, and the table
+        # boundary is missed entirely, same failure as a keyword that's
+        # simply absent. Comparing both sides with all whitespace removed
+        # makes the match tolerant of however OCR happened to (not) space
+        # this particular row, without weakening it any other way - still
+        # an exact phrase match, just whitespace-insensitive.
+        def _squash(s):
+            return re.sub(r"\s+", "", s)
+
+        FOOTER_WORDS_SQUASHED = [_squash(kw) for kw in FOOTER_WORDS]
 
         for index in range(
 
@@ -2764,11 +2862,13 @@ class OCREngine:
 
             )
 
+            text_squashed = _squash(text)
+
             found = False
 
-            for keyword in FOOTER_WORDS:
+            for keyword, keyword_squashed in zip(FOOTER_WORDS, FOOTER_WORDS_SQUASHED):
 
-                if keyword in text:
+                if keyword in text or keyword_squashed in text_squashed:
 
                     table_end = index
 
@@ -2940,6 +3040,16 @@ class OCREngine:
                       # charge-keyword row wraps onto the next line" rule
                       # just above.
                       "tcs", "important note", "remarks",
+                      # A GST invoice's own pre-tax summary line - "Gross
+                      # Value" / "Gross Amount" - printed alongside "Total
+                      # Tax"/"Total Invoice value" below the table's own
+                      # Total row (e.g. eMudhra Limited's own layout). Same
+                      # failure shape as "Taxable Amount"/"Total" above: no
+                      # leading serial, real words, a trailing amount, so
+                      # without this it folds "Gross Value" onto the last
+                      # item's Description instead of being recognized as
+                      # page furniture.
+                      "gross value", "gross amount",
                       # A simple small-business invoice's own summary/
                       # signature block below the item list (SHWETMANI
                       # ENTERPRISES: "Advance 0/-" / "Make all cheque
@@ -3025,6 +3135,24 @@ class OCREngine:
 
 
 
+        def is_glued_money_cluster(value):
+            """True for 2+ decimal money figures glued with no gap at all,
+            optionally followed by a glued whole-percent ("4,800.00864.0018%"
+            = Rate 4,800.00 + GST Amount 864.00 + GST% 18, all one OCR
+            token with no separating space). A genuine description never
+            contains back-to-back 2-decimal money figures, so this is
+            always a column-value leak - most often seen when the row's
+            real Rate/Price column has no anchor at all (its header
+            caption OCR'd into something no keyword recognizes), leaving
+            the token unclaimed by every column-specific check and falling
+            through to the generic "free text becomes description" case."""
+            return re.match(
+                r"^\d[\d,]*\.\d{2}(?:\d[\d,]*\.\d{2})+(?:\d{1,2}%)?$",
+                value.strip()
+            ) is not None
+
+
+
         def is_hsn(value):
             # GST HSN codes are validly 4, 6 or 8 digits depending on the
             # supplier's turnover slab — not always the full 6-8 digit form.
@@ -3060,6 +3188,19 @@ class OCREngine:
             m = re.match(r"^\d{4,10}[A-Za-z]?$", v)
             if m:
                 return v
+            # A single "<digits>.<exactly 2 digits>" group (e.g. "500.00")
+            # is indistinguishable from this same dotted-chapter shape, but
+            # is overwhelmingly a plain money/quantity figure (a rupee
+            # amount, or a Qty cell like "500.00") rather than a genuine
+            # HSN - a real chapter.heading.sub-heading code is virtually
+            # never written with just one 2-digit group after a single
+            # dot (R Logic's own example has three groups: "84.73.3020").
+            # Without this exclusion, a Quantity/Amount cell OCR'd onto a
+            # row whose nearest column happens to be HSN (a garbled/
+            # missing column anchor elsewhere on the row) gets misread as
+            # a valid HSN code instead of being left for its own column.
+            if re.fullmatch(r"\d+\.\d{2}", v):
+                return None
             if re.fullmatch(r"\d{2,4}(?:\.\d{1,4}){1,3}[A-Za-z]?", v):
                 digits = re.sub(r"\.", "", v)
                 letter = digits[-1] if digits[-1].isalpha() else ""
@@ -3067,6 +3208,49 @@ class OCREngine:
                 if 4 <= len(num_part) <= 10:
                     return num_part + letter
             return None
+
+        def _split_glued_hsn_suffix(wlist, cols):
+            """A charge/freight row's Description text and its own HSN/SAC
+            code can be OCR-recognised as ONE fused box with no gap at all
+            ("Freight Charges9968" for "Freight Charges" + SAC "9968") -
+            typically when that row's Quantity/Rate cells are blank (a
+            flat charge, not a quantity-rated item), leaving nothing else
+            to visually separate the row's two populated cells and no
+            whitespace for the OCR engine's own word-boundary detection to
+            latch onto. Nearest-column matching can only ever place the
+            WHOLE fused token under one column (its left edge sits nearer
+            Description), discarding the HSN value entirely and leaving it
+            stuck on the end of the Description text instead.
+            Detected structurally: a word ending in a valid HSN/SAC-shaped
+            digit run (_hsn_token_value) glued directly onto 3+ characters
+            of preceding alpha text with no space - and only when no OTHER
+            word on this same row already resolves to the HSN column, so a
+            row that genuinely prints its HSN/SAC value as its own separate
+            token (the normal case) is left untouched. Splits the one word
+            into two: the alpha prefix keeps its original position (stays
+            Description, same as before), the digit suffix is given the
+            HSN column's own x so the existing nearest-column match places
+            it there deterministically - recovering the value instead of
+            merely erasing it from Description."""
+            if not cols or cols.get("HSN") is None:
+                return wlist
+            if any(
+                min(cols, key=lambda c: abs(w["x"] - cols[c])) == "HSN"
+                for w in wlist
+            ):
+                return wlist
+            out = []
+            for w in wlist:
+                m = re.match(r"^(.*[A-Za-z])(\d{4,10}[A-Za-z]?)$", w.get("text", ""))
+                suffix_hsn = _hsn_token_value(m.group(2)) if m else None
+                if m and len(m.group(1).strip()) >= 3 and suffix_hsn is not None:
+                    prefix_word = dict(w, text=m.group(1).rstrip())
+                    suffix_word = dict(w, text=m.group(2), x=cols["HSN"])
+                    out.append(prefix_word)
+                    out.append(suffix_word)
+                else:
+                    out.append(w)
+            return out
 
 
 
@@ -3095,6 +3279,35 @@ class OCREngine:
                 "days",
             ]
 
+        def _is_total_like_word(word):
+            """True for a short word that's a 1-2 character OCR slip away
+            from "total" (e.g. "Tota" - dropped trailing letter, "Toia" -
+            a letter dropped AND another misread). Plain Levenshtein edit
+            distance on word-length strings is cheap enough to compute
+            directly - no need for a library. Scoped by the caller to rows
+            where this is the ONLY descriptive word AND no Rate/per value
+            was printed (see its call site), so a genuine single-word item
+            description that happens to be a near neighbour of "total" in
+            edit-distance terms (e.g. "Tool", also distance 2) still isn't
+            misread as the invoice's own Total row - a real item row always
+            carries its own per-unit Rate, which the Total row never does.
+            """
+            w = word.lower().strip(".,)")
+            if not (3 <= len(w) <= 6):
+                return False
+            target = "total"
+            prev = list(range(len(target) + 1))
+            for i, wc in enumerate(w, 1):
+                cur = [i]
+                for j, tc in enumerate(target, 1):
+                    cur.append(min(
+                        prev[j] + 1,
+                        cur[j - 1] + 1,
+                        prev[j - 1] + (wc != tc),
+                    ))
+                prev = cur
+            return prev[-1] <= 2
+
         def descriptive_text(wds):
             """Real description words from a row: unit words (No./Nos/
             Pcs/...) are always noise, a GST cell's combined amount+percent
@@ -3111,9 +3324,25 @@ class OCREngine:
                 t = w["text"].strip()
                 if is_unit(t):
                     continue
+                if is_glued_money_cluster(t):
+                    continue
                 if value_cols:
                     col = min(value_cols, key=lambda c: abs(w["x"] - value_cols[c]))
                     if col in ("GST", "IGST"):
+                        continue
+                    # A split HSN/SAC code's continuation digit, wrapped
+                    # onto its own line below the code's first chunk
+                    # (e.g. "9617001" then "2" directly under it, meaning
+                    # HSN 96170012) - same leaked-value shape as a
+                    # Quantity/Rate/Amount figure landing on a
+                    # continuation row, just under the HSN column
+                    # instead. A genuine description word landing nearest
+                    # HSN (rare, but possible on a garbled layout) is
+                    # never a bare number, so this only ever catches the
+                    # real leak.
+                    if col == "HSN" and (
+                        is_number(t) or _hsn_token_value(t.replace(",", "")) is not None
+                    ):
                         continue
                     # Discount/Warranty are tracked only as partition
                     # anchors (see detect_table_columns/extract_items'
@@ -3250,8 +3479,18 @@ class OCREngine:
         # opening marker is seen every later no-serial row is footer text,
         # never more description for the item above it. A genuine new item
         # still starts through its own serial/values path, unaffected.
+        # "Payment Remarks" (eMudhra Limited's own label for an arbitrary
+        # internal reference/transaction code printed on the row right
+        # below it, e.g. "v1-260911112938-aa-W88wY8-up-a") is the same
+        # shape as "Payment Mode"/"Bank Ac" above - a label whose OWN row
+        # is excluded by EXCLUDE_KW ("remarks"), but whose VALUE row is
+        # arbitrary free text with no keyword of its own to exclude it by,
+        # so without this it keeps bleeding onto the last item's
+        # Description exactly like an unrecognized bank-details value
+        # would.
         FOOTER_START_KW = ("payment mode", "bank ac", "ifsc", "in word:",
-                           "note:-", "if you have any questions")
+                           "note:-", "if you have any questions",
+                           "payment remarks")
         footer_started = False
 
 
@@ -3611,6 +3850,43 @@ class OCREngine:
                 for r in (2.5, 5, 6, 9, 12, 14, 18, 28)
             )
 
+            # Same bare-word shape as the "tax"-alone check further below,
+            # but for the invoice's own "Total" row where OCR noise is worse
+            # than a single dropped letter (the existing \btota\b check
+            # below only catches that one case) - e.g. "Toia 300 Nos.
+            # 1,735.00" (VSM Enterprises' own Total row, "Total" misread as
+            # "Toia"). True only when the near-"total" word is the row's
+            # SOLE alphabetic content (unit words like "Nos" don't count,
+            # same as every other continuation-vs-item gate in this
+            # function; a real multi-word description survives untouched)
+            # AND no Rate/per value was found anywhere in the row - a
+            # genuine item in this table layout always carries its own
+            # per-unit Rate, only the invoice's own Total line omits it
+            # (just Quantity + Amount). That second condition is what keeps
+            # a real single-word item description (e.g. "Tool", also
+            # edit-distance 2 from "total") from being rejected here.
+            # Skipped as a whole row (not merely blocked from opening a new
+            # item) so its "Toia" text also never bleeds into the CURRENT
+            # item's Description as a folded continuation line.
+            looks_like_total_word_row = (
+                any(_is_total_like_word(t) for t in texts)
+                and not re.search(
+                    r"[A-Za-z]{3,}",
+                    " ".join(
+                        t for t in texts
+                        if not _is_total_like_word(t) and not is_unit(t)
+                    ),
+                )
+                and not any(
+                    is_number(w["text"].strip().replace(",", ""))
+                    and value_cols.get("Rate") is not None
+                    and min(value_cols, key=lambda c: abs(w["x"] - value_cols[c])) == "Rate"
+                    for w in words
+                )
+            )
+            if looks_like_total_word_row:
+                continue
+
             if (
                 serial is None
                 and value_cols
@@ -3862,6 +4138,11 @@ class OCREngine:
                     words[:serial_word_idx] + words[serial_word_idx + 1:]
                     if serial_from_token else words
                 )
+                # A Description+HSN/SAC pair OCR'd as one fused token with
+                # no gap (see _split_glued_hsn_suffix) - split before the
+                # column-assignment loop below so the normal per-token
+                # logic places each half correctly.
+                value_words = _split_glued_hsn_suffix(value_words, value_cols)
 
                 # A grouped CGST/SGST/IGST tax breakdown (SAP Business One's
                 # own GST-invoice shape - e.g. R-Logic) packs 3 Rate+Amount
@@ -3883,6 +4164,44 @@ class OCREngine:
                         key=lambda w: w["x"],
                     )
                 is_gst3_breakdown = len(gst3_tokens) == 7
+
+                # A simpler, 2-way-only Central-Tax/State-Tax (CGST+SGST)
+                # breakdown - no third IGST group at all, e.g. "HSN | CGST
+                # % Amt | SGST % Amt | Amount" (Synaesthesia) - also packs
+                # both groups past the same merged "IGST" partition anchor
+                # (detect_table_columns has no separate slot for CGST vs
+                # SGST), but unlike gst3_tokens above its own rate cells
+                # print the "%" glued onto the digit ("9%"), which
+                # is_number() rejects outright, so is_number()'s AMOUNT-only
+                # filter above only ever finds 2 of this row's 4 real
+                # tokens. Collected separately here (rate-or-amount shaped)
+                # so a row with its OWN distinct "Amount" header (unlike
+                # the gst3 case, where no such header exists) still has a
+                # real Amount column to read - nothing below remaps Amount/
+                # Total the way is_gst3_breakdown does.
+                gst2_tokens = []
+                if value_cols.get("IGST") is not None:
+                    amount_x = value_cols.get("Amount")
+                    gst2_tokens = sorted(
+                        (w for w in value_words
+                         if w["x"] >= value_cols["IGST"] - 40
+                         # Unlike the gst3 case, this row's real Amount
+                         # column sits further right as its OWN distinct
+                         # anchor (a genuine "Amount" header word, not
+                         # collapsed onto IGST - see the comment above) -
+                         # exclude only that one value (the token sitting
+                         # right under the Amount anchor itself), not
+                         # anything merely nearer to Amount than to IGST -
+                         # the SGST group's own rate/amount cells can
+                         # easily sit past the midpoint between the two
+                         # anchors while still genuinely belonging here.
+                         and (amount_x is None or abs(w["x"] - amount_x) > 40)
+                         and (is_number(w["text"].strip())
+                              or re.fullmatch(r"\d{1,2}(?:\.\d+)?%",
+                                               w["text"].strip()))),
+                        key=lambda w: w["x"],
+                    )
+                is_gst2_breakdown = len(gst2_tokens) == 4
 
                 for word in value_words:
 
@@ -4153,8 +4472,16 @@ class OCREngine:
                             continue
 
                         # Numbers under other columns are ignored; free
-                        # text becomes description.
-                        if not is_number(txt):
+                        # text becomes description. A glued multi-money
+                        # cluster (see is_glued_money_cluster) is never
+                        # real description text either, even though it
+                        # isn't a bare number itself - most often seen
+                        # here when the row's real Rate/Price column has
+                        # no anchor at all, so this token was never
+                        # claimed by the dedicated Quantity/Rate/Amount
+                        # handling above and would otherwise land here
+                        # as if it were ordinary free text.
+                        if not is_number(txt) and not is_glued_money_cluster(txt):
                             current_item["Description"] += " " + txt
 
                         continue
@@ -4202,6 +4529,21 @@ class OCREngine:
                 # three is correct either way without needing to know which.
                 if is_gst3_breakdown:
                     rates = [clean_number(gst3_tokens[i]["text"]) for i in (0, 2, 4)]
+                    current_item["TaxRatePercent"] = sum(r for r in rates if r is not None)
+
+                # Decode the simpler 2-way CGST+SGST breakdown the same way
+                # (see is_gst2_breakdown/gst2_tokens above): CGST Rate, CGST
+                # Amount, SGST Rate, SGST Amount - the per-word loop above
+                # already captured just the FIRST rate slot (index 0) as
+                # TaxRatePercent (the generic bare-"%"-near-IGST-column
+                # case a few lines up), which is only half the true
+                # combined rate - this unconditionally overwrites it with
+                # the correct sum of both slots.
+                if is_gst2_breakdown:
+                    rates = [
+                        clean_number(gst2_tokens[i]["text"].rstrip("%").strip())
+                        for i in (0, 2)
+                    ]
                     current_item["TaxRatePercent"] = sum(r for r in rates if r is not None)
 
                 # -----------------------------
@@ -4287,6 +4629,15 @@ class OCREngine:
                                          ("total", "tax", "output")))
 
                 if is_charge:
+                    # Same fused Description+HSN/SAC token as the generic
+                    # item path above (see _split_glued_hsn_suffix) - a
+                    # charge/freight line's own label and HSN/SAC code are
+                    # exactly as prone to landing as one glued OCR word
+                    # with no gap (this row has no Quantity/Rate at all,
+                    # so there's even less visual separation between its
+                    # only two populated cells than a normal item row).
+                    words = _split_glued_hsn_suffix(words, value_cols)
+
                     def _val(t):
                         t = t.strip()
                         if is_number(t.replace(",", "")):
@@ -4596,6 +4947,9 @@ class OCREngine:
             # Unit/Rate column reprinted inline, splitting the item's name
             # from its own continuation/spec line.
             item["Description"] = _UOM_AMOUNT_CLUSTER_RE.sub(" ", item["Description"])
+            # A "FY<year-range>" financial-year marker glued to its
+            # surrounding text on a continuation/spec line.
+            item["Description"] = _FY_YEAR_GLUED_RE.sub(" ", item["Description"])
             # Rental period / PO cross-reference / validity-till boilerplate
             # restated inline in the Description (common on rental/lease
             # invoices) - administrative noise, never the item's own name.
@@ -5009,15 +5363,22 @@ class OCREngine:
 
             # The table's own column-header row(s) (e.g. "No. | Goods and
             # Services") don't always match >=3 of the known header words
-            # above — some layouts title their columns differently, or
-            # wrap the header across multiple short lines. Structurally,
-            # though, a header line is short and has no numeric content
-            # at all (no SI no., HSN, qty, rate or amount) — a genuine
-            # item/description row practically always carries at least
-            # one number. Only applies while still inside the leading
-            # header block, so a genuine short/numberless line appearing
-            # later (e.g. a wrapped description) is never dropped this way.
-            if (in_header_block and len(words_in_row) <= 4
+            # above — some layouts title their columns differently, or OCR
+            # garbles the caption words enough that fewer than 3 recognized
+            # header words survive (e.g. "HSN/SAC" OCR'd into one token
+            # that no longer contains "quantity"/"rate", leaving only
+            # "hsn"+"amount" = 2). Structurally, though, a header line has
+            # no numeric content at all (no SI no., HSN, qty, rate or
+            # amount) — a genuine item/description row practically always
+            # carries at least one number. That digit-free shape alone is
+            # the reliable signal; word count isn't - a caption row can
+            # legitimately run past 4 words (e.g. "# Item name HSN/SAC
+            # Quantity Price/Unit GST Amount") and still be pure header
+            # text, so no length cap is applied. Only applies while still
+            # inside the leading header block, so a genuine short/
+            # numberless line appearing later (e.g. a wrapped description)
+            # is never dropped this way.
+            if (in_header_block
                     and not any(re.search(r"\d", w) for w in words_in_row)):
                 continue
 

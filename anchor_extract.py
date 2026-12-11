@@ -605,7 +605,74 @@ def _looks_like_url_line(text):
     return bool(_URL_RE.match(text.strip().rstrip(".,;")))
 
 
+_INTERNAL_REFCODE_RE = re.compile(
+    r"(?i)^[A-Z]{1,4}EXP[A-Z]{1,4}[-\s]+[A-Z0-9]{2,8}[-\s]+[A-Z0-9]{2,8}$"
+)
+
+
+def _looks_like_internal_refcode(text):
+    """A short, label-less handwritten filing/reference annotation some
+    buyers' own accounts teams stamp on a page in a top corner, separate
+    from the vendor's real letterhead (shape: a few letters including an
+    "EXP..." fragment, then 2 dash/space-separated alnum groups mixing
+    digits with OCR-noise lookalike letters - e.g. "PBEXPINV-Q6Q7-01039",
+    "PBEXPINV-26Q7-O1041", "PTEXPINY-26Q7-00773" - the trailing "V" often
+    misread as "Y" and digits inside the groups misread as similar-looking
+    letters like "Q"/"O"/"S"). Structurally identical to a genuine right/
+    center-aligned letterhead's own standalone name line (see the
+    letterhead fallback above), so nothing else here would otherwise catch
+    it - never a company/person name, whatever vendor or layout it turns up
+    on."""
+    return bool(_INTERNAL_REFCODE_RE.match(text.strip()))
+
+
+_CONTACT_NAME_SHAPE_RE = re.compile(r"^[A-Za-z]+(?:\s+[A-Za-z]+){1,2}$")
+
+# Generic address/locality indicator words - if ANY of them appears in a
+# short, label-less, digit-free, comma-free line, it's address content
+# (an area/street/road name), not a bare person's name, however name-shaped
+# the rest of the line otherwise looks (e.g. "Thillai Nagar West",
+# "Habibula Road"). Deliberately broad/generic (not a closed gazetteer of
+# specific place names) so it still works for a locality this corpus has
+# never seen before.
+_ADDRESS_WORD_RE = re.compile(
+    r"(?i)\b(road|street|nagar|colony|layout|lane|avenue|block|sector|"
+    r"extension|phase|puram|pet|salai|chowk|marg|path|vihar|enclave|"
+    r"garden|park|town|city|village|taluk|district|cross|main|circle|"
+    r"square|society|apartment|apartments|floor|building|towers?|"
+    r"complex|estate|industrial|area|zone|ward|chennai|bengaluru|"
+    r"bangalore|mumbai|delhi|hyderabad|pune|kolkata)\b"
+)
+
+
+def _looks_like_bare_contact_name(text):
+    """A short (2-3 word) line with no label caption of its own (e.g.
+    "Mathew Chacko Sankar", directly under a Buyer/Consignee's company
+    name, no "Contact Person:"/"Attn:" caption at all unlike the labelled
+    case already handled above) - a person to call, not part of the
+    party's own address, even though nothing marks it as such. Narrowly
+    shaped: plain alphabetic words only (no digit, no comma - the address
+    proper always has at least one of those once it actually starts), and
+    none of the words is a generic address/locality term - which a real
+    address fragment this short almost always contains (a bare area/road
+    name like "Habibula Road" or "Thillai Nagar West"), so this never
+    fires on genuine short address content, only on a line that reads as
+    nothing but a person's name."""
+    text = text.strip()
+    if not _CONTACT_NAME_SHAPE_RE.match(text):
+        return False
+    return not _ADDRESS_WORD_RE.search(text)
+
+
 _HASH_FRAGMENT_RE = re.compile(r"^[0-9a-fA-F]{10,}$")
+
+# "Rupee(s)"/"Indian Rupee(s)"/"INR" as it appears inside an amount-in-words
+# sentence - loosened past the literal spelling ("rup" + 1-4 more letters)
+# so a single OCR letter-confusion on this word (e/c, e.g. "Rupces") doesn't
+# drop the whole sentence. No trailing \b: this word is sometimes OCR'd
+# glued straight onto the very next word with no space at all ("RupcesOne
+# lakhs..."), which would leave no boundary for \b to match against.
+_CURRENCY_WORD_RE = re.compile(r"\brup[a-z]{1,4}|\bindian\s*rup[a-z]{1,4}|\binr\b", re.IGNORECASE)
 
 # A stray extra "e" OCR'd onto the end of the "Ltd"/"Limited" company-suffix
 # abbreviation ("Supreme Computers India Pvt Ltde", "Precision TechServe
@@ -1481,6 +1548,7 @@ def extract(header_rows, footer_rows, page_width):
                 # sitting well left of it is artwork, not address text.
                 # Skipped on a section-marker line, whose caption
                 # ("Consignee (Ship to)") legitimately starts further left.
+                logo_rest_used = False
                 if (rows_override is None and section == "Seller"
                         and section in name_x and left):
                     row_low = " ".join(w["text"] for w in left).lower()
@@ -1501,6 +1569,39 @@ def extract(header_rows, footer_rows, page_width):
                             gap = left[k]["x"] - last.get("right", last["x"] + 60)
                             if gap >= 40:
                                 left = left[k:]
+                        elif k and k == len(left) and ri not in right_field_rows:
+                            # The artifact run consumed the ENTIRE divider
+                            # slice, with nothing real left of the divider on
+                            # this row at all (e.g. a 2-word logo tagline,
+                            # "TruSt Doliyere" under an "e)emudhra" mark,
+                            # sharing its row with the real address's own
+                            # continuation printed well past the divider,
+                            # "Block No.21, 22 and 24 Part, Bangalore IT Park
+                            # Industrial Area,"). A single isolated artifact
+                            # word gets this same right-of-divider rescue a
+                            # few lines below; this is that same rescue for
+                            # a short multi-word run, so the real text isn't
+                            # silently dropped just because its own row's
+                            # left side was never anything but artwork.
+                            rest = sorted(
+                                [w for w in row if w["x"] >= divider],
+                                key=lambda w: w["x"],
+                            )
+                            if rest:
+                                last = left[-1]
+                                gap = rest[0]["x"] - last.get("right", last["x"] + 60)
+                                if gap >= 40:
+                                    left = rest
+                                    # Same reason the single-word rescue
+                                    # below sets this: `left` is now the
+                                    # row's own right-of-divider text
+                                    # verbatim, which would otherwise
+                                    # tautologically equal the "right side"
+                                    # the mirrored-Ship-to-duplicate check
+                                    # (and the right-side marker check)
+                                    # compares it against, falsely reading
+                                    # every such row as a section switch.
+                                    logo_rest_used = True
                 # A lone single LETTER set well apart from the rest of its row
                 # ("R      Flat No.1417/38-N ...") is a stray logo/bullet
                 # artifact, never the start of a real address line - real
@@ -1518,7 +1619,6 @@ def extract(header_rows, footer_rows, page_width):
                 # the address tail (and its PIN) entirely. Take the row's
                 # right-hand text instead when the left part is just that
                 # short, widely-separated artwork word.
-                logo_rest_used = False
                 if (rows_override is None and section == "Seller" and left
                         and not any_switch and ri != 0 and ri not in right_field_rows
                         and len(left) == 1 and len(left[0]["text"].strip()) <= 12
@@ -2053,6 +2153,17 @@ def extract(header_rows, footer_rows, page_width):
                         # the same way so the real name on the row right
                         # after it is what gets claimed here instead.
                         continue
+                    if _looks_like_internal_refcode(text):
+                        # A handwritten filing/reference annotation (see
+                        # _looks_like_internal_refcode) landing in a top
+                        # corner, entirely past the divider on its own row,
+                        # reaches here the same way a genuine right/center-
+                        # aligned letterhead name would (via the letterhead
+                        # fallback above) - skip it so the real name on the
+                        # row right after it (often directly below, or even
+                        # sharing a 2-line-logo continuation check with it)
+                        # is what gets claimed here instead.
+                        continue
                     name_text, addr_tail = _split_trailing_pincode_address(text)
                     out.setdefault(f"{section} Name", name_text)
                     named[section] = True
@@ -2107,7 +2218,17 @@ def extract(header_rows, footer_rows, page_width):
                                 # OCR noise than a real word this short.
                                 and len(nxt_text) >= 4
                                 and not any(c.isdigit() for c in nxt_text)
-                                and any(c.isalpha() for c in nxt_text)):
+                                and any(c.isalpha() for c in nxt_text)
+                                # A genuine continuation ADDS a new word
+                                # ("Enterprise", "Limited") - a logo mark
+                                # that repeats the brand word already just
+                                # claimed as part of the Name, in a
+                                # different case/style ("emudhra" under an
+                                # already-claimed "eMudhra Limited"), is a
+                                # duplicate rendering of the SAME word, not
+                                # a second line of it.
+                                and nxt_text.lower() not in
+                                    [w.lower() for w in out[f"{section} Name"].split()]):
                             out[f"{section} Name"] = f"{out[f'{section} Name']} {nxt_text}"
                             consumed_as_continuation.add(nxt_ri)
                             if rows_override is None:
@@ -2138,6 +2259,15 @@ def extract(header_rows, footer_rows, page_width):
                     if len(text) <= 2 and text.isalpha():
                         continue
                     key = f"{section} Address"
+                    # An unlabelled contact-person line sitting directly
+                    # below the Buyer/Consignee's own name, before any real
+                    # address text has started - a vendor prints its
+                    # CUSTOMER's contact person this way far more often than
+                    # its own (Seller/Pay-to), so scoped to those two
+                    # sections only to keep this narrow.
+                    if (section in ("Buyer", "Consignee") and not out.get(key)
+                            and _looks_like_bare_contact_name(text)):
+                        continue
                     out[key] = (out.get(key, "") + "\n" + text).strip() if out.get(key) else text
 
         return out, any_switch
@@ -2276,14 +2406,53 @@ def extract(header_rows, footer_rows, page_width):
     # ------------------------------------------------------------------
     # Amount in words (footer)
     # ------------------------------------------------------------------
-    for row in footer_rows:
+    # Scanned alongside header_rows too: a single-page summary/utility-bill
+    # layout with no detected item table (table_start == -1) puts its ENTIRE
+    # page into header_rows - the amount-in-words sentence never reaches
+    # footer_rows at all in that case, so this must not only look there.
+    _aiw_rows = list(header_rows) + list(footer_rows)
+    for row_idx, row in enumerate(_aiw_rows):
         text = _row_text(row)
         low = text.lower()
         if "only" not in low:
+            # Some layouts print the "...In Words" LABEL and its value on
+            # two separate rows entirely (a table-style summary block,
+            # e.g. "Total In Words | Total Taxable Amount | 65,000.00"
+            # then, on the row directly below, "Indian Rupee Seventy-Six
+            # Thousand Seven Hundred Only | CGST9 (9%) | 5,850.00") -
+            # neither the "only" gate above nor the inline "in words"
+            # extraction below can bridge two rows on their own. Only
+            # tried when THIS row is plausibly the label (contains "in
+            # words") and the very next row is plausibly the value (ends
+            # in "only" with a currency word somewhere in it - not
+            # anchored to the start, since some layouts spell the number
+            # out FIRST and only name the currency afterwards, e.g. "Nine
+            # Thousand Two Hundred Four Rupees only") - never for an
+            # arbitrary label-less row, so this can't misfire on unrelated
+            # rows.
+            if "in words" in low and row_idx + 1 < len(_aiw_rows):
+                next_text = _row_text(_aiw_rows[row_idx + 1])
+                next_low = next_text.lower()
+                only_end = next_low.find("only")
+                if only_end != -1 and _CURRENCY_WORD_RE.search(next_low[: only_end]):
+                    value = next_text[: only_end + len("only")].strip()
+                    if value:
+                        fields.setdefault("Amount Chargeable (in words)", value)
+                        break
             continue
-        if low.startswith(("rupees", "inr", "indian rupees")):
-            fields.setdefault("Amount Chargeable (in words)", text)
-            break
+        # The currency word usually starts the value itself ("Rupees Two
+        # Thousand... Only", "Indian Rupee Seventy-Six... Only") - matched
+        # as a loose prefix (tolerant of an OCR letter-confusion on the word
+        # itself, and of it being glued straight onto the next word with no
+        # space, e.g. "RupcesOne lakhs...") rather than a fixed tuple of
+        # literal strings, so a layout's own wording doesn't need its own
+        # separate entry.
+        if _CURRENCY_WORD_RE.match(low):
+            only_end = low.find("only") + len("only")
+            value = text[:only_end].strip()
+            if value:
+                fields.setdefault("Amount Chargeable (in words)", value)
+                break
         # Some layouts label this "In Words:" rather than starting the line
         # with the currency name outright, and may glue the next summary
         # field onto the SAME row (e.g. "In Words: ... Rupees Only Total:
@@ -2297,6 +2466,21 @@ def extract(header_rows, footer_rows, page_width):
             if value:
                 fields.setdefault("Amount Chargeable (in words)", value)
                 break
+        # Some layouts state the figure right after a short label ending in
+        # ":" that isn't "In Words" at all (e.g. "Total:Two Thousand Two
+        # Hundred Thirty Nine Rupees and Sixty Four Paise Only"). Only
+        # tried when the text between the colon and "only" itself contains
+        # a recognizable currency word, so this can't misfire on an
+        # unrelated "Label: 1,234.56"-shaped row that merely happens to
+        # also contain "only" somewhere else on the same glued OCR line.
+        colon_pos = text.find(":")
+        if colon_pos != -1:
+            only_end = low.find("only") + len("only")
+            if colon_pos < only_end and _CURRENCY_WORD_RE.search(low[colon_pos:only_end]):
+                value = text[colon_pos + 1 : only_end].strip()
+                if value:
+                    fields.setdefault("Amount Chargeable (in words)", value)
+                    break
 
     # "Place of Supply" implies the buyer's state when not stated separately.
     # ...but only when it doesn't contradict the buyer's OWN GSTIN: a

@@ -56,8 +56,36 @@ def _normalize_digits(raw):
 # The caption itself - "/" or "." punctuation between "G" and "L"
 # tolerated or absent, case-insensitive. The "L" itself is also accepted
 # as a garbled "t" (a handwritten "L" is routinely misread as "t" by
-# OCR - e.g. "G/t Code").
-_LABEL_RE = re.compile(r"(?i)\bg[\s/.]*[lt]\s*code\b")
+# OCR - e.g. "G/t Code"), or dropped entirely rather than merely
+# misread - a real example OCR'd the whole caption as "Gcode8-A0301012"
+# (no "L"/"t" survived at all, not even a garbled one, and the "/L" is
+# simply gone), which used to slip past both this regex (needed that
+# character) AND _GARBLED_LABEL_RE below (needs a word boundary right
+# before "code" - "G" immediately against "code" with nothing between
+# them leaves no such boundary, since both are plain letters). Making
+# the character optional closes that gap: `\bg` still anchors on an
+# actual word starting with "g" (never a mid-word substring), so this
+# only ever fires on a caption that is AT LEAST missing its "L"/"t" -
+# the one real risk this accepts is a genuine, unrelated "G-code"/"Gcode"
+# mention (e.g. CNC/3D-printing G-code) that happens to be followed by
+# its own colon/dash + 3+ alnum value, which would be misread as this
+# caption - judged acceptable since that term essentially never appears
+# on a tax invoice, the domain this module operates in.
+#
+# The same real example's separator ("code:-" misread as "code8-") also
+# glues a digit directly onto "code" itself, with no boundary afterward
+# either (a digit is a word character too, same reason the "L" gap
+# above needed handling) - plain `\b` alone no longer closes the match
+# here. Rather than loosening `\b` itself (risking it matching inside an
+# unrelated real word like "codebase"), a narrow second alternative is
+# added: a single digit immediately followed by one of the separator
+# punctuation marks `_INLINE_VALUE_RE` itself already recognizes
+# (`:`, `;`, `-`) is accepted as an equally-valid way to end the caption,
+# since that exact shape (one glued digit, then real separator
+# punctuation) is what a misread colon/dash looks like here - a genuine
+# word simply continuing past "code" (e.g. "coder", "codebase") never
+# has a digit-then-punctuation pair sitting right there.
+_LABEL_RE = re.compile(r"(?i)\bg[\s/.]*[lt]?\s*code(?:\b|(?=\d[:;\-]))")
 
 # The "GL"/"G/L" half is sometimes lost entirely to OCR, leaving only a
 # garbled "code" at the very start of its own line (e.g. "C0de:-" for

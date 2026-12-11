@@ -297,14 +297,29 @@ def find_statement_hsn(text):
 
 
 # A telecom/utility statement explicitly states its own Due Date (e.g.
-# Airtel's own "Total Amount Payable: Rs.2239.64   Due Date: 13 Dec 2026")
-# - more trustworthy than computing one from assumed/default payment terms
-# (see invoice_schema.py's DEFAULT_PAYMENT_TERMS_DAYS, a 30-day guess used
+# Airtel's own "Total Amount Payable: Rs.2239.64   Due Date: 13 Dec 2026",
+# or TANGEDCO's own purely-numeric "Due Date  11/12/2026") - more
+# trustworthy than computing one from assumed/default payment terms (see
+# invoice_schema.py's DEFAULT_PAYMENT_TERMS_DAYS, a 30-day guess used
 # whenever the PDF's own Mode/Terms of Payment can't be read), since it's
-# the vendor's own stated date, not a fallback guess.
+# the vendor's own stated date, not a fallback guess. Two alternatives -
+# "day Month year" text form, or a plain dd/mm/yyyy (or dd-mm-yyyy)
+# numeric form - since a utility bill's own grid layout usually states it
+# the second way, with no month name anywhere on the page to match the
+# first alternative at all.
 _STATEMENT_DUE_DATE_RE = re.compile(
-    r"(?i)due\s*date\s*:?\s*(\d{1,2}[-\s]*[A-Za-z]{3,}[-\s]*\d{2,4})"
+    r"(?i)due\s*date\s*:?\s*(\d{1,2}[-\s]*[A-Za-z]{3,}[-\s]*\d{2,4}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4})"
 )
+
+# A standalone "Due Date" label with no value anywhere on its own line -
+# some grid layouts' OCR reading order separates a boxed label from its
+# own value entirely (TANGEDCO's own bill: the value "11/12/2026" prints
+# on the row directly ABOVE a bare "Due Date" label with nothing after
+# it, rather than on the same or the next row), so neither this module's
+# own same-line read above, nor an ordinary "look at the next row" bridge,
+# can find it.
+_DUE_DATE_LABEL_ONLY_RE = re.compile(r"(?i)^\s*due\s*date\s*:?\s*$")
+_BARE_NUMERIC_DATE_RE = re.compile(r"\b\d{1,2}/\d{1,2}/\d{2,4}\b")
 
 
 def find_statement_due_date(text):
@@ -314,7 +329,26 @@ def find_statement_due_date(text):
     Sample: find_statement_due_date("Due Date 13 Dec 2026") -> "13 Dec 2026"
     """
     m = _STATEMENT_DUE_DATE_RE.search(text or "")
-    return m.group(1).strip() if m else ""
+    if m:
+        return m.group(1).strip()
+    # Fallback for the label/value-on-separate-rows layout above - only
+    # tried once the ordinary same-line read has already failed, and only
+    # for a label line that truly has nothing else on it (so a layout
+    # where the value genuinely IS on the same or next line always keeps
+    # using that, more direct, read instead). Takes the CLOSEST bare
+    # dd/mm/yyyy-shaped date on one of the few rows right before the
+    # label - close enough that an unrelated date elsewhere on the page
+    # (the invoice date, a reading period) is very unlikely to sit
+    # between the two.
+    lines = (text or "").splitlines()
+    for i, line in enumerate(lines):
+        if _DUE_DATE_LABEL_ONLY_RE.match(line):
+            for j in range(i - 1, max(i - 6, -1), -1):
+                dm = _BARE_NUMERIC_DATE_RE.search(lines[j])
+                if dm:
+                    return dm.group(0)
+            break
+    return ""
 
 
 def find_utility_bill_amount(text):
@@ -357,4 +391,38 @@ def find_utility_distribution_address(text):
             if len(parts) >= 2 and parts[1].strip():
                 return parts[1].strip()
             break
+    return ""
+
+
+# This statement family (telecom AND utility alike) states its own real
+# registered/corporate address under a "Registered Office:" caption, not
+# under any ordinary Seller-Address label anchor_extract.py knows to look
+# for - without it, the generic letterhead-address reader falls back to
+# some unrelated nearby text instead (e.g. Bharti Airtel's own garbled
+# page-3 section heading "FIXEDLINE AND Wi-Fi SERVICES", or TANGEDCO's own
+# "Section" grid-cell value "NUNGAMBAKKAM"). Cut off before the phone/
+# e-mail/website contact text that's glued directly onto the same line
+# with no real separator - that part was never meant to be part of the
+# address. invoice_schema.py still needs to strip the company name's own
+# text (also glued on, right after the caption) and reflow the remainder
+# through its usual multi-line address splitter.
+_REGISTERED_OFFICE_RE = re.compile(
+    r"(?i)registered\s*office\s*:?\s*(.+?)"
+    r"(?:[.\s]*\btel\.?\s*:?\s*\+?\d|[.\s]*\be-?\s*mail\b|[.\s]*\bwebsite\b|$)"
+)
+
+
+def find_statement_registered_office(text):
+    """The seller's real address off this statement family's own
+    "Registered Office:..." caption (see note above), or "" if not found.
+    The caller still needs to strip the seller's own name from the front
+    of the result and reflow it - this only isolates the caption's value
+    from the contact text glued onto the same line after it.
+    Sample: find_statement_registered_office(
+        "Registered Office:Bharti Airtel LimitedPlot No.16Udyog "
+        "ViharPhase lVGurugram-122015,HaryanaIndia.Tel+91-124-4248655"
+    ) -> "Bharti Airtel LimitedPlot No.16Udyog ViharPhase lVGurugram-122015,HaryanaIndia"
+    """
+    m = _REGISTERED_OFFICE_RE.search(text or "")
+    return m.group(1).strip(" ,.-") if m else ""
     return ""

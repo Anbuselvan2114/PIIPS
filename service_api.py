@@ -23,6 +23,7 @@ on the dashboard.
 """
 
 import re
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 import requests
@@ -88,10 +89,35 @@ def _description_mismatch(nav_desc, pdf_desc):
 # costs that chunk's own items - not everyone else's.
 _CHUNK_SIZE = 25
 
+# A large run (hundreds of invoices) can split into dozens of chunks -
+# fetched one after another, that's dozens of sequential HTTP round trips
+# stacking up (confirmed: a 893-invoice run stalled near the very end of
+# its progress bar on this). requests.Session is safe to share across
+# threads (its own connection pool handles concurrent use), so chunks are
+# fetched a handful at a time instead - each chunk still fails/succeeds
+# independently (a slow or broken chunk never blocks the others, same as
+# before), just not waited on one at a time.
+_CHUNK_WORKERS = 8
+
 
 def _chunked(seq, size):
     for i in range(0, len(seq), size):
         yield seq[i:i + size]
+
+
+def _run_chunks(chunks, fetch_one):
+    """Run `fetch_one(chunk)` for every chunk, a few at a time instead of
+    one after another. `fetch_one` must do its own error handling (log and
+    return None/[] on failure) - a chunk that raises here is treated as
+    producing nothing, same as the existing per-chunk try/except already
+    guaranteed when this ran sequentially."""
+    chunks = list(chunks)
+    if not chunks:
+        return []
+    if len(chunks) == 1:
+        return [fetch_one(chunks[0])]
+    with ThreadPoolExecutor(max_workers=min(_CHUNK_WORKERS, len(chunks))) as pool:
+        return list(pool.map(fetch_one, chunks))
 
 
 def get_spare_purchase_items(order_numbers):
@@ -110,8 +136,7 @@ def get_spare_purchase_items(order_numbers):
     if not payload:
         return {}
 
-    grouped = {}
-    for chunk in _chunked(payload, _CHUNK_SIZE):
+    def _fetch(chunk):
         try:
             # GetSparePurchaseItem's [HttpGet] controller still expects a
             # JSON body (same shape as GetHSNDetails/GetPurchaseLineSpecific-
@@ -121,11 +146,12 @@ def get_spare_purchase_items(order_numbers):
             data = resp.json()
         except Exception as exc:  # noqa: BLE001 - backend optional
             print(f"Spare purchase API error (chunk of {len(chunk)}): {exc}")
-            continue
-
+            return []
         rows = data.get("result", data) if isinstance(data, dict) else data
-        if not isinstance(rows, list):
-            continue
+        return rows if isinstance(rows, list) else []
+
+    grouped = {}
+    for rows in _run_chunks(_chunked(payload, _CHUNK_SIZE), _fetch):
         for row in rows:
             if isinstance(row, dict):
                 key = _clean(row.get("SpareRequestOrderNumber"))
@@ -143,8 +169,7 @@ def get_hsn_details(hsn_items):
     if not base or not hsn_items:
         return {}
 
-    hsn_map = {}
-    for chunk in _chunked(hsn_items, _CHUNK_SIZE):
+    def _fetch(chunk):
         try:
             # GetHSNDetails' controller is now [HttpGet] too - still expects
             # a JSON body; a POST now gets 405 (Allow: GET).
@@ -153,15 +178,14 @@ def get_hsn_details(hsn_items):
             data = resp.json()
         except Exception as exc:  # noqa: BLE001 - backend optional
             print(f"HSN details API error (chunk of {len(chunk)}): {exc}")
-            continue
-
+            return []
         if isinstance(data, dict):
-            rows = (data.get("PartViewModelList") or data.get("Data")
+            return (data.get("PartViewModelList") or data.get("Data")
                     or data.get("Items") or [])
-        elif isinstance(data, list):
-            rows = data
-        else:
-            rows = []
+        return data if isinstance(data, list) else []
+
+    hsn_map = {}
+    for rows in _run_chunks(_chunked(hsn_items, _CHUNK_SIZE), _fetch):
         for row in rows:
             if not isinstance(row, dict):
                 continue
@@ -188,8 +212,8 @@ def get_specification_mismatch_records(order_numbers):
         return []
 
     payload = [{"PurchaseOrderNo": n} for n in order_numbers]
-    records = []
-    for chunk in _chunked(payload, _CHUNK_SIZE):
+
+    def _fetch(chunk):
         try:
             # Unlike GetSparePurchaseItem/GetHSNDetails (POST), this endpoint
             # is a GET that still expects a JSON body - confirmed live: POST
@@ -200,15 +224,14 @@ def get_specification_mismatch_records(order_numbers):
             data = resp.json()
         except Exception as exc:  # noqa: BLE001 - backend optional
             print(f"Specification mismatch API error (chunk of {len(chunk)}): {exc}")
-            continue
-
+            return []
         if isinstance(data, dict):
-            rows = (data.get("PartViewModelList") or data.get("Data")
+            return (data.get("PartViewModelList") or data.get("Data")
                     or data.get("Items") or data.get("result") or [])
-        elif isinstance(data, list):
-            rows = data
-        else:
-            rows = []
+        return data if isinstance(data, list) else []
+
+    records = []
+    for rows in _run_chunks(_chunked(payload, _CHUNK_SIZE), _fetch):
         records.extend(row for row in rows if isinstance(row, dict))
     return records
 

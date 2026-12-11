@@ -1528,23 +1528,47 @@ def _po_number_formats_for_headers(cur, header_ids):
     tbl_Purchase_Header, so this always reflects the template's current
     setting, not a stale value frozen at processing time. A header whose
     template can't be resolved (deleted since, or no matching file log
-    row) is simply absent from the result."""
+    row) is simply absent from the result.
+
+    Resolved via the header's own tbl_Purchase_Tracker.FileName, not a
+    direct tbl_InputFile_Log.Purchase_Header_ID lookup: one physical
+    upload can be split into several headers (a multi-page/multi-invoice
+    batch PDF), but tbl_InputFile_Log still has just ONE row per upload
+    ("one row per uploaded file"), FK'd to only the first header it
+    produced - every sibling header sharing that same file must resolve
+    through that same log row too, or they're wrongly reported as
+    unresolvable."""
     header_ids = [h for h in header_ids if h is not None]
     if not header_ids:
         return {}
     placeholders = ",".join("?" * len(header_ids))
     cur.execute(
-        f"SELECT Purchase_Header_ID, RelPath FROM tbl_InputFile_Log "
+        f"SELECT Purchase_Header_ID, FileName FROM tbl_Purchase_Tracker "
         f"WHERE Purchase_Header_ID IN ({placeholders})",
         *header_ids,
     )
-    relpath_by_header = {r[0]: r[1] for r in cur.fetchall() if r[1]}
-    if not relpath_by_header:
+    filename_by_header = {r[0]: r[1] for r in cur.fetchall() if r[1]}
+    if not filename_by_header:
+        return {}
+    filenames = list(set(filename_by_header.values()))
+    fn_placeholders = ",".join("?" * len(filenames))
+    cur.execute(
+        f"SELECT FileName, RelPath FROM tbl_InputFile_Log "
+        f"WHERE FileName IN ({fn_placeholders}) AND RelPath IS NOT NULL",
+        *filenames,
+    )
+    relpath_by_filename = {}
+    for fname, relpath in cur.fetchall():
+        relpath_by_filename.setdefault(fname, relpath)
+    if not relpath_by_filename:
         return {}
     import template_store
     current_templates = get_templates_data()
     result = {}
-    for header_id, rel in relpath_by_header.items():
+    for header_id, fname in filename_by_header.items():
+        rel = relpath_by_filename.get(fname)
+        if not rel:
+            continue
         entity, invoice_type, name = template_store.entity_type_name_from_relpath(rel)
         if entity is None:
             continue

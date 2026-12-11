@@ -1024,6 +1024,27 @@ def _tax_rate(tax_total):
         # not a single component.
         cgst = _num(row.get("CGST_Rate_%"))
         sgst = _num(row.get("SGST_Rate_%"))
+
+        # CGST and SGST are always equal by law. When the two OCR'd rate
+        # cells disagree, the row's own arithmetic settles it rather than
+        # trusting whichever cell's text happened to survive OCR cleanly:
+        # the row's two tax AMOUNT cells (read far more reliably than a
+        # tiny "%" cell - a plain rupee figure, not a glued/reversed glyph
+        # like "9%" misread as "%6") divided by its own Taxable value give
+        # the true rate, and an intra-state row's CGST and SGST amounts
+        # are always identical - checked here before trusting either one.
+        if cgst != sgst:
+            taxable = _num(row.get("Taxable"))
+            cgst_amt = _num(row.get("CGST_Amount"))
+            sgst_amt = _num(row.get("SGST_Amount"))
+            if (
+                taxable and cgst_amt and sgst_amt
+                and abs(cgst_amt - sgst_amt) < 0.02 * max(cgst_amt, sgst_amt, 1)
+            ):
+                derived = round(cgst_amt / taxable * 100, 2)
+                if _plausible_rate(derived):
+                    cgst = sgst = derived
+
         if _plausible_rate(cgst) and _plausible_rate(sgst):
             return cgst + sgst
         if _plausible_rate(cgst):
@@ -1396,6 +1417,39 @@ def build_invoice_json(result, pdf_path=""):
     if utility_distribution_addr:
         buyer_a1, buyer_a2 = utility_distribution_addr, ""
         buyer_pin = ""
+
+    # This statement family (telecom AND utility alike) states its real
+    # seller address under a "Registered Office:" caption (see
+    # telecom_statement.py) - anchor_extract.py's own letterhead-address
+    # read has nothing to anchor on there, so it instead latches onto some
+    # unrelated nearby text by mistake (Bharti Airtel's own garbled page-3
+    # section heading "FIXEDLINE AND Wi-Fi SERVICES", TANGEDCO's own
+    # "Section" grid-cell value "NUNGAMBAKKAM"). Overridden unconditionally
+    # once found, same as the buyer override above and for the same
+    # reason - the existing read is actively wrong, not merely absent. The
+    # seller's own name is glued onto the very front of the caption's
+    # value with no separator at all ("Bharti Airtel LimitedPlot No.16...")
+    # and has to be stripped before reflowing the rest through the usual
+    # multi-line splitter, or it would otherwise occupy Address 1 on its
+    # own and push the real street content out of both 50-char lines.
+    registered_office = telecom_statement.find_statement_registered_office(
+        result.get("Text", "")
+    )
+    if registered_office:
+        # fields["Seller Name"] here is still anchor_extract.py's raw,
+        # often-wrong read for this statement family (e.g. Bharti
+        # Airtel's own "RelationshipNo20053418380") - the SAME statement-
+        # specific reader the final seller_name value itself is resolved
+        # from, below, is used here too, not the not-yet-corrected field.
+        statement_seller_name = telecom_statement.find_statement_seller_name(
+            result.get("Text", "")
+        )
+        if statement_seller_name and registered_office.lower().startswith(
+            statement_seller_name.lower()
+        ):
+            registered_office = registered_office[len(statement_seller_name):].lstrip(" ,.-")
+        seller_a1, seller_a2 = _address_lines(registered_office, seller_state_name)
+        seller_pin = _pincode(registered_office, seller_a1, seller_a2) or seller_pin
 
     # A PIN code the party's own address block lost (a bare "110092" line
     # under the letterhead, or none printed there at all) is still read off
