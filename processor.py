@@ -606,6 +606,7 @@ class JobManager:
                     if isinstance(extracted, BaseException):
                         raise extracted
                     ocr_result = extracted
+                    fmt_model.repair_gstin(ocr_result)
 
                     if job.mode == "train":
 
@@ -845,6 +846,22 @@ class JobManager:
                                     "Scan is not clear - the invoice number could not be "
                                     "read. Please scan the invoice again and upload it."
                                 )
+                            # Newer upload convention for SERVICE/EXPENSES
+                            # only: the code is typed as the last "_"-segment
+                            # of the PDF's own filename instead of
+                            # handwritten on the page (see vendor_code.
+                            # vendor_code_from_filename). Read before the
+                            # template check, so an invoice still waiting for
+                            # training shows its code too. PART gets its code
+                            # from Service First and is untouched. Typed, not
+                            # OCR'd, so it's trusted outright.
+                            if invoice_type in ("SERVICE", "EXPENSES"):
+                                filename_vendor_code = vendor_code.vendor_code_from_filename(filename)
+                                if filename_vendor_code:
+                                    data["Nav_VendorCode"] = filename_vendor_code
+                                    data["Pay_to_Vendor_No"] = filename_vendor_code
+                                    data["vendor_code_doubtful"] = False
+
                             if fmt_name is None or not inv_no or no_real_items:
                                 # Either the format itself is unrecognized,
                                 # no Vendor Invoice No. could be read off
@@ -900,24 +917,6 @@ class JobManager:
                                 # same review queue as a genuinely missing
                                 # code so a user can confirm it, same as a
                                 # doubtful SPRPUR PO does for PART.
-                                #
-                                # Newer upload convention for SERVICE/
-                                # EXPENSES only: the code is typed as the
-                                # last "_"-segment of the PDF's own filename
-                                # instead of handwritten on the page (see
-                                # vendor_code.vendor_code_from_filename).
-                                # Applied here (not in build_invoice_json,
-                                # which has no invoice-type awareness) so
-                                # PART — which already gets its vendor code
-                                # from Service First and works fine — is
-                                # untouched by it.
-                                # Typed, not OCR'd, so it's trusted outright
-                                # whenever the filename actually encodes one.
-                                filename_vendor_code = vendor_code.vendor_code_from_filename(filename)
-                                if filename_vendor_code:
-                                    data["Nav_VendorCode"] = filename_vendor_code
-                                    data["Pay_to_Vendor_No"] = filename_vendor_code
-                                    data["vendor_code_doubtful"] = False
 
                                 # EXPENSES has no genuine separate Ship-to
                                 # party at all - a recurring account bill
@@ -1036,21 +1035,19 @@ class JobManager:
                                 if gl_code_verdict:
                                     verdict = gl_code_verdict
                                 elif not str(data.get("Nav_VendorCode") or "").strip():
-                                    # Per explicit instruction: a SERVICE/
-                                    # EXPENSES invoice missing its Nav Vendor
-                                    # Code is parked as NEW TEMPLATE (not
-                                    # DATA MISMATCH) - new_format=True still
-                                    # copies it into New_Format the same way
-                                    # every other NEW TEMPLATE verdict does.
-                                    # database.invoices_vendor_code_missing
-                                    # (the Vendor Code Entry menu) matches on
-                                    # the blank vendor-code column directly,
-                                    # not this status name, so it still finds
-                                    # these invoices the same as before.
-                                    verdict = {"status": "NEW TEMPLATE",
+                                    # Per explicit instruction: a trained
+                                    # SERVICE/EXPENSES invoice without a Nav
+                                    # Vendor Code is UNSUPPORTED, not NEW
+                                    # TEMPLATE - training cannot supply the
+                                    # code, so it is not copied into
+                                    # New_Format either. It keeps its own
+                                    # record, so Vendor Code Entry (see
+                                    # database.invoices_vendor_code_missing)
+                                    # or a re-upload with the code in the
+                                    # file name completes it.
+                                    verdict = {"status": "UNSUPPORTED",
                                                "is_active": False, "is_synced": False,
-                                               "new_format": True,
-                                               "reason": "Nav vendor code is empty in pdf"}
+                                               "reason": vendor_code.MISSING_REASON}
                                 elif data.get("vendor_code_doubtful"):
                                     verdict = {"status": "NEW TEMPLATE",
                                                "is_active": False, "is_synced": False,
@@ -1595,7 +1592,7 @@ class JobManager:
             for i, group in enumerate(grouped["groups"]):
                 if tracker["statuses"][i] in (
                     "BUYER ORDER NO DOESN'T EXIST", "NEW TEMPLATE", "DUPLICATE",
-                    "G/L CODE DOESN'T EXIST",
+                    "G/L CODE DOESN'T EXIST", "UNSUPPORTED",
                 ):
                     continue
                 # InvoiceNo is a mandatory column but lives outside the
@@ -1706,7 +1703,18 @@ class JobManager:
                     row = cur.fetchone()
                     cur.connection.close()
                     if row:
-                        database.reprocess_reworkable_header(existing_id, row[0])
+                        old_file = database.unsupported_file_of(existing_id)
+                        if (database.reprocess_reworkable_header(existing_id, row[0])
+                                and old_file and old_file != r.get("file")):
+                            # Uploaded again under a new name (the vendor
+                            # code added to it): the old copy is settled and
+                            # must not stay listed as Unsupported.
+                            import config_store
+                            old_path = os.path.join(
+                                config_store.status_folder("UNSUPPORTED", create=True), old_file)
+                            if os.path.isfile(old_path):
+                                config_store.move_pdf_to_status(
+                                    old_file, "MANUALLY UPDATED", src_path=old_path)
                 except Exception:  # noqa: BLE001 - best-effort
                     traceback.print_exc()
 
@@ -1803,7 +1811,9 @@ class JobManager:
                 status = r.get("_status") or "EXTRACTED"
                 rel = r.get("rel") or r.get("file")
                 src = os.path.join(job.source_folder, rel.replace("/", os.sep)) if rel else None
-                config_store.move_pdf_to_status(r.get("file"), status, src_path=src)
+                moved = config_store.move_pdf_to_status(r.get("file"), status, src_path=src)
+                if moved and status == "UNSUPPORTED" and r.get("reason"):
+                    config_store.save_unsupported_reason(r.get("file"), r["reason"])
         except Exception:  # noqa: BLE001 - best-effort file organisation
             traceback.print_exc()
 

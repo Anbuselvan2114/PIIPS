@@ -893,6 +893,23 @@ def _unsupported_files_list():
     return out
 
 
+def _unsupported_rows():
+    """Everything currently Unsupported, each file once: invoices that were
+    read but have no vendor code (they have a database record), then files
+    that could not be read at all (folder only) - every one with its reason."""
+    import database
+    rows = database.invoices_by_status(database.status_id("UNSUPPORTED") or -1)
+    known = {r["file_name"] for r in rows}
+    reasons = config_store.unsupported_reasons()
+    for f in _unsupported_files_list():
+        if f["name"] not in known:
+            rows.append({"header_id": None, "invoice_no": "—", "file_name": f["name"],
+                         "vendor": "", "format": "", "status": "UNSUPPORTED", "batch": "",
+                         "is_active": None, "is_synced": None, "is_excluded": False,
+                         "invoice_type": "", "reason": reasons.get(f["name"], "")})
+    return rows
+
+
 @app.get("/api/stats/status-counts")
 def status_counts():
     """Purchase-header counts grouped by tracker status, PLUS an INITIATED
@@ -910,7 +927,7 @@ def status_counts():
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=500, detail=f"Database error: {exc}")
     for name, files in (("INITIATED", _input_files_list),
-                         ("UNSUPPORTED", _unsupported_files_list)):
+                         ("UNSUPPORTED", _unsupported_rows)):
         try:
             n = len(files())
             if n:
@@ -958,8 +975,9 @@ def invoices_by_status(status_id: int):
     try:
         if status_id == (database.status_id("COMPLETED") or -1):
             return {"invoices": database.completed_invoices()}
-        for name, files in (("INITIATED", _input_files_list),
-                             ("UNSUPPORTED", _unsupported_files_list)):
+        if status_id == (database.status_id("UNSUPPORTED") or -1):
+            return {"invoices": _unsupported_rows()}
+        for name, files in (("INITIATED", _input_files_list),):
             if status_id == (database.status_id(name) or -1):
                 rows = [
                     {"header_id": None, "invoice_no": "—", "file_name": f["name"],
@@ -1172,7 +1190,7 @@ def invoices_buyer_order_missing():
 
 @app.get("/api/invoices/vendor-code-missing")
 def invoices_vendor_code_missing():
-    """SERVICE invoices parked at DATA MISMATCH over a missing/doubtful NAV
+    """SERVICE/EXPENSES invoices parked at UNSUPPORTED over a missing NAV
     vendor code (Vendor Code Entry menu) - see database.invoices_vendor_
     code_missing for why this is no longer a dedicated status."""
     import database

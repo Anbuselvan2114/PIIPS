@@ -277,6 +277,30 @@ def _split_handwriting_off_amounts(boxes):
             b["text"] = m.group(1)
 
 
+_HALF_AND_FULL_GST_RATES = (2.5, 5, 6, 9, 12, 14, 18, 20, 28, 40)
+
+
+def _correct_summary_rates(entry):
+    """A printed rate that contradicts its own row's amounts was misread
+    ("9%" read as "%6"): put back the GST rate the amounts prove. Left alone
+    when they do not land on a GST rate.
+    Sample: 266.95 on 2,966.1 with "%6" -> "9%"."""
+    def number(text):
+        found = re.search(r"\d[\d,]*(?:\.\d+)?", str(text or ""))
+        return float(found.group(0).replace(",", "")) if found else 0.0
+
+    taxable = number(entry["Taxable"])
+    for tax in ("CGST", "SGST", "IGST"):
+        rate, amount = number(entry[f"{tax}_Rate_%"]), number(entry[f"{tax}_Amount"])
+        if not (taxable and rate and amount):
+            continue
+        real = amount * 100 / taxable
+        if abs(real - rate) > 0.5:
+            proved = next((r for r in _HALF_AND_FULL_GST_RATES if abs(r - real) < 0.02), None)
+            if proved:
+                entry[f"{tax}_Rate_%"] = f"{proved:g}%"
+
+
 def _scan_not_clear(result):
     """True when a scan is too poor to trust: an unusual share of its text
     was read with low confidence. What WAS read is no proof of quality - a
@@ -2711,6 +2735,8 @@ class OCREngine:
 
             summary.append(entry)
 
+        for entry in summary:
+            _correct_summary_rates(entry)
         return summary
 
     def normalize_result(

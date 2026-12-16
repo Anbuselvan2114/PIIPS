@@ -422,9 +422,9 @@ def expire_stale_unresolved(days=None):
     it drops out of batch status entirely
     (_BATCH_IGNORED_STATUSES) and, since Manually Updated is deliberately
     never in _REPROCESSABLE_STATUSES, a later re-upload of the same invoice
-    falls through to DUPLICATE instead of merging in place. Unsupported is
-    NOT covered here - see config_store.expire_stale_files for that (it
-    never gets a database row at all). Returns the FileName of every row
+    falls through to DUPLICATE instead of merging in place. An
+    Unsupported file that could not be read at all has no database row - see
+    config_store.expire_stale_files for that. Returns the FileName of every row
     expired (the caller - processor.py's _expire_stale_unresolved - moves
     each PDF into the Manually Updated folder to match; this function only
     ever touches the DB).
@@ -2345,6 +2345,10 @@ def _invoice_list(where_sql, params):
                     [p["text"] for p in problems.get(o["header_id"], [])]
                     + ([sf_problem] if sf_problem else [])) \
                     or "A required value is missing - open Fields to see which."
+        from vendor_code import MISSING_REASON
+        for o in out:
+            if o["status"] == "UNSUPPORTED" and not o["vendor_code"].strip():
+                o["reason"] = MISSING_REASON
         return out
     finally:
         conn.close()
@@ -2541,17 +2545,36 @@ def invoices_by_statuses(status_names, active_only=False):
     return _invoice_list(where, names)
 
 
+def unsupported_file_of(header_id):
+    """File name of an UNSUPPORTED invoice that is the only one read from that
+    file, else ''. Sample: unsupported_file_of(42)"""
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT pt.FileName FROM dbo.tbl_Purchase_Tracker pt "
+            "JOIN dbo.tbl_status s ON s.StatusId = pt.StatusID "
+            "WHERE pt.Purchase_Header_ID = ? AND s.StatusName = 'UNSUPPORTED' "
+            "AND NOT EXISTS (SELECT 1 FROM dbo.tbl_Purchase_Tracker o "
+            "                WHERE o.FileName = pt.FileName AND o.StatusID = pt.StatusID "
+            "                  AND ISNULL(o.IsDeleted, 0) = 0 "
+            "                  AND o.Purchase_Header_ID <> pt.Purchase_Header_ID)", header_id)
+        row = cur.fetchone()
+        return (row[0] or "") if row else ""
+    finally:
+        conn.close()
+
+
 def invoices_vendor_code_missing():
-    """SERVICE/EXPENSES invoices parked at DATA MISMATCH over a
-    missing/doubtful NAV vendor code (Vendor Code Entry menu). There's no
-    dedicated status for this any more (folded into the ordinary DATA
-    MISMATCH bucket - see processor.py's shared SERVICE/EXPENSES verdict
-    branch) so this is found directly by
+    """SERVICE/EXPENSES invoices parked at UNSUPPORTED (DATA MISMATCH on older
+    records) over a missing NAV vendor code (Vendor Code Entry menu). There's
+    no dedicated status for this (see processor.py's shared SERVICE/EXPENSES
+    verdict branch) so this is found directly by
     the blank vendor code column instead of a status name; the same column
     apply_manual_vendor_code/set_nav_vendor_code writes once it's keyed in.
     Sample: invoices_vendor_code_missing()"""
     where = (
-        "s.StatusName = 'DATA MISMATCH' AND ISNULL(pt.IsExcluded, 0) = 0 "
+        "s.StatusName IN ('UNSUPPORTED', 'DATA MISMATCH') AND ISNULL(pt.IsExcluded, 0) = 0 "
         "AND pt.InvoiceTypeID IN (SELECT InvoiceTypeId FROM dbo.tbl_InvoiceType "
         "                         WHERE InvoiceTypeName IN ('SERVICE', 'EXPENSES')) "
         "AND (h.[Pay-to Vendor No.] IS NULL OR h.[Pay-to Vendor No.] = '')"
@@ -5217,10 +5240,10 @@ _MENU_PROC_DDL = [
     # LastModifiedDatetime (stamped at insert - see usp_SaveInvoiceBatch -
     # and refreshed by any later touch, e.g. reprocess_reworkable_header or
     # set_excluded), COALESCEd onto CreatedDatetime only as a safety net
-    # for rows saved before that stamp-at-insert fix shipped. Unsupported
-    # is NOT handled here - it never gets a Purchase_Header/Tracker row at
-    # all (a pure exception + file move - see processor.py), so it's swept
-    # separately by filesystem age instead (config_store.expire_stale_files).
+    # for rows saved before that stamp-at-insert fix shipped. An Unsupported
+    # invoice has a row only when it was read but has no vendor code; a file
+    # that could not be read at all has none and is swept separately by
+    # filesystem age (config_store.expire_stale_files).
     """
     CREATE OR ALTER PROCEDURE dbo.usp_ExpireStaleUnresolved
         @Days INT
@@ -5236,7 +5259,7 @@ _MENU_PROC_DDL = [
         DECLARE @StaleIds TABLE (StatusId INT);
         INSERT INTO @StaleIds
         SELECT StatusId FROM dbo.tbl_status
-         WHERE StatusName IN ('DATA MISMATCH', 'EXCLUDED', 'NEW TEMPLATE',
+         WHERE StatusName IN ('DATA MISMATCH', 'EXCLUDED', 'NEW TEMPLATE', 'UNSUPPORTED',
                                'BUYER ORDER NO DOESN''T EXIST',
                                'NAV VENDOR CODE DOESN''T EXIST');
         DECLARE @ManuallyUpdatedId INT = (SELECT StatusId FROM dbo.tbl_status WHERE StatusName = 'MANUALLY UPDATED');

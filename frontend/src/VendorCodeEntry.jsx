@@ -4,7 +4,7 @@ import { DataTable, PdfModal } from "./components";
 
 // Manual NAV Vendor Code entry.
 //
-// Lists SERVICE/EXPENSES invoices parked at DATA MISMATCH over a
+// Lists SERVICE/EXPENSES invoices parked at UNSUPPORTED over a
 // missing/doubtful vendor code (it could not be read off the scanned
 // PDF) - no dedicated status for this any more, found directly by the
 // blank vendor code column instead (see

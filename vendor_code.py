@@ -41,6 +41,9 @@ import re
 # mistaking a random filename word for the vendor code.
 _FILENAME_CODE_RE = re.compile(r"(?i)^[A-Z]{2,}[0-9]+$")
 
+# Shown to the user when a trained SERVICE/EXPENSES invoice has no code.
+MISSING_REASON = "Vendor code missing"
+
 
 def vendor_code_from_filename(pdf_path):
     """The NAV vendor code encoded in a SERVICE PDF's own filename (its

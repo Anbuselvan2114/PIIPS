@@ -286,6 +286,29 @@ _STATE_NAME_TO_CODE = {
     name.lower(): (code, name) for code, (name, _short) in STATE_CODES.items()
 }
 
+def _fix_state_typo(text):
+    """A two-word state name with one wrong letter, as some vendors print it
+    ("TAMIL MADU"), put right so it is recognised as the state and does not
+    stay behind in the address."""
+    for name in _STATE_NAME_TO_CODE:
+        words = name.split()
+        if len(words) != 2:
+            continue
+        first, second = words
+
+        def fix(m):
+            word = m.group(2)
+            if sum(a != b for a, b in zip(word.lower(), second)) != 1:
+                return m.group(0)
+            return m.group(1) + (second.upper() if word.isupper() else second.title())
+
+        text = re.sub(rf"(?i)\b({first}\s+)([a-z]{{{len(second)}}})\b", fix, text)
+        # The same name broken over two lines ("..., TAMIL" / "NADU - 600017")
+        # is put back together, so neither half stays in the address.
+        text = re.sub(rf"(?i)\b({first})[ \t]*\n[ \t]*({second})\b[ \t]*", r"\1 \2\n", text)
+    return text
+
+
 # {2-letter short code: (state code, full name)} - e.g. "MH" -> ("27",
 # "Maharashtra"). Some vendor letterheads give their own address as
 # "City (XX)" with the state abbreviated rather than spelled out (e.g.
@@ -1846,7 +1869,7 @@ def build_invoice_json(result, pdf_path=""):
 
     # "JaipurRajasthan302019": keep a PIN glued to the word before it readable.
     seller_addr, buyer_addr, consignee_addr = (
-        re.sub(r"(?<=[A-Za-z])(?=[1-9]\d{5}\b)", " ", fields.get(k, "") or "")
+        _fix_state_typo(re.sub(r"(?<=[A-Za-z])(?=[1-9]\d{5}\b)", " ", fields.get(k, "") or ""))
         for k in ("Seller Address", "Buyer Address", "Consignee Address"))
 
     # "X Limited (formerly known as Y Private / Limited)" above the street is

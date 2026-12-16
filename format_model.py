@@ -32,6 +32,8 @@ import shutil
 import threading
 from datetime import datetime
 
+from anchor_extract import _gstin_checksum_ok as gstin_checksum_ok
+
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -278,6 +280,21 @@ class FormatModel:
         return None, best_score
 
     # -- registration ------------------------------------------------------
+
+    def repair_gstin(self, ocr_result):
+        """A seller GSTIN that fails its own check digit was misread. When it
+        is one character away from exactly one trained vendor's valid GSTIN,
+        use that one, so the vendor is recognised and the right number saved.
+        Sample: 33AABFI4073R1ZT -> 33AABFI4973R1ZT (trained IDEAL SYSTEMS)"""
+        known = {g for g in (f.get("seller_gstin") or "" for f in self.formats)
+                 if len(g) == 15 and g.isalnum() and gstin_checksum_ok(g)}
+        for part in [ocr_result] + list(ocr_result.get("Invoices") or []):
+            g = self.seller_gstin(part)
+            if len(g) != 15 or not g.isascii() or gstin_checksum_ok(g):
+                continue
+            near = [k for k in known if sum(a != b for a, b in zip(k, g)) == 1]
+            if len(near) == 1:
+                part["Fields"]["Seller GSTIN/UIN"] = near[0]
 
     def _next_name(self):
         """Next sequential format name: format1, format2, ..."""

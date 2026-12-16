@@ -20,6 +20,7 @@ import re
 RIGHT_FIELDS = {
     "Invoice No.": [
         "invoice no", "invoice number", "invoice #", "inv no", "bill no",
+        "invoiceno",  # OCR drops the space ("InvoiceNo.")
         "billno",  # OCR drops the space between "Bill" and "NO" entirely - "bill no" above doesn't substring-match this
         "invioce no",  # genuine vendor-template typo seen on a real invoice, not an OCR artifact
         "invoice :",  # some vendors label it bare "Invoice :" with no "No."/"No" at all
@@ -1128,7 +1129,9 @@ def _split_three_column_header(rows):
             if val:
                 dest.append([{"text": val, "x": src_w["x"], "y": src_w.get("y", 0)}])
         for later in rows[ri + 1:]:
-            bw = [w for w in later if bill_x - 1 <= w["x"] < mid]
+            # A scan is never perfectly straight: a line may start a few
+            # pixels left of its own "Bill To" caption.
+            bw = [w for w in later if bill_x - 15 <= w["x"] < mid]
             sw = [w for w in later if mid <= w["x"] < ship_hi]
             dw = [w for w in later if w["x"] >= ship_hi] if ship_hi != float("inf") else []
             if bw:
