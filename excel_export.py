@@ -19,7 +19,7 @@ import openpyxl
 from openpyxl.styles import Alignment
 from openpyxl.utils import get_column_letter
 
-from invoice_schema import build_invoice_json
+from invoice_schema import build_invoice_json, fit_address, fit_name
 
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -375,7 +375,40 @@ def _row(inv, item, sheet, smap, cols):
         # "neither the PDF nor SF ever had one" - not itself a real column,
         # never written to the database.
         row["_pdf_hsn"] = str(item.get("hsn") or "")
+    if sheet == "Purchase Header":
+        _fit_header_fields(row)
+    elif sheet == "Purchase Line":
+        for col in ("Description", "Narration"):
+            text = str(row.get(col) or "")
+            if len(text) > _LINE_TEXT_MAX:
+                row[col] = text[:text.rfind(" ", 1, _LINE_TEXT_MAX + 1)
+                                if " " in text[1:_LINE_TEXT_MAX + 1] else _LINE_TEXT_MAX].rstrip(" ,")
     return row
+
+
+# Navision took line texts of up to 228 characters; every longer than 250 had
+# to be entered there by hand.
+_LINE_TEXT_MAX = 250
+
+
+def _fit_header_fields(row):
+    """Keep every name and address of a header row within the length
+    Navision accepts, whichever way it was filled (PDF, scan, template value,
+    configuration) - a longer one makes Navision refuse the invoice."""
+    for addr, addr2 in OPTIONAL_HEADER_FIELDS.items():
+        if addr in row:
+            first, second = fit_address(row.get(addr), row.get(addr2))
+            if (first, second) != (str(row.get(addr) or "").strip(),
+                                   str(row.get(addr2) or "").strip()):
+                row[addr] = first
+                if addr2 in row:
+                    row[addr2] = second
+    for col in ("Pay-to City", "Ship-to City", "Buy-from City"):
+        if len(str(row.get(col) or "")) > 30:
+            row[col] = str(row[col])[:30].strip()
+    for col in ("Pay-to Name", "Ship-to Name", "Buy-from Vendor Name"):
+        if len(str(row.get(col) or "")) > 50:
+            row[col] = fit_name(row[col])
 
 
 def build_rows(invoices, mapping=None):

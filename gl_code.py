@@ -103,13 +103,22 @@ _LABEL_RE = re.compile(r"(?i)\bg[\s/.]*[lt]?\s*code(?:\b|(?=\d[:;\-]))")
 # requires an actual word boundary there, so a real compound word like
 # "zipcode" (no boundary between "zip" and "code") is still correctly
 # never matched, same as before.
-_GARBLED_LABEL_RE = re.compile(r"(?i)^.{0,4}\bc[o0]de\b")
+#
+# The second form is a handwritten "G/L" run straight into "code" with its
+# stroke read as a letter ("GrC0de-40301014" for "G/L Code:-40301014").
+# "s" is excluded so a "GST Code" caption never counts.
+_GARBLED_LABEL_RE = re.compile(r"(?i)^(?:.{0,4}\b|g[^\ss]{1,2})c[o0]de\b")
 
 # A numbered-list entry: "1.", "1)", "1 -", ... followed by a run of
 # digits (or confusable letters - see _normalize_digits) - the Nth entry
 # is the Nth line item's own code. Not anchored with `(?!\d)`/`\b` on the
 # value itself since `\s*$` (end of line) already bounds it.
 _NUMBERED_RE = re.compile(r"^\s*\d+\s*[.)\-]\s*([0-9A-Za-z]{3,})\s*$")
+
+# The same entry in a list that must be proven before it is preferred over a
+# code already found: a full-length code, its own number possibly lost
+# (") 40101009").
+_LIST_ENTRY_RE = re.compile(r"^\W*(\d?)\s*[.)]\s*([0-9A-Za-z]{6,10})(?:\s{2,}.*)?$")
 
 # A bare code value straight after the caption's own separator on the
 # SAME line ("GL Code:- 40401014") - at least 3 digits/confusable-letters
@@ -136,6 +145,32 @@ _INLINE_VALUE_RE = re.compile(r"[:;\-]\s*([0-9A-Za-z]{3,})(?!\w)")
 _GL_NO_RE = re.compile(r"(?i)\bg[\s/.]*l\s*no\.?\s*[:;\-]\s*([0-9A-Za-z]{3,})(?!\w)")
 
 
+def find_gl_code_list(text):
+    """The numbered list of codes (two or more) written under a "GL Code"
+    caption, or [] when there is none. The first code may sit on the caption's
+    own line. Entries must be on consecutive lines and count 1, 2, 3...
+
+    Sample: find_gl_code_list("GL Code:-40401013\\n2)40402003") -> ["40401013", "40402003"]
+    Sample: find_gl_code_list("Gcode:\\n) 40101009\\n2)40301011") -> ["40101009", "40301011"]
+    """
+    lines = [ln.strip() for ln in (text or "").splitlines()]
+    for i, line in enumerate(lines):
+        if not (_LABEL_RE.search(line) or _GARBLED_LABEL_RE.match(line)):
+            continue
+        inline = re.search(r"[:;\-)]\s*([0-9A-Za-z]{6,10})(?!\w)", line)
+        first = _normalize_digits(inline.group(1)) if inline else None
+        codes = [first] if first else []
+        for later in lines[i + 1:]:
+            m = _LIST_ENTRY_RE.match(later)
+            value = _normalize_digits(m.group(2)) if m else None
+            if not value or (m.group(1) and int(m.group(1)) != len(codes) + 1):
+                break
+            codes.append(value)
+        if len(codes) >= 2:
+            return codes
+    return []
+
+
 def find_gl_codes(text):
     """Every hand-written GL Code value found in free OCR `text`, in the
     order printed - [] if no "GL Code" caption is found at all.
@@ -148,6 +183,9 @@ def find_gl_codes(text):
     Sample: find_gl_codes("GL Code:\\n1. 9992\\n2. 9898787") -> ["9992", "9898787"]
     Sample: find_gl_codes("no such caption here") -> []
     """
+    listed = find_gl_code_list(text)
+    if listed:
+        return listed
     lines = (text or "").splitlines()
     for i, line in enumerate(lines):
         stripped = line.strip()

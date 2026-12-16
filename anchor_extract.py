@@ -58,7 +58,7 @@ SECTION_MARKERS = [
     ("Consignee", ["consignee", "ship to", "shipped to", "shipping addres"]),
     ("Buyer", ["party details", "customer detail", "details of receiver",
                "bill to", "billed to", "buyer (bill to)", "buyer",
-               "billing address"]),
+               "billing address", "guest details"]),
 ]
 
 # Stricter subset of SECTION_MARKERS, used ONLY for the right-half-of-a-
@@ -240,7 +240,11 @@ LABEL_WORDS = [
 # already tracks for a different field); _gstin_from_text normalizes it
 # back to "Z" in its result either way.
 GSTIN_RE = re.compile(r"\b(\d{2}[A-Z]{5}\d{4}[A-Z][A-Z0-9][Z2][A-Z0-9])\b")
-DATE_RE = re.compile(r"\d{1,2}[-/][A-Za-z0-9]{2,}[-/]\d{2,4}")
+# Year-first ("2026-09-03") is tried first: the day-first pattern would find
+# "26-09-03" inside it and turn the year into the day.
+DATE_RE = re.compile(
+    r"(?<![\w/-])(?:19|20)\d{2}([-/])\d{1,2}\1\d{1,2}(?![\w/-])"
+    r"|\d{1,2}[-/][A-Za-z0-9]{2,}[-/]\d{2,4}")
 
 
 def _gstin_from_text(text):
@@ -487,6 +491,52 @@ def _is_devotional_motto(text):
     return bool(words) and " ".join(words) in _DEVOTIONAL_PHRASES
 
 
+_NOTE_LINE_RE = re.compile(r"(?i)^note\b\s*[:\-]?\s*\S")
+
+
+def _looks_like_note_line(text):
+    """True for a free-text "Note: ..." remark/disclaimer line (e.g. "Note:
+    Please Send Payment at your earliest convenience") - some letterheads
+    print this directly above the real company name (often repeated again
+    near the signature), never a company name itself. Checked by leading
+    caption word alone, not a curated phrase list like _is_devotional_motto -
+    "Note" followed by free text is already a reliable enough shape; a
+    genuine company name is never captioned this way."""
+    return bool(_NOTE_LINE_RE.match((text or "").strip()))
+
+
+def _looks_like_signature_stamp_line(text):
+    """True for a PDF e-signature stamp line ("Digitally signed by
+    Travelstack Tech Limited formerly known as ...") - some e-invoicing
+    systems print this directly as the page's very first line, above the
+    real letterhead name, and OCR can garble "Digitally signed" into
+    almost anything ("Dgty sd by ...") so that phrase itself isn't a
+    reliable match target. Instead matched by the distinctive "known as"
+    disclosure clause this stamp's own company-name parenthetical always
+    carries whenever the signing company has had a name change - a
+    genuine company name is never phrased this way, so this can't
+    misfire on one."""
+    return "known as" in (text or "").lower()
+
+
+def _is_seller_name_continuation(seller_name, text):
+    """True when `text` is really still a continuation/repeat of the
+    seller's own name already claimed earlier (normalized alnum
+    substring match either direction - same style as format_model.py's
+    own name-key normalization), rather than a distinct company name of
+    its own. Some letterheads stack the company name/brand across
+    several rows (e.g. "TRAVELHUB" / "TRAVEL IN STYLE" / "My Travel
+    Hub"), and the LAST of those rows can happen to also carry the
+    Invoice No./Dated metadata that the forced-switch structural
+    fallback (see its own call site) otherwise treats as the seller/
+    buyer boundary - without this, that row's own left-side text (the
+    seller's own fuller name) gets wrongly attributed to the Buyer
+    instead."""
+    a = re.sub(r"[^A-Z0-9]", "", (seller_name or "").upper())
+    b = re.sub(r"[^A-Z0-9]", "", (text or "").upper())
+    return bool(a) and bool(b) and (a in b or b in a)
+
+
 def _restore_garbled_invoice_label(low):
     """A poor scan reads the "Invoice" of "Invoice No." as some other
     seven-letter word ("Involce No.", "InvoIce No.") so the literal "invoice
@@ -520,12 +570,28 @@ def _label_span(text):
     # and the pincode itself is lost.
     low = re.sub(r"(\bpin\s*)code\b", lambda m: m.group(1) + "xxxx", low)
     best = None
+    # Likewise the state name "Telangana" is not a "Tel" caption.
+    low = low.replace("telangana", "x" * len("telangana"))
+    # Nor is a bank named as a place ("Syndicate Bank Colony", "ICICI Bank
+    # ATM") a "Bank" details caption.
+    low = re.sub(r"\bbank(?=\s+(?:colony|atm|street|road|lane|nagar|layout|building)\b)",
+                 "xxxx", low)
+    # ...or a bank given as a landmark ("OPP. IDBI Bank, BHOPAL").
+    low = re.sub(r"(\b(?:opp|near|behind|above|beside)\b[^,]*?\b)bank\b",
+                 lambda m: m.group(1) + "xxxx", low)
+    # "UNIT NO 10" is a door number, not the "Unit" column.
+    low = re.sub(r"\bunit(?=\s*(?:no\b\.?|#)\s*[:\-]?\s*[a-z]?-?\d)", "xxxx", low)
     for lbl in LABEL_WORDS:
         i = low.find(lbl)
         # A label found in the MIDDLE of a word ("rate" inside "Corporate",
         # cutting "Swastik Disa Corporate Park" down to "Corpo") is just
         # part of that word - keep searching for one that starts a word.
-        while i > 0 and low[i - 1].isalpha() and lbl[0].isalpha():
+        # Nor is one that only begins a longer word ("Pricep Lane").
+        while i != -1 and (
+                (i > 0 and low[i - 1].isalpha() and lbl[0].isalpha())
+                or (lbl in ("price", "rate", "unit")
+                    and re.match(r"(?!s\b)[a-z]{1,3}\b|(?!s\b)[a-z]", text[i + len(lbl):])
+                    and len(low) == len(text))):
             i = low.find(lbl, i + 1)
         if i != -1 and (best is None or i < best[0]):
             best = (i, i + len(lbl))
@@ -1222,6 +1288,9 @@ def extract(header_rows, footer_rows, page_width):
                 continue
             for ph in phrases:
                 idx = low.find(ph)
+                # "Due date" is the payment deadline, never the invoice date.
+                if ph == "date" and idx != -1 and re.search(r"\bdue\s*$", low[:idx]):
+                    continue
                 if idx != -1:
                     # The anchor is the word whose own span contains the end
                     # of the matched phrase — found by exact phrase position,
@@ -1251,9 +1320,31 @@ def extract(header_rows, footer_rows, page_width):
                     # 18:06:15") - prefer just the date-shaped substring
                     # over the raw joined text whenever one is present.
                     if field == "Dated" and val:
+                        # "8 – Oct - 2026"
+                        val = re.sub(r"(?<=\w)\s*[-–—]\s*(?=\w)", "-", val)
                         m = DATE_RE.search(val)
                         if m:
                             val = m.group(0)
+                        elif ph == "date":
+                            # The bare "date" phrase (unlike "dated"/
+                            # "invoice date") also matches the common
+                            # English word showing up anywhere in ordinary
+                            # prose ("...from the date of the invoice shall
+                            # incur interest...", or a digital-signature
+                            # stamp's own "Date04c2610:09 AM" timestamp) -
+                            # never a real label in that shape. Those
+                            # anchors are only trustworthy when the value
+                            # actually looks like a date; otherwise this is
+                            # very likely not a genuine "Dated" row at all,
+                            # so don't keep raw prose as the value. DATE_RE
+                            # itself only accepts dash/slash separators (see
+                            # its own note elsewhere), so a genuine
+                            # dot-separated date ("01.12.2026") still needs
+                            # this fallback check rather than being thrown
+                            # away too.
+                            # OCR can glue month and year ("24 Nov2026").
+                            spaced = re.sub(r"(?<=[A-Za-z])(?=\d)", " ", val)
+                            val = val.strip() if _is_bare_date(spaced) else None
                     if val and not (field == "Invoice No." and _is_bare_date(val)):
                         fields[field] = val
                         right_field_rows.add(ri)
@@ -1309,6 +1400,29 @@ def extract(header_rows, footer_rows, page_width):
                 fields["Dated"] = m.group(0)
                 break
 
+    # Dated fallback: a free-form invoice with no "Bill To"/"Ship To"
+    # caption at all, just a bare "To," salutation opening the recipient
+    # block (see EXACT_SECTION_MARKERS' own note on this informal
+    # convention), can print the document date on that SAME row, trailing
+    # after the recipient's own courier/delivery note - e.g. PRIYANSHI
+    # ENTERPRISES' own "TO, REVERSE PICKUP 31-10-2026" row, several rows
+    # above its "BILLNO; P012" row (so the same-row check just above
+    # can't reach it) with no "Date" label anywhere near either.
+    # Only trusted once a real Invoice No. has already been anchored
+    # elsewhere (meta_row is not None) - the same safety bar the
+    # meta_row-based fallback above already holds itself to.
+    if "Dated" not in fields and meta_row is not None:
+        inv_no = fields.get("Invoice No.", "")
+        for row in rows:
+            row_text = _row_text(row)
+            if not re.match(r"^to\b", row_text.strip().lower().lstrip(" :,-.")):
+                continue
+            for m in DATE_RE.finditer(row_text):
+                if m.group(0) not in inv_no:
+                    fields["Dated"] = m.group(0)
+                    break
+            break
+
     # "DT" short-form Date label, glued directly to its value with no space
     # (e.g. an informal freelancer invoice's own "DT14July.26") - not
     # joined into RIGHT_FIELDS' "Dated" phrase list above because that's a
@@ -1325,6 +1439,15 @@ def extract(header_rows, footer_rows, page_width):
         )
         if m:
             fields["Dated"] = m.group(1).strip()
+
+    # A franchise letterhead carries the parent brand on top and names the
+    # business actually billing on its own "FRANCHISEE:- <name>" row.
+    if "Seller Name" not in fields:
+        for row in rows:
+            m = re.match(r"^franchisee?\s*[:\-]+\s*([A-Za-z].{2,})$", _row_text(row), re.IGNORECASE)
+            if m:
+                fields["Seller Name"] = m.group(1).strip()
+                break
 
     # Seller Name fallback: some letterheads put the company's own brand
     # name as the very first line of the page wherever the logo sits
@@ -1371,6 +1494,8 @@ def extract(header_rows, footer_rows, page_width):
                 and not _is_document_title(_row_text(rows[name_row]))
                 and not _looks_like_phone_line(first_text)
                 and not _looks_like_url_line(first_text)
+                and not _looks_like_note_line(first_text)
+                and not _looks_like_signature_stamp_line(first_text)
                 and len(first_text.split()) <= 4
                 and not any(c.isdigit() for c in first_text)
                 # A genuine company name always has at least one letter -
@@ -1462,6 +1587,15 @@ def extract(header_rows, footer_rows, page_width):
         # whatever Name was already picked up (right or wrong) rather than
         # being folded into its Address. See the two consumption sites below.
         shipped_from_pending = {}
+        # Set once the forced_switch_row boundary (see its call site) turns
+        # out to land on a row that's still the seller's own name/letterhead
+        # (see _is_seller_name_continuation) rather than a real buyer
+        # boundary - the whole heuristic is unreliable for THIS document
+        # once that's shown false, so it's disabled for every row from
+        # there on, not just the one row that exposed it (a later address
+        # row reached under the same stale boundary would otherwise be
+        # wrongly flipped to Buyer too).
+        suppress_forced_switch = False
         for ri, row in enumerate(scan_rows):
                 if ri in consumed_as_continuation:
                     continue
@@ -1834,6 +1968,9 @@ def extract(header_rows, footer_rows, page_width):
                     right_only =[w for w in row if w["x"] >= divider]
                     if right_only:
                         right_low = " ".join(w["text"].strip() for w in right_only).strip().lower()
+                        # "Ship To State Code:33" is a one-line detail, not
+                        # the heading of a Ship To block.
+                        right_low = re.sub(r"(?:ship|bill)\s*to\s*state\s*code", "", right_low)
                         for name, marks in _RIGHT_SIDE_SECTION_MARKERS:
                             if any(m in right_low for m in marks):
                                 pending_switch = name
@@ -1856,7 +1993,8 @@ def extract(header_rows, footer_rows, page_width):
                     if right_text and re.sub(r"\s+", "", low) == re.sub(r"\s+", "", right_text.lower()):
                         section = "Buyer"
                         any_switch = True
-                    elif forced_switch_row is not None and ri >= forced_switch_row:
+                    elif (forced_switch_row is not None and ri >= forced_switch_row
+                            and not suppress_forced_switch):
                         # Last resort, only tried on retry: no textual or
                         # structural marker exists anywhere in this
                         # document, so treat the row carrying the Invoice
@@ -1864,7 +2002,19 @@ def extract(header_rows, footer_rows, page_width):
                         # the common Tally-style layout prints that
                         # metadata alongside the buyer block, not the
                         # seller's own letterhead.
-                        section = "Buyer"
+                        if _is_seller_name_continuation(out.get("Seller Name"), text):
+                            # This row's own left-side text is still the
+                            # seller's own (multi-row) letterhead sharing a
+                            # row with that metadata (see
+                            # _is_seller_name_continuation) - not a document
+                            # with a real buyer boundary here at all, just
+                            # one where this heuristic's own assumption
+                            # doesn't hold. Leave this row (and the rest of
+                            # the document) in Seller rather than mislabel
+                            # the seller's own name as the buyer's.
+                            suppress_forced_switch = True
+                        else:
+                            section = "Buyer"
 
                 # "Shipped From:" captions the Seller's own dispatch company
                 # (see LABEL_WORDS) - flag it so the next genuine content row
@@ -1924,6 +2074,16 @@ def extract(header_rows, footer_rows, page_width):
                     or "place of supply" in low or "place of delivery" in low
                     or re.search(r"\bstate\b", low)
                 ):
+                    # "State Code: 33 Hyderabad": the bill-to column's code
+                    # sharing a row with the next column's city - the city is
+                    # address text, the code is not this party's state.
+                    glued_city = re.fullmatch(
+                        r"state\s*code\W*\d{2}\s+([A-Za-z][A-Za-z ]{3,})", text, re.IGNORECASE)
+                    if (glued_city and section == "Consignee"
+                            and _label_span(glued_city.group(1)) is None):
+                        if out.get(f"{section} Address"):
+                            out[f"{section} Address"] += "\n" + glued_city.group(1)
+                        continue
                     out.setdefault(
                         f"{section} State Name",
                         _clean_value(text.split(":", 1)[-1]),
@@ -2098,6 +2258,17 @@ def extract(header_rows, footer_rows, page_width):
                         name_text = name_text[:meta.start()].rstrip(" ,;:-")
                     if not name_text:
                         continue
+                    # Same filing/reference-annotation shape the ordinary
+                    # "first non-label line" path below already excludes
+                    # (see _looks_like_internal_refcode) - this row can be
+                    # one too (e.g. a handwritten batch/tracking code sharing
+                    # the row right after "Shipped From:"), and this branch
+                    # otherwise has no exclusion for it at all. Skip it and
+                    # keep waiting - the real dispatch name is still the
+                    # genuine row after this one.
+                    if (_looks_like_internal_refcode(name_text) or _looks_like_note_line(name_text)
+                            or _looks_like_signature_stamp_line(name_text)):
+                        continue
                     out[f"{section} Name"] = name_text
                     named[section] = True
                     name_x[section] = left[0]["x"]
@@ -2164,6 +2335,19 @@ def extract(header_rows, footer_rows, page_width):
                         # sharing a 2-line-logo continuation check with it)
                         # is what gets claimed here instead.
                         continue
+                    if _looks_like_note_line(text):
+                        # A free-text "Note: ..." remark/disclaimer (see
+                        # _looks_like_note_line) printed above the real
+                        # letterhead name - same reasoning as the refcode
+                        # skip just above: never a company name, so the row
+                        # right after it is what gets claimed here instead.
+                        continue
+                    if _looks_like_signature_stamp_line(text):
+                        # A PDF e-signature stamp line (see
+                        # _looks_like_signature_stamp_line) printed above
+                        # the real letterhead name - same reasoning as the
+                        # note-line skip just above.
+                        continue
                     name_text, addr_tail = _split_trailing_pincode_address(text)
                     out.setdefault(f"{section} Name", name_text)
                     named[section] = True
@@ -2202,6 +2386,11 @@ def extract(header_rows, footer_rows, page_width):
                             key=lambda w: w["x"],
                         )
                         nxt_text = _row_text(nxt_left) if nxt_left else ""
+                        # "OXFORD TOWERS,UNIT NO 10," is an address line, not
+                        # the name's second line - judged before anything is
+                        # cut off it below.
+                        if re.search(r",\s*\S", nxt_text):
+                            nxt_text = ""
                         nxt_span = _label_span(nxt_text)
                         if nxt_span is not None:
                             nxt_text = nxt_text[:nxt_span[0]].rstrip(" ,;:-") if nxt_span[0] > 0 else ""
@@ -2414,6 +2603,9 @@ def extract(header_rows, footer_rows, page_width):
     for row_idx, row in enumerate(_aiw_rows):
         text = _row_text(row)
         low = text.lower()
+        # The tax total spelled out is not the invoice amount.
+        if re.search(r"\btax\s*amount\s*\(?\s*in\s*words", low):
+            continue
         if "only" not in low:
             # Some layouts print the "...In Words" LABEL and its value on
             # two separate rows entirely (a table-style summary block,
@@ -2482,6 +2674,21 @@ def extract(header_rows, footer_rows, page_width):
                     fields.setdefault("Amount Chargeable (in words)", value)
                     break
 
+    _apply_recipient_block(fields, rows, divider)
+    _apply_stacked_captions(fields, rows, divider)
+    _apply_left_column_pair(fields, rows, divider)
+    if fields.get("Seller Address"):
+        fields["Seller Address"] = "\n".join(
+            ln for ln in fields["Seller Address"].split("\n")
+            # An MSME registration line, or the tail of a document title
+            # ("Tax Invoice for ... Charges for the Month of ...").
+            if not re.match(r"registered\s*under|.*udyam|for\b.*\bcharges for the month\b",
+                            ln, re.IGNORECASE)
+            # A value already read for a right-column caption ("Other
+            # References" / "Service") is not part of the address.
+            and not (ln.strip() and ln.strip() == str(
+                fields.get("Reference No. & Date.") or "").strip()))
+
     # "Place of Supply" implies the buyer's state when not stated separately.
     # ...but only when it doesn't contradict the buyer's OWN GSTIN: a
     # GSTIN's first two digits ARE its state code, and a vendor's "Place of
@@ -2508,7 +2715,200 @@ def extract(header_rows, footer_rows, page_width):
     return fields
 
 
+_GSTIN_CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+
+def _gstin_checksum_ok(gstin):
+    """A GSTIN's 15th character is a check digit over the first 14."""
+    total = 0
+    for i, ch in enumerate(gstin[:14]):
+        v = _GSTIN_CHARS.index(ch) * (2 if i % 2 else 1)
+        total += v // 36 + v % 36
+    return _GSTIN_CHARS[(36 - total % 36) % 36] == gstin[14]
+
+
+# Digits OCR returns for a letter of the same shape.
+_DIGIT_AS_LETTER = {"0": "ODQ", "1": "IJLT", "2": "Z", "3": "J", "4": "A",
+                    "5": "S", "6": "G", "7": "T", "8": "B", "9": "P"}
+
+
+def _recover_gstin(text, state=""):
+    """A GSTIN one character short of readable: a digit where the 12th
+    character must be a letter ("...92963 1Z3" for "...9296J1Z3"), or a
+    state code printed with one digit ("3AAACL9296J1Z3"). Returned only when
+    exactly one completion has a valid state code AND satisfies the check
+    digit - otherwise blank, never a guess. A missing state digit must also
+    come out as `state`, the state the invoice otherwise shows."""
+    flat = text.upper().replace(" ", "")
+    options = set()
+    m = re.search(r"(?<!\d)(\d{2}[A-Z]{5}\d{4})(\d)([A-Z0-9]Z[A-Z0-9])(?![A-Z0-9])", flat)
+    if m:
+        options = {m.group(1) + ch + m.group(3) for ch in _DIGIT_AS_LETTER[m.group(2)]}
+    else:
+        m = re.search(r"(?<![A-Z0-9])(\d)([A-Z]{5}\d{4}[A-Z][A-Z0-9]Z[A-Z0-9])(?![A-Z0-9])", flat)
+        if m:
+            for d in "0123456789" if state else "":
+                options |= {d + m.group(1) + m.group(2), m.group(1) + d + m.group(2)}
+    valid = [o for o in options if 1 <= int(o[:2]) <= 38 and _gstin_checksum_ok(o)]
+    if len(valid) != 1 or (not re.search(r"(?<!\d)\d{2}[A-Z]{5}", flat)
+                           and valid[0][:2] != state):
+        return ""
+    return valid[0]
+
+
+def _labelled_gstin(text, state=""):
+    """GSTIN on a "GST NO" row, even glued to its label
+    ("PARTYGSTNO29AABCP8005CIZP"). A misread "I" in 13th place becomes "1"
+    only when the check digit then proves it."""
+    m = re.search(r"(\d{2}[A-Z]{5}\d{4}[A-Z][A-Z0-9])[Z2]([A-Z0-9])(?![A-Z0-9])",
+                  text.upper().replace(" ", ""))
+    if not m:
+        return _recover_gstin(text, state)
+    val = f"{m.group(1)}Z{m.group(2)}"
+    fixed = val[:12] + "1" + val[13:]
+    if val[12] == "I" and not _gstin_checksum_ok(val) and _gstin_checksum_ok(fixed):
+        return fixed
+    return val
+
+
+_GST_ROW_RE = re.compile(r"^(?:party)?\W*gst", re.IGNORECASE)
+
+
+def _apply_recipient_block(fields, rows, divider):
+    """A letter-style layout: seller letterhead, then the recipient opened by
+    a bare "TO," (name on the next row) or "C/O:- <name>", closed by the
+    recipient's own "GST NO" row. Both ends are required, so an ordinary
+    Bill To/Ship To layout is never touched."""
+    def left_text(row):
+        return " ".join(w["text"].strip() for w in sorted(row, key=lambda w: w["x"])
+                        if w["x"] < divider).strip()
+
+    # A document that captions its parties ("Consignee", "Bill To") is not
+    # letter-style: a "C/O ..." there is just a line of the delivery address.
+    if any(m in _row_text(r).lower() for r in rows
+           for _party, marks in SECTION_MARKERS for m in marks):
+        return
+
+    texts = [left_text(r) for r in rows]
+    start = name = None
+    for i, t in enumerate(texts):
+        m = re.match(r"c\s*/\s*o\W+(\S.{3,})$", t, re.IGNORECASE)
+        if m:
+            start, name, body = i, m.group(1).strip(), i + 1
+            break
+        first = min(rows[i], key=lambda w: w["x"])["text"].strip() if rows[i] else ""
+        if re.fullmatch(r"to\s*[,:.\-]+", first, re.IGNORECASE) and i + 1 < len(texts):
+            start, name, body = i, texts[i + 1], i + 2
+            break
+    if not name or not start:
+        return
+    end = next((j for j in range(body, min(body + 6, len(texts)))
+                if _GST_ROW_RE.match(texts[j])), None)
+    if end is None:
+        return
+
+    fields["Buyer Name"] = name
+    fields["Buyer Address"] = "\n".join(t for t in texts[body:end] if t)
+    gstin = _labelled_gstin(texts[end], (fields.get("Seller GSTIN/UIN") or "")[:2])
+    if gstin:
+        fields["Buyer GSTIN/UIN"] = gstin
+    else:
+        fields.pop("Buyer GSTIN/UIN", None)
+    if not fields["Buyer Address"]:
+        del fields["Buyer Address"]
+
+    seller = re.sub(r"[^a-z0-9]", "", (fields.get("Seller Name") or "").lower())
+    if not seller:
+        return
+    # The logo can print a shortened brand ("TRAVELHUB") above the full name
+    # ("My Travel Hub"): the last letterhead row holding it is the real name.
+    full = [(i, _row_text(rows[i])) for i in range(start)
+            if seller in re.sub(r"[^a-z0-9]", "", _row_text(rows[i]).lower())
+            and not re.search(r"@|www\.", _row_text(rows[i]), re.IGNORECASE)]
+    if not full:
+        return
+    name_row = full[-1][0]
+    own = texts[name_row] or _row_text(rows[name_row])
+    if re.sub(r"[^a-z0-9]", "", own.lower()).endswith(seller) and ":" not in own:
+        fields["Seller Name"] = own
+    address = []
+    for i in range(name_row + 1, start):
+        t = texts[i] or _row_text(rows[i])
+        if (_GST_ROW_RE.match(t) or "@" in t
+                or re.match(r"(?:mob|ph|phone|tel|email|e-mail|web|pan)\b", t, re.IGNORECASE)):
+            continue
+        address.append(t)
+    if address:
+        fields["Seller Address"] = "\n".join(address)
+
+
+def _apply_stacked_captions(fields, rows, divider):
+    """Buyer details printed as caption-over-value in the left column:
+    "Company" / <name> / "GST Number" / <gstin> / "Address" / <lines>."""
+    texts = [t for t in (
+        " ".join(w["text"].strip() for w in sorted(r, key=lambda w: w["x"])
+                 if w["x"] < divider).strip() for r in rows) if t]
+    low = [t.lower().strip(" :") for t in texts]
+    if "company" not in low or "address" not in low:
+        return
+    c, a = low.index("company"), low.index("address")
+    if not c + 1 < a:
+        return
+    fields["Buyer Name"] = texts[c + 1]
+    fields.pop("Buyer GSTIN/UIN", None)
+    for t in texts[c + 2:a]:
+        gstin = _labelled_gstin(t)
+        if gstin:
+            fields["Buyer GSTIN/UIN"] = gstin
+        # A GSTIN too misread to store still starts with its state code.
+        m = re.match(r"(\d{2})[A-Z]{5}\d{3}", t)
+        if m:
+            fields["Buyer State Name"] = f"Code : {m.group(1)}"
+    address = []
+    for t in texts[a + 1:]:
+        if re.match(r"(?:guest|pl.ce of|billing|state|phone|mob|email|pan|gst)\b", t, re.IGNORECASE):
+            break
+        address.append(t)
+    fields["Buyer Address"] = "\n".join(address)
+
+
 _PIN_LINE_RE = re.compile(r"\b\d{6}\b")
+
+_PARTY_CAPTION_RE = re.compile(
+    r"(?i)^\W*(?:(?P<ship>ship(?:ped)?\s*to|consignee)|(?P<bill>bill(?:ed)?\s*to|buyer))\W*$")
+
+
+def _apply_left_column_pair(fields, rows, divider):
+    """"Ship to-" and "Bill To-" blocks printed side by side, both LEFT of the
+    divider and a few lines out of step (Supreme Computers): read row by row
+    their lines mix, so each block is read down its own column instead."""
+    marks = {}
+    for ri, row in enumerate(rows):
+        for w in row:
+            m = _PARTY_CAPTION_RE.match(w["text"].strip())
+            if m and w["x"] < divider:
+                marks.setdefault("Consignee" if m.group("ship") else "Buyer", (ri, w))
+    if len(marks) != 2:
+        return
+    (ri_a, a), (ri_b, b) = sorted(marks.values(), key=lambda t: t[1]["x"])
+    if b["x"] - a["x"] < 400 or abs(a["y"] - b["y"]) > 250:
+        return
+    for section, (ri, cap) in marks.items():
+        lo, hi = (b["x"] - 25, divider) if cap is b else (0, b["x"] - 25)
+        lines = []
+        for row in rows[ri + 1:]:
+            text = " ".join(w["text"].strip() for w in sorted(row, key=lambda w: w["x"])
+                            if lo <= w["x"] < hi and w["y"] > cap["y"] + 5).strip()
+            if not text:
+                continue
+            if _gstin_from_text(text) or re.match(r"(?i)\W*(gstin|p\.?a\.?n|contact|phone|mob)", text):
+                break
+            lines.append(text)
+            if _PIN_LINE_RE.search(text):
+                break
+        if len(lines) >= 2 and _PIN_LINE_RE.search(lines[-1]) and not lines[0][:1].isdigit():
+            fields[f"{section} Name"] = lines[0]
+            fields[f"{section} Address"] = "\n".join(lines[1:])
 
 
 def _split_embedded_buyer_block(fields):

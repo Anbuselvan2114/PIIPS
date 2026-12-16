@@ -846,13 +846,16 @@ def mark_input_file_initiated(log_id):
 
 def get_processed_invoices():
     """
-    {(invoice_no, buyer_order_no_lower): {"batch": earliest_batch,
-        "header_id": int, "reprocessable": bool}}
+    {(invoice_no, template_format_lower, buyer_order_no_lower): {
+        "batch": earliest_batch, "header_id": int, "reprocessable": bool}}
     for every invoice already saved in tbl_Purchase_Header (any batch) -
-    keyed on the combination of Invoice No. and Buyer's Order No. together
-    (not Invoice No. alone - different vendors, or the same vendor's
-    invoices against different POs, can coincidentally reuse an invoice
-    number). Used to skip re-processing an invoice that is already in the
+    keyed on the combination of Invoice No., vendor (TemplateFormat - format
+    detection is keyed on seller GSTIN, so one format = one vendor) and
+    Buyer's Order No. together (not Invoice No. alone - the same bill/
+    invoice number must not repeat for the SAME vendor, but a different
+    vendor, or the same vendor's invoices against different POs, can
+    legitimately reuse the same invoice number). Used to skip re-processing
+    an invoice that is already in the
     database - unless its only existing record is in one of
     _REPROCESSABLE_STATUSES (Excluded/New Template/Unsupported), in which
     case the caller re-processes it into that same header instead of
@@ -872,10 +875,11 @@ def get_processed_invoices():
         cur = conn.cursor()
         cur.execute("EXEC dbo.usp_GetProcessedInvoices")
         out = {}
-        for inv_no, batch, header_id, is_reprocessable, buyer_order_no in cur.fetchall():
+        for inv_no, batch, header_id, is_reprocessable, buyer_order_no, template_format, filename in cur.fetchall():
             po = str(buyer_order_no or "").strip().lower()
-            out[(inv_no, po)] = {
-                "batch": batch, "header_id": header_id,
+            fmt = str(template_format or "").strip().lower()
+            out[(inv_no, fmt, po)] = {
+                "batch": batch, "header_id": header_id, "filename": filename,
                 "reprocessable": bool(is_reprocessable),
             }
         return out
@@ -2066,13 +2070,10 @@ def fetch_batch(batch_name, sheet_cols):
 def fetch_batch_readonly(batch_name, sheet_cols):
     """Read a batch's rows from the 3 tables, EXACTLY as currently persisted
     - a pure export, with none of fetch_batch()'s side effects: no [No.]/
-    [Entry No.] minting, no status-progression/IsActive filtering (a
-    Loaded/Posted/Completed/Ready To Load/Data Mismatch/Buyer Order No
-    Doesn't Exist header all come back whatever its current stage), and no
-    write of any kind. EXCLUDED and NEW TEMPLATE headers are still left out
-    though (see usp_FetchBatchAll's own @idset) - an Excluded invoice is
-    deliberately not meant to be exported at all, and a New Template row
-    has nothing trustworthy extracted to export in the first place. Same
+    [Entry No.] minting and no write of any kind. Only READY TO LOAD
+    invoices come back, the same rule as the normal download (see
+    usp_FetchBatchAll's own @idset) - duplicates, loaded invoices and every
+    other status are left out. Same
     {sheet: {columns, rows}} shape as fetch_batch, ready for excel_export.
     build_workbook_from_sheets - for the Dashboard's Super-Admin-only "just
     download the batch's existing data" button (app.py's /api/batches/
@@ -2205,6 +2206,74 @@ def _page_from_source_json(path):
     return int(m.group(1)) if m else 1
 
 
+def _saved_sf_problem(json_path):
+    """The wrong-mapping reason Service First's last check left in the
+    invoice's JSON (see service_api._swapped_mapping_problem), or ""."""
+    try:
+        with open(json_path, "r", encoding="utf-8") as fp:
+            return str(json.load(fp).get("sf_problem") or "")
+    except (OSError, ValueError, TypeError):
+        return ""
+
+
+def _part_line_problems(cur, header_ids):
+    """{header_id: [{"text", "item"?}, ...]} - in plain words, what is wrong
+    between a PART invoice's lines and what Service First received: a line
+    Service First does not know, or an item billed for more units than were
+    received (see service_api._received_quantity_problem). Read from the
+    saved rows, so it also explains invoices processed earlier.
+    Sample: _part_line_problems(cur, [9733])"""
+    out = {}
+    ids = [int(h) for h in header_ids]
+    for start in range(0, len(ids), 500):
+        chunk = ids[start:start + 500]
+        marks = ",".join("?" * len(chunk))
+        lines, received = {}, {}
+        cur.execute(
+            "SELECT Purchase_Header_ID, [No.], [Description], [Quantity] FROM dbo.tbl_Purchase_Line "
+            f"WITH (NOLOCK) WHERE [Type] = 'Item' AND Purchase_Header_ID IN ({marks}) ORDER BY Id", *chunk)
+        for hid, no, desc, qty in cur.fetchall():
+            try:
+                qty = max(1, int(float(qty or 1)))
+            except (TypeError, ValueError):
+                qty = 1
+            lines.setdefault(hid, []).append((str(no or "").strip(), str(desc or "").strip(), qty))
+        cur.execute(
+            "SELECT Purchase_Header_ID, [Item No.], COUNT(*) FROM dbo.tbl_Reservation_Entry WITH (NOLOCK) "
+            f"WHERE Purchase_Header_ID IN ({marks}) GROUP BY Purchase_Header_ID, [Item No.]", *chunk)
+        for hid, no, count in cur.fetchall():
+            received.setdefault(hid, {})[str(no or "").strip()] = count
+        for hid in chunk:
+            got = {k.lower(): (k, n) for k, n in received.get(hid, {}).items() if k}
+            if not got:
+                out[hid] = [{"text": "Service First has not received any part for this "
+                                     "Buyer's Order No. yet."}]
+                continue
+            found, billed = [], {}
+            for no, desc, qty in lines.get(hid, []):
+                if not no:
+                    found.append({"text": f'"{desc}": Service First does not know this description. '
+                                          "Set it in Part Description Mapping."})
+                else:
+                    entry = billed.setdefault(no.lower(), [no, 0, []])
+                    entry[1] += qty
+                    entry[2].append(desc)
+            others = [f"{k} ({n})" for key, (k, n) in got.items() if key not in billed]
+            for key, (no, qty, descs) in billed.items():
+                have = got.get(key, ("", 0))[1]
+                if qty > have:
+                    names = ", ".join(f'"{d}"' for d in descs)
+                    text = (f"{names}: the bill has {qty}, but Service First received "
+                            f"{have or 'none'} of item {no}.")
+                    if others:
+                        text += (" Received on this PO but not matched to any line: "
+                                 + ", ".join(others) + ".")
+                    found.append({"text": text, "item": key})
+            if found:
+                out[hid] = found
+    return out
+
+
 def _invoice_list(where_sql, params):
     """One row per tracked invoice matching `where_sql` (a few display columns
     for the dashboard pop-ups)."""
@@ -2262,7 +2331,20 @@ def _invoice_list(where_sql, params):
                 # blank, so confirming a value that's already correct is
                 # just Save, not retyping it from scratch.
                 "vendor_code": r[18] or "",
+                "_json": r[13],
             })
+        json_paths = {o["header_id"]: o.pop("_json") for o in out}
+        # Why a Data Mismatch invoice is parked, for the Reason column.
+        parked = [o for o in out if o["status"] == "DATA MISMATCH"
+                  and (o["invoice_type"] or "").strip().upper() not in ("SERVICE", "EXPENSES")]
+        if parked:
+            problems = _part_line_problems(cur, [o["header_id"] for o in parked])
+            for o in parked:
+                sf_problem = _saved_sf_problem(json_paths.get(o["header_id"]))
+                o["reason"] = " ".join(
+                    [p["text"] for p in problems.get(o["header_id"], [])]
+                    + ([sf_problem] if sf_problem else [])) \
+                    or "A required value is missing - open Fields to see which."
         return out
     finally:
         conn.close()
@@ -3258,7 +3340,8 @@ def get_invoice_field_check(header_id):
         # "No." and "HSN/SAC Code" are only mandatory conditionally (on the
         # line's own Type — see excel_export.required_fields_for_line_type),
         # so always fetch both and pick the right one per line below.
-        line_wanted = excel_export.REQUIRED_LINE_FIELDS + ["No.", "HSN/SAC Code"]
+        # "Narration" is display-only - see with_narration below.
+        line_wanted = excel_export.REQUIRED_LINE_FIELDS + ["No.", "HSN/SAC Code", "Narration"]
         line_cols = _existing_cols(cur, "tbl_Purchase_Line", line_wanted)
         line_rows = []
         if line_cols:
@@ -3290,6 +3373,7 @@ def get_invoice_field_check(header_id):
         # PDF HSN (nothing to confirm in the first place) isn't flagged as
         # "missing" the same way a PDF HSN that SF failed to confirm is.
         pdf_hsn_by_desc = {}
+        source_data = {}
         cur.execute(
             "SELECT SourceJson FROM dbo.tbl_Purchase_Tracker WITH (NOLOCK) "
             "WHERE Purchase_Header_ID = ?", header_id,
@@ -3390,6 +3474,25 @@ def get_invoice_field_check(header_id):
                            len(rows) - 1)
             return rows[:idx + 1] + extra + rows[idx + 1:]
 
+        printed_texts = [
+            " ".join(str(item.get("Description") or "").split()).lower()
+            for item in source_data.get("items", []) or []]
+
+        def with_narration(ln, rows):
+            """Narration right under the description, only when it has a
+            value. Never mandatory. It holds the bill's own wording when the
+            template fixes the Description, else a template value.
+            Sample: 'Service Charges Received INS/2026/12/05-901560 ...'"""
+            text = str(ln.get("Narration") or "")
+            if not text.strip():
+                return rows
+            key = " ".join(text.split()).lower()
+            row = {"field": "Narration", "value": text, "missing": False,
+                   "source": "PDF" if any(p.startswith(key) for p in printed_texts) else "Template"}
+            idx = next((i for i, f in enumerate(rows)
+                        if f["field"] == "Invoice Part Description"), len(rows) - 1)
+            return rows[:idx + 1] + [row] + rows[idx + 1:]
+
         # "Source Ref. No." (= the Purchase Line's own Line No. - see
         # excel_export._link_override) and "Entry No." are fetched purely
         # to sort by below, alongside REQUIRED_RESERVATION_FIELDS' own
@@ -3437,6 +3540,11 @@ def get_invoice_field_check(header_id):
                     "optional": blank2,
                 })
         header_rows_out = with_address2
+        # Not printed on the PDF - filled from config (see processor.py).
+        if source_data.get("Ship_to_Address_Source"):
+            for r in header_rows_out:
+                if r["field"] in ("Ship-to Address", "Ship-to Address 2"):
+                    r["source"] = source_data["Ship_to_Address_Source"]
         buyer_order_missing = not buyer_order_no.strip()
         buyer_order_row = {
             "field": "Buyer Order No", "value": buyer_order_no,
@@ -3486,7 +3594,15 @@ def get_invoice_field_check(header_id):
             if invoiceno_idx is not None else header_rows_out + extra_rows
         )
 
-        return {
+        def with_gl_code_label(rows):
+            # An EXPENSES line's "No." is its hand-written G/L Code - say so.
+            if invoice_type_actual == "EXPENSES":
+                for r in rows:
+                    if r["field"] == "No.":
+                        r["field"] = "G/L Code (No.)"
+            return rows
+
+        result = {
             "header": header_rows_out,
             "lines": [
                 {"label": ln.get("Description", "") or f"Line {i + 1}",
@@ -3501,12 +3617,12 @@ def get_invoice_field_check(header_id):
                  # which SERVICE never calls, but field_rows' own "optional"
                  # flag above now shows that honestly as "Optional" rather
                  # than hiding the row outright.
-                 "fields": with_hsn_fields(ln, with_nav_part_description(ln, field_rows(
+                 "fields": with_narration(ln, with_gl_code_label(with_hsn_fields(ln, with_nav_part_description(ln, field_rows(
                      "Purchase Line",
                      [f for f in excel_export.required_fields_for_line_type(
                          ln.get("Type"), invoice_type_actual if is_service else None)
                       if f != "HSN/SAC Code"],
-                     ln)))}
+                     ln)))))}
                 for i, ln in enumerate(line_rows)
             ],
             "reservations": [
@@ -3524,6 +3640,29 @@ def get_invoice_field_check(header_id):
                 for i, rs in enumerate(res_rows)
             ],
         }
+        # What exactly is wrong, in words - every field can be filled and the
+        # invoice still not be right (more units billed than received).
+        result["problems"] = []
+        cur.execute("SELECT s.StatusName FROM dbo.tbl_Purchase_Tracker pt "
+                    "JOIN dbo.tbl_status s ON s.StatusId = pt.StatusID "
+                    "WHERE pt.Purchase_Header_ID = ?", header_id)
+        status_row = cur.fetchone()
+        if status_row and status_row[0] == "DATA MISMATCH" and not is_service:
+            found = _part_line_problems(cur, [header_id]).get(header_id, [])
+            result["problems"] = [p["text"] for p in found]
+            if source_data.get("sf_problem"):
+                result["problems"].append(source_data["sf_problem"])
+            over = {p["item"]: p["text"] for p in found if p.get("item")}
+            for ln, shown in zip(line_rows, result["lines"]):
+                text = over.get(str(ln.get("No.") or "").strip().lower())
+                for f in shown["fields"]:
+                    if text and f["field"] == "Quantity":
+                        f["reason"], f["check"] = text, True
+            missing_names = sorted({
+                f["field"] for f in result["header"] if f["missing"] and not f.get("optional")})
+            if missing_names:
+                result["problems"].append("No value for: " + ", ".join(missing_names) + ".")
+        return result
     finally:
         conn.close()
 
@@ -4318,6 +4457,12 @@ _MENU_TABLE_DDL = [
         CONSTRAINT UQ_Template UNIQUE (TemplateKey)
     )
     """,
+    # Must exist before usp_ListUsers / usp_CreateUser / usp_UpdateUser are
+    # created: a missing column on an existing table stops CREATE PROCEDURE,
+    # and login itself needs these procedures. (init_user_table adds it too,
+    # but only runs later.)
+    "IF OBJECT_ID('dbo.tbl_User') IS NOT NULL AND COL_LENGTH('dbo.tbl_User','FullName') IS NULL "
+    "ALTER TABLE dbo.tbl_User ADD FullName NVARCHAR(200) NULL",
     # Invoice type (PART / SERVICE) added to a table created before it
     # existed; existing rows are backfilled by migrate_template_invoice_type.
     "IF COL_LENGTH('dbo.tbl_Template','InvoiceType') IS NULL "
@@ -5313,6 +5458,33 @@ _MENU_PROC_DDL = [
         SELECT @@ROWCOUNT AS Affected;
     END
     """,
+    """
+    CREATE OR ALTER PROCEDURE dbo.usp_UpdateUser
+        @UserId       INT,
+        @FullName     NVARCHAR(200) = NULL,
+        @Email        NVARCHAR(200) = NULL,
+        @UserTypeID   INT,
+        @PasswordHash NVARCHAR(256) = NULL,
+        @ForceChange  BIT = 1,
+        @ModifiedById INT = NULL
+    AS
+    BEGIN
+        SET NOCOUNT ON;
+        -- Sample: EXEC dbo.usp_UpdateUser @UserId=12, @FullName='J Smith', @Email='jsmith@precisionit.co.in', @UserTypeID=1, @ModifiedById=7
+        -- @PasswordHash NULL keeps the current password (and its
+        -- MustChangePassword flag). UserName is the login id: never changed.
+        UPDATE dbo.tbl_user
+           SET FullName = @FullName,
+               Email = @Email,
+               UserTypeID = @UserTypeID,
+               Password = ISNULL(@PasswordHash, Password),
+               MustChangePassword = CASE WHEN @PasswordHash IS NULL THEN MustChangePassword ELSE @ForceChange END,
+               LastModifiedById = @ModifiedById,
+               LastModifiedDatetime = GETDATE()
+         WHERE UserId = @UserId;
+        SELECT @@ROWCOUNT AS Affected;
+    END
+    """,
     # ---- Mail server settings ---------------------------------------------
     # Single-row table (SettingID, UserName, EmailID, Password, SMTPHost,
     # SMTPPort). Password is stored DPAPI-encrypted (secret_store) - these
@@ -5729,10 +5901,18 @@ _MENU_PROC_DDL = [
         -- LIST IN SYNC with _REPROCESSABLE_STATUSES. Picks one
         -- representative header per invoice no. (MIN Id) since an invoice
         -- no. is expected to map to a single real header in practice.
-        -- BuyerOrderNo comes from the tracker (a fixed schema column,
-        -- always present) rather than the header's own optional, Excel-
-        -- mapped "Buyer's Order No." column (may not exist depending on
-        -- field mapping) - part of the (InvoiceNo, vendor, PO) match key.
+        -- BuyerOrderNo and TemplateFormat both come from the tracker (fixed
+        -- schema columns, always present) rather than the header's own
+        -- optional, Excel-mapped columns (may not exist depending on field
+        -- mapping) - together with InvoiceNo they form the match key.
+        -- TemplateFormat stands in for "vendor" here (format detection is
+        -- keyed on seller GSTIN, so one format = one vendor in practice):
+        -- the same invoice/bill number must never repeat for the SAME
+        -- vendor, but different vendors legitimately reuse small/sequential
+        -- numbers (e.g. "1", "001") - without this, SERVICE/EXPENSES
+        -- invoices (which always have a blank BuyerOrderNo - see
+        -- processor.py) would wrongly collide across vendors on InvoiceNo
+        -- alone.
         --
         -- A header currently at PENDING IN SF is excluded from this result
         -- entirely (not just flagged reprocessable=0) - unlike the others,
@@ -5757,14 +5937,16 @@ _MENU_PROC_DDL = [
                MAX(CASE WHEN s.StatusName IN (
                        'EXCLUDED', 'NEW TEMPLATE', 'UNSUPPORTED', 'G/L CODE DOESN''T EXIST'
                    ) THEN 1 ELSE 0 END) AS IsReprocessable,
-               MIN(pt.BuyerOrderNo) AS BuyerOrderNo
+               MIN(pt.BuyerOrderNo) AS BuyerOrderNo,
+               pt.TemplateFormat,
+               MIN(pt.FileName) AS FileName
         FROM dbo.tbl_Purchase_Header h
         LEFT JOIN dbo.tbl_Purchase_Tracker pt ON pt.Purchase_Header_ID = h.Id
         LEFT JOIN dbo.tbl_status s ON s.StatusId = pt.StatusID
         WHERE h.InvoiceNo IS NOT NULL AND h.InvoiceNo <> ''
           AND ISNULL(s.StatusName, '') <> 'PENDING IN SF'
           AND ISNULL(pt.IsDeleted, 0) = 0
-        GROUP BY h.InvoiceNo;
+        GROUP BY h.InvoiceNo, pt.TemplateFormat;
     END
     """,
     # ---- Read: a saved batch's rows (dynamic columns) --------------------
@@ -5784,15 +5966,14 @@ _MENU_PROC_DDL = [
         DECLARE @sql NVARCHAR(MAX), @cols NVARCHAR(MAX);
 
         -- The batch's exportable headers: BatchName now lives on the tracker,
-        -- only active, non-excluded invoices are exported, and — once an
-        -- invoice has advanced past Ready to Load — it's already been
-        -- finalized (see advance_status's Load step) and has nothing left
-        -- to (re-)download, so it's excluded here too.
+        -- and only active, non-excluded invoices at READY TO LOAD are
+        -- exported - no duplicate, unresolved, rejected or already loaded
+        -- invoice ever reaches the Excel.
         DECLARE @idset NVARCHAR(600) =
             N'(SELECT pt.Purchase_Header_ID FROM dbo.tbl_Purchase_Tracker pt '
           + N'LEFT JOIN dbo.tbl_status s ON s.StatusId = pt.StatusID '
           + N'WHERE pt.BatchName = @b AND pt.IsActive = 1 AND ISNULL(pt.IsExcluded, 0) = 0 '
-          + N'AND ISNULL(s.StatusName, '''') NOT IN (''LOADED'', ''POSTED'', ''COMPLETED''))';
+          + N'AND s.StatusName = ''READY TO LOAD'')';
 
         -- Header
         IF OBJECT_ID('dbo.tbl_Purchase_Header') IS NULL
@@ -5855,17 +6036,11 @@ _MENU_PROC_DDL = [
         END
     END
     """,
-    # ---- Read: a saved batch's rows, EVERY header, no numbering ----------
+    # ---- Read: a saved batch's rows, READY TO LOAD only, no numbering ----
     # Same shape/mechanism as usp_FetchBatch, but for database.
     # fetch_batch_readonly's pure read-only export (Dashboard's Super-Admin
-    # download-icon button) - no IsActive/status-progression filtering at
-    # all (a Loaded/Posted/Completed/Ready To Load/Data Mismatch/Buyer
-    # Order No Doesn't Exist header all come back exactly as currently
-    # persisted, whatever stage it's at). EXCLUDED and NEW TEMPLATE headers
-    # are the one deliberate exception - excluding them is the whole point
-    # of marking something Excluded in the first place, and a New Template
-    # row has nothing real extracted to export (no trustworthy fields,
-    # often not even an Invoice No.) so it would only pollute this dump.
+    # download-icon button). Only READY TO LOAD invoices, like the normal
+    # download - no duplicate or any other status.
     """
     CREATE OR ALTER PROCEDURE dbo.usp_FetchBatchAll
         @BatchName  NVARCHAR(200),
@@ -5882,7 +6057,7 @@ _MENU_PROC_DDL = [
             N'(SELECT pt.Purchase_Header_ID FROM dbo.tbl_Purchase_Tracker pt '
           + N'LEFT JOIN dbo.tbl_status s ON s.StatusId = pt.StatusID '
           + N'WHERE pt.BatchName = @b AND ISNULL(pt.IsExcluded, 0) = 0 '
-          + N'AND ISNULL(s.StatusName, '''') <> ''NEW TEMPLATE'')';
+          + N'AND s.StatusName = ''READY TO LOAD'')';
 
         IF OBJECT_ID('dbo.tbl_Purchase_Header') IS NULL
             SELECT TOP 0 CAST(NULL AS INT) AS _empty;
@@ -6329,6 +6504,28 @@ def migrate_line_type_to_template():
     finally:
         conn.close()
     return True
+
+
+def migrate_buy_from_city_mapping():
+    """Buy-from City had no mapping, so it stayed blank although the vendor's
+    city is read for Pay-to City. Map it to the same value - only where the
+    column was never mapped: one a user unmapped keeps its (inactive) row and
+    is left alone. Runs once; does nothing afterwards.
+    Sample: migrate_buy_from_city_mapping()"""
+    ensure_menu_schema()
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "INSERT INTO dbo.tbl_FieldMapping (SheetName, ColumnName, JsonField, IsActive, CreatedDatetime) "
+            "SELECT 'Purchase Header', 'Buy-from City', 'Pay_to_City', 1, GETDATE() "
+            "WHERE NOT EXISTS (SELECT 1 FROM dbo.tbl_FieldMapping "
+            "WHERE SheetName = 'Purchase Header' AND ColumnName = 'Buy-from City')")
+        added = cur.rowcount > 0
+        conn.commit()
+        return added
+    finally:
+        conn.close()
 
 
 def save_field_mapping(mapping, user_id=None):
@@ -7289,6 +7486,14 @@ def list_users():
                 if d.get(k) is not None:
                     d[k] = str(d[k])
             users.append(d)
+        # Whether a pending initial password really is the username: an admin
+        # may have set a different one, and the screen must not show the
+        # username then. Only the yes/no leaves this function, never the hash.
+        cur.execute("SELECT UserId, Password FROM dbo.tbl_user WHERE MustChangePassword = 1")
+        hashes = {r[0]: r[1] or "" for r in cur.fetchall()}
+        for d in users:
+            d["InitialPasswordIsUserName"] = bool(
+                d["MustChangePassword"] and verify_password(d["UserName"], hashes.get(d["UserId"], "")))
         return users
     finally:
         conn.close()
@@ -7540,6 +7745,29 @@ def set_user_type(user_id, user_type_id, modified_by=None):
         cur.execute(
             "EXEC dbo.usp_SetUserType ?, ?, ?",
             user_id, user_type_id, modified_by,
+        )
+        row = cur.fetchone()
+        conn.commit()
+        return row[0] if row else 0
+    finally:
+        conn.close()
+
+
+def update_user(user_id, full_name, email, user_type_id, new_password=None, force_change=True, modified_by=None):
+    """Update an existing user's name, email, type and (only when given)
+    password, in one statement. Permission and password rules are checked by
+    the caller (app.py's /api/users/update).
+    Sample: update_user(12, 'J Smith', 'jsmith@precisionit.co.in', 1, None, True, 7)"""
+    init_user_table()
+    ensure_menu_schema()
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "EXEC dbo.usp_UpdateUser ?, ?, ?, ?, ?, ?, ?",
+            user_id, full_name or None, email or None, user_type_id,
+            hash_password(new_password) if new_password else None,
+            1 if force_change else 0, modified_by,
         )
         row = cur.fetchone()
         conn.commit()

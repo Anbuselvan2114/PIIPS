@@ -21,6 +21,7 @@ a user can confirm it.
 
 import difflib
 import re
+from datetime import date
 
 
 # Prefix, allowing the common OCR confusion of a leading 'S' read as '5'.
@@ -137,6 +138,26 @@ def resembles_po(value):
     return difflib.SequenceMatcher(None, m.group(1).upper(), "SPRPUR").ratio() >= _PREFIX_MIN_RATIO
 
 
+_MONTHS = ("jan", "feb", "mar", "apr", "may", "jun",
+           "jul", "aug", "sep", "oct", "nov", "dec")
+
+
+def _is_later_date(po, day, rest):
+    """True when `day` + `rest` ("14" + "-Aug-26 ...") is a date on or up to
+    60 days after the PO's own date - the invoice's "Dated" cell glued onto
+    the PO, not two more digits of its serial."""
+    m = re.match(r"-([A-Za-z]{3})-(\d{2})\b", rest)
+    pm = re.search(r"/(\d{4})/(\d{2})/(\d{2})-", po)
+    if not m or not pm or m.group(1).lower() not in _MONTHS:
+        return False
+    try:
+        printed = date(2000 + int(m.group(2)), _MONTHS.index(m.group(1).lower()) + 1, int(day))
+        raised = date(*map(int, pm.groups()))
+    except ValueError:
+        return False
+    return 0 <= (printed - raised).days <= 60
+
+
 def find_buyer_order_no(text):
     """
     Scan free OCR `text` for a SPRPUR buyer's order number.
@@ -154,6 +175,9 @@ def find_buyer_order_no(text):
     if not text:
         return "", "none"
 
+    # Some vendors type the PO with backslashes ("SPRPUR\\2026\\09\\02-86413").
+    text = text.replace("\\", "/")
+
     # Trustworthy match first.
     m = _STRICT_RE.search(text)
     if m:
@@ -169,7 +193,8 @@ def find_buyer_order_no(text):
             required = 2 - len(leftover)
             if 0 < required <= len(serial) - 4:
                 candidate_day = serial[-required:] + leftover
-                if candidate_day == m.group("dd"):
+                if candidate_day == m.group("dd") or _is_later_date(
+                        token, candidate_day, text[m.end() + len(leftover):]):
                     token = token[:-required]
         return token, "confident"
 

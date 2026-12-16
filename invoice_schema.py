@@ -10,6 +10,7 @@ can be filled in a later enrichment step.
 """
 
 import difflib
+import itertools
 import os
 import re
 from datetime import date, datetime, timedelta
@@ -487,7 +488,7 @@ _KNOWN_CITIES = {
     "nanded", "kolhapur", "ajmer", "akola", "gulbarga", "kalaburagi",
     "jamnagar", "ujjain", "siliguri", "jhansi", "ulhasnagar", "jammu",
     "sangli", "belgaum", "belagavi", "mangalore", "mangaluru",
-    "tirunelveli", "malegaon", "gaya", "jalgaon", "udaipur", "davanagere",
+    "tirunelveli", "malegaon", "rewari", "gaya", "jalgaon", "udaipur", "davanagere",
     "kozhikode", "calicut", "kurnool", "rajahmundry", "bokaro", "bellary",
     "ballari", "patiala", "agartala", "bhagalpur", "muzaffarnagar",
     "latur", "dhule", "rohtak", "korba", "bhilwara", "berhampur",
@@ -518,6 +519,10 @@ _KNOWN_CITIES = {
     "neyveli", "rajapalayam", "sivakasi", "namakkal", "krishnagiri",
     "hosur", "pollachi", "nagapattinam", "virudhunagar", "ariyalur",
     "perambalur", "villupuram",
+}
+# Areas inside those cities. They count as a city when an address names
+# nothing better, but are street detail that must stay in the address.
+_KNOWN_AREAS = {
     # Chennai localities/areas commonly cited in place of "Chennai" itself
     "t nagar", "anna nagar", "adyar", "guindy", "velachery", "porur",
     "tambaram", "west tambaram", "east tambaram", "chromepet", "egmore",
@@ -555,6 +560,7 @@ _KNOWN_CITIES = {
     "hinjewadi", "kothrud", "baner", "wakad", "aundh", "hadapsar",
     "viman nagar", "kharadi", "pimpri", "chinchwad", "wagholi", "katraj",
 }
+_KNOWN_CITIES |= _KNOWN_AREAS
 # Longest phrase (in words) present in the gazetteer, so the matcher below
 # knows how wide a window to try first.
 _KNOWN_CITY_MAX_WORDS = max(len(c.split()) for c in _KNOWN_CITIES)
@@ -575,6 +581,11 @@ def _match_known_city(tokens):
     return ""
 
 
+# "Dindigul Highway", "Mysore Road": the street, not the city. A scan can
+# glue what follows ("HIGHWAYPIRATIYUR").
+_STREET_WORD_RE = re.compile(r"^\W*(?:(?:road|rd|street|salai)\b|highway)", re.IGNORECASE)
+
+
 def _any_known_city(tokens):
     """Like _match_known_city, but tries every possible end position, not
     just the very tail - a fallback for when trailing non-address junk
@@ -592,7 +603,8 @@ def _any_known_city(tokens):
             if not all(re.fullmatch(r"[A-Za-z][A-Za-z.'-]*", c) for c in chunk):
                 continue
             phrase = " ".join(c.rstrip(".") for c in chunk).lower()
-            if phrase in _KNOWN_CITIES:
+            if phrase in _KNOWN_CITIES and not (
+                    end < n and _STREET_WORD_RE.match(tokens[end])):
                 return " ".join(w.capitalize() for w in phrase.split())
     return ""
 
@@ -613,8 +625,19 @@ def _first_city_pos(line):
             phrase = " ".join(
                 t.group().rstrip(".-").lower() for t in tokens[i:i + width]
             )
-            if phrase in _KNOWN_CITIES:
-                return tokens[i].start()
+            if phrase not in _KNOWN_CITIES:
+                continue
+            # "T Nagar" is an area and "Dindigul Road" a street, not the
+            # city the address ends with.
+            if phrase in _KNOWN_AREAS:
+                break
+            after = tokens[i + width:i + width + 2]
+            if any(t.group().rstrip(".-").lower() in ("road", "rd", "street")
+                   or t.group().lower().startswith("highway")
+                   for t in after[:1] + (after[1:] if after and after[0].group().lower()
+                                         in ("main", "high", "trunk", "bypass") else [])):
+                break
+            return tokens[i].start()
     return -1
 
 
@@ -635,6 +658,10 @@ def _city(address, state_name=""):
         if w:
             stop.add(w)
 
+    # "Chennai-600 017": the PIN is its own word.
+    address = re.sub(r"-\s*(?=\d{3}\s?\d{3}\b)", " ", address)
+    # OCR can glue the city to the next word ("CoimbatoreTamil Nadu").
+    address = re.sub(r"(?<=[a-z]{3})(?=[A-Z][a-z]{2})", " ", address)
     tokens = [t for t in re.split(r"[\s,]+", address.replace("\n", " ")) if t]
 
     # Cut everything from the PIN code onward (a 6-digit run, or a split
@@ -663,7 +690,23 @@ def _city(address, state_name=""):
     # tail - e.g. "... T Nagar - 600017" must search from "Nagar", not "-".
     search = [t for t in search if re.search(r"[A-Za-z0-9]", t)]
 
-    known = _match_known_city(search) or _any_known_city(search)
+    tail_city = _match_known_city(search)
+    known = tail_city or _any_known_city(search)
+    if known and known.lower() in _KNOWN_AREAS:
+        # "T.NAGAR,CHENNAI-17": the city itself is printed too.
+        words = [w.lower() for w in re.findall(r"[A-Za-z]{4,}", address)]
+        cities = [w for w in words if w in _KNOWN_CITIES and w not in _KNOWN_AREAS
+                  and w != "nagar"]
+        if cities:
+            return cities[-1].capitalize()
+    if known and not tail_city and state_name:
+        # "Chaupal Sagar, Kusmali chhindwara Madhya Pradesh - 480001": the word
+        # right before the state and PIN is the city, not a name further up.
+        m = re.search(r"([A-Za-z]{5,})[\s,]+" + r"\s+".join(map(re.escape, state_name.split()))
+                      + r"[\s,\-–]*\d{3}\s?\d{3}\b", address, re.IGNORECASE)
+        if m and not difflib.get_close_matches(m.group(1).lower(), _KNOWN_CITIES, n=1, cutoff=0.8) \
+                and m.group(1).lower() not in stop | {"urban", "rural", "district"}:
+            return m.group(1).capitalize()
     if known:
         return known
 
@@ -680,7 +723,10 @@ def _city(address, state_name=""):
         # resolves to the gazetteer spelling when it's an unambiguous near
         # match, instead of being kept as printed.
         if len(cleaned) >= 6:
-            close = difflib.get_close_matches(cleaned.lower(), _KNOWN_CITIES, n=1, cutoff=0.85)
+            close = difflib.get_close_matches(cleaned.lower(), _KNOWN_CITIES, n=4, cutoff=0.85)
+            # "Bangaluru" is as near to Mangaluru as to Bengaluru: the first
+            # letter is the one a typist gets right.
+            close.sort(key=lambda c: c[0] != cleaned[0].lower())
             if close:
                 return " ".join(w.capitalize() for w in close[0].split())
         return cleaned
@@ -694,7 +740,7 @@ def _city(address, state_name=""):
 # address, which _address_lines() used to glue straight into Address 2,
 # inflating it well past BC's field length and mixing non-address data in.
 _CONTACT_LINE_RE = re.compile(
-    r"@"                                                   # email
+    r"@|\be-?\s?ma[il1]l\b"                                # email
     r"|\bwww\.|https?://"                                  # website
     r"|\bgstin\b|\bgst\s*no\.?"                             # GST label
     r"|\b\d{2}[A-Z]{5}\d{4}[A-Z]\d[A-Z\d]Z[A-Z\d]\b"        # GSTIN itself
@@ -834,6 +880,22 @@ def _address_lines(address, state_name="", name=""):
     if city and squash(city) not in squash(" ".join(pieces)):
         pieces.append(city)
 
+    # One printed line longer than the field is carried over at a word, not
+    # cut off.
+    fitted = []
+    for piece in pieces:
+        while len(piece) > 50:
+            cut = piece.rfind(" ", 0, 51)
+            # never between "T" and "Nagar"
+            if re.search(r"[A-Za-z]{2}[ ,.]+[A-Za-z]$", piece[:cut]):
+                cut -= 2
+            if cut <= 0:
+                break
+            fitted.append(piece[:cut].rstrip(" ,"))
+            piece = piece[cut:].lstrip(" ,.")
+        fitted.append(piece)
+    pieces = [p for p in fitted if p]
+
     line1 = ""
     idx = 0
     while idx < len(pieces):
@@ -854,6 +916,319 @@ def _address_lines(address, state_name="", name=""):
     return _cap(line1), _cap(line2)
 
 
+# Same markers as _CONTACT_LINE_RE less the landmark: "NEAR MAYFLOWER
+# APARTMENTS" is a printed line of the address.
+_PRINTED_CONTACT_RE = re.compile(
+    _CONTACT_LINE_RE.pattern.replace(r"|\bnear\b", "")
+    + r"|\bordered\s+by\b|\bkind(?:ly)?\s*att|\battn\b",
+    re.IGNORECASE)
+
+
+# A phrase that only helps to find the place, not a part of the address.
+_LANDMARK_RE = re.compile(
+    r"^\W*(?:land\s*mark|near|nr|opp|opposite|adj|adjacent|behind|beside|next\s+to|"
+    r"in\s?front|above|below|lane\s+to)\b", re.IGNORECASE)
+
+# A word the next one belongs to: a field never ends on it ("Plot No.17 &",
+# "T" + "NAGAR", "Dist-", "Navi" + "Mumbai").
+_OPEN_WORD_RE = re.compile(
+    r"^(?:.*[&\-:/(]|\(?[A-Za-z]|(?:no|plot|door|flat|shop|old|new|navi|near|nr|opp|sector|"
+    r"phase|dist|d|post|vill|the|of|to|and)\.?)$", re.IGNORECASE)
+
+
+def _wrap_address(text):
+    """(line1, line2) of at most 50 characters each, broken after a comma
+    when both parts fit, else at a word that is complete in itself; None
+    when the text needs more room."""
+    words = text.split(" ")
+    good = plain = None
+    for i in range(1, len(words) + 1):
+        a, b = " ".join(words[:i]), " ".join(words[i:])
+        if len(a) > 50:
+            break
+        if len(b) > 50:
+            continue
+        plain = (a, b)
+        if not b or a[-1] in ",;" :
+            good = (a, b)
+    if plain is None:
+        return None
+    if good:
+        return good
+    best = plain
+    for i in range(len(words) - 1, 0, -1):
+        a, b = " ".join(words[:i]), " ".join(words[i:])
+        if (len(a) <= 50 and len(b) <= 50 and not _OPEN_WORD_RE.match(words[i - 1])
+                and words[i][0] not in "&-/,;)"):
+            best = (a, b)
+            break
+    return best
+
+
+def _shorten_address(text, has_city_field):
+    """An address too long for the two 50-character fields, shortened by
+    whole phrases so that what is left still reads as an address; the kept
+    phrases stay exactly as printed. Left out, only as far as needed and in
+    this order: the city at the end when it has its own field, a phrase
+    printed twice, a landmark, then the least text between the first and the
+    last phrase that makes it fit - a road or a plot/door number goes only
+    when nothing else is left to drop.
+    Sample: "605, Platinum tech park, 6th Floor, Plot No.17 & 18, Bhagwan
+    Mahavir Road Sector -30-A, Vashi, Navi Mumbai" -> without "Navi Mumbai"
+    when the city field carries it."""
+    phrases = [p for p in re.findall(r"[^,;]+[,;\s]*|^[,;\s]+", text) if re.search(r"\w", p)]
+    squash = lambda s: re.sub(r"[^a-z0-9]", "", s.lower())
+
+    def fit():
+        return _wrap_address(re.sub(r"\s+", " ", "".join(phrases)).strip(" ,;-–"))
+
+    if has_city_field and phrases:
+        last = phrases[-1].strip(" ,;.-–")
+        for n in (3, 2, 1):
+            tail = " ".join(last.split()[-n:])
+            if len(last.split()) >= n and tail.lower() in _KNOWN_CITIES - _KNOWN_AREAS:
+                phrases[-1] = last[: len(last) - len(tail)].rstrip()
+                if not phrases[-1].strip(" ,;.-–"):
+                    phrases.pop()
+                break
+        if fit():
+            return fit()
+    for i in range(len(phrases) - 1, 0, -1):
+        own = squash(phrases[i])
+        if len(own) >= 4 and any(own in squash(p) for j, p in enumerate(phrases) if j < i):
+            phrases.pop(i)
+            if fit():
+                return fit()
+    for i in range(len(phrases) - 1, 0, -1):
+        if _LANDMARK_RE.match(phrases[i]) and len(phrases) > 2:
+            # "Near Hind Cinema Kolkata": the city stays.
+            words = phrases[i].strip(" ,;.-–").split()
+            city = next((" ".join(words[-n:]) for n in (2, 1) if i == len(phrases) - 1
+                         and " ".join(words[-n:]).lower() in _KNOWN_CITIES), "")
+            if city and not has_city_field:
+                phrases[i] = city
+            else:
+                phrases.pop(i)
+            if fit():
+                return fit()
+    def weight(phrase):
+        if re.search(r"(?i)\b(?:road|rd|street|st|marg|lane|salai|highway)\b", phrase):
+            return 3 * len(phrase)
+        if re.search(r"\d", phrase) and not re.search(r"(?i)\bfl(?:oo)?r\b", phrase):
+            return 2 * len(phrase)
+        return len(phrase)
+
+    every = phrases
+    middle = range(1, min(len(every) - 1, 13))
+    for cost, drop in sorted(
+            (sum(weight(every[i]) for i in some), some)
+            for n in range(1, len(middle) + 1)
+            for some in itertools.combinations(middle, n)):
+        phrases = [p for i, p in enumerate(every) if i not in drop]
+        if fit():
+            return fit()
+    return None
+
+
+def fit_name(name):
+    """A party name of at most 50 characters, cut after its legal suffix
+    when something else was printed behind it, else at a word.
+    Sample: fit_name("M/S PRECISION TECHSERVE PRIVATE LIMITED SECONDFLOOR")
+            -> "M/S PRECISION TECHSERVE PRIVATE LIMITED" """
+    text = re.sub(r"\s+", " ", str(name or "")).strip()
+    if len(text) <= 50:
+        return text
+    suffix = re.search(r"(?i)\b(?:limited|ltd|llp)\b\.?", text)
+    if suffix and suffix.end() <= 50:
+        return text[:suffix.end()]
+    return _cap(text)
+
+
+def fit_address(line1, line2="", has_city_field=True):
+    """(Address, Address 2) of at most 50 characters each, whatever the
+    values came from: the overflow of the first moves to the second, and
+    what is too long for both is shortened by whole phrases. Navision
+    rejects an invoice whose address field is longer. Values that fit are
+    returned unchanged.
+    Sample: fit_address("22, SENAI THALAIVAR MALLIGAI, HABIBULLAH ROAD, T NAGAR")
+            -> ("22, SENAI THALAIVAR MALLIGAI, HABIBULLAH ROAD,", "T NAGAR")"""
+    line1, line2 = str(line1 or "").strip(), str(line2 or "").strip()
+    if len(line1) <= 50 and len(line2) <= 50:
+        return line1, line2
+    text = re.sub(r"\s+", " ", f"{line1} {line2}").strip()
+    best = _wrap_address(text) or _shorten_address(text, has_city_field)
+    if best:
+        return best[0].lstrip(" ,;)"), best[1].lstrip(" ,;)")
+    first = _cap(text)
+    return first, _cap(text[len(first):].lstrip(" ,;"))
+
+
+def _printed_address_lines(address, state_name="", name="", has_city_field=False):
+    """(line1, line2) of an address read from the PDF's own text: the words,
+    commas, capitals and order are kept exactly as printed. Left out is only
+    what has its own column or is no address at all - PIN code, state,
+    country, phone/GST/e-mail, the company's own name. A line break becomes a
+    space; the two 50-character fields are split at a printed line when both
+    parts fit, else at a comma or word. A longer address loses whole phrases,
+    never half of one (see _shorten_address).
+    Sample: _printed_address_lines("#99,RUBA NAGAR,\\nCOIMBATORE - 641045.")
+            -> ("#99,RUBA NAGAR, COIMBATORE", "")"""
+    raw = [re.sub(r"\s+", " ", ln).strip() for ln in (address or "").split("\n")]
+    states = {re.sub(r"[^a-z]", "", s.lower())
+              for s in [state_name or ""] + [v[0] for v in STATE_CODES.values()]} - {""}
+
+    def is_state(text):
+        t = re.sub(r"[^a-z]", "", text.lower())
+        return bool(t) and (t in states or (len(t) >= 7 and min(map(len, text.split())) >= 3 and any(
+            difflib.SequenceMatcher(None, t, s).ratio() >= 0.85 for s in states)))
+
+    def drop_tail(text):
+        """Cut state / country words off the end ("..., Tamil Nadu, India.")."""
+        while True:
+            t = text.rstrip(" ,.-–—")
+            m = re.search(r"(?i)[\s,]*\bindia$|[\s,]*\b\d{2}-[A-Z]{2}$", t)
+            if m:
+                text = t[:m.start()]
+                continue
+            for n in (3, 2, 1):
+                m = re.search(r"(?:^|[\s,.-]+)((?:[A-Za-z]+\s+){%d}[A-Za-z]+)$" % (n - 1), t)
+                # Delhi and Chandigarh are the city as well as the state.
+                if m and is_state(m.group(1)) and m.group(1).lower() not in _KNOWN_CITIES:
+                    text = t[:m.start()]
+                    break
+            else:
+                return text
+
+    out = []
+    for ln in raw:
+        if not ln:
+            continue
+        pin = re.search(r"\b\d{6}\b|\b\d{3}\s\d{3}\b", ln)
+        cut = _PRINTED_CONTACT_RE.search(ln)
+        text = ln
+        if cut and (not pin or cut.start() > pin.start() or cut.group() not in pin.group()):
+            start = cut.start()
+            seps = " ," if cut.group() == "@" else " ,.-"
+            if start and ln[start - 1] not in seps:
+                start = max(ln.rfind(c, 0, start) for c in seps) + 1
+            text = ln[:start]
+            # A reference/phone label leaves its own punctuation behind.
+            text = text.rstrip(" :-–") if text.strip() else ""
+        if pin and pin.start() < len(text):
+            after = text[pin.end():].strip(" ,.-–")
+            text = text[:pin.start()]
+            text = re.sub(r"(?i)[\s,]*\bpin\b(?:\s*code\b)?\W*$", "", text).rstrip(" -–—:(")
+            after = drop_tail(after).strip(" ,.-–")
+            # The address ends at its PIN; what follows is kept only when
+            # nothing else was printed.
+            if not out and not text.strip(" ,.-–") and re.search(r"[A-Za-z]{4}", after):
+                text = after
+        text = re.sub(r"(?i)[\s,]*\bpin\s*code\b\W*$", "", text)
+        text = re.sub(r"\(\s*[A-Za-z]{2}\s*-?\s*\d{1,2}\s*\)\W*$", "", text)
+        text = drop_tail(text).strip()
+        # The company's own name printed at the head of its first line.
+        if name and not out and len(name) >= 8 and text.lower().startswith(name.strip().lower()):
+            text = text[len(name.strip()):].lstrip(" ,.-:")
+        if text.strip(" ,.-–:") and not _is_label_only_line(text) and not _same_party(text, name):
+            out.append(text)
+        if pin:
+            break
+
+    if not out:
+        return "", ""
+    out[-1] = out[-1].rstrip(" ,-–") if not out[-1].endswith("Extn.") else out[-1]
+
+    best = None
+    for i in range(1, len(out) + 1):
+        a, b = " ".join(out[:i]), " ".join(out[i:])
+        if len(a) <= 50 and len(b) <= 50:
+            best = (a, b)
+    if best:
+        return best
+    best = _wrap_address(" ".join(out)) or _shorten_address(" ".join(out), has_city_field)
+    if best:
+        return best[0].lstrip(" ,;)"), best[1].lstrip(" ,;)")
+    words = " ".join(out).split(" ")
+    fields = []
+    for _ in range(2):
+        line = ""
+        while words and len(f"{line} {words[0]}".strip()) <= 50:
+            line = f"{line} {words.pop(0)}".strip()
+        if not line and words:
+            line = words.pop(0)[:50]
+        fields.append(line)
+    return fields[0], fields[1]
+
+
+_GLUED_AREA_WORDS = "ROAD|STREET|FLOOR|NAGAR|COLONY|SALAI|LAYOUT"
+
+
+def _tidy_spacing(text):
+    """Put back the spaces and commas OCR drops between printed words of an
+    address: "No.16Udyog" -> "No.16, Udyog", "No7/8,Ambika2nd Cross" ->
+    "No 7/8, Ambika 2nd Cross". Only spacing is restored - no letter or
+    digit is ever changed, except a roman "lV" misread for "IV"."""
+    t = text or ""
+    t = re.sub(r"\b[Il]V(?=[A-Z][a-z]{2}|\b)", "IV", t)
+    t = re.sub(r"\bIV(?=[A-Z][a-z]{2})", "IV, ", t)
+    # A 6-digit PIN glued to the state after it, then a door/plot number
+    # glued to the street after it.
+    t = re.sub(r"(?<!\d)(\d{6})(?=[A-Z][a-z]{2})", r"\1 ", t)
+    t = re.sub(r"(?<=\d)(?=[A-Z][a-z]{3,})", ", ", t)
+    t = re.sub(r"(?<=\d)(?!ST|ND|RD|TH)(?=[A-Z]{5,})", ", ", t)
+    # "Ambika2nd", "1STFLOORHABIBULLAH", "HABIBULLAHROAD", "ROADT NAGAR"
+    t = re.sub(r"(?<=[a-z]{3})(?=\d+(?:st|nd|rd|th)\b)", " ", t)
+    t = re.sub(r"(?i)\b(\d{1,2}(?:st|nd|rd|th))(?=floor|cross|main|street)", r"\1 ", t)
+    t = re.sub(r"\bFLOOR(?=[A-Z]{4})", "FLOOR ", t)
+    t = re.sub(r"(?<=[A-Z]{5})(?<!CROSS)(?=(?:%s)\b)" % _GLUED_AREA_WORDS, " ", t)
+    t = re.sub(r"(?i)\b(road|street)(?=T\b)", r"\1 ", t)
+    # A known city glued to the area before it ("DOMLURBANGALORE").
+    def _split_city(m):
+        word = m.group()
+        for city in _KNOWN_CITIES:
+            if (len(city) >= 6 and " " not in city and len(word) - len(city) >= 4
+                    and word.lower().endswith(city)):
+                return f"{word[:-len(city)]} {word[-len(city):]}"
+        return word
+    t = re.sub(r"\b[A-Z]{10,}\b", _split_city, t)
+    # "CornerSy", "BusinessSquare"
+    t = re.sub(r"(?<=[a-z]{3})(?=[A-Z](?:[a-z]|\b))", " ", t)
+    t = re.sub(r"[A-Za-z]{9,}",
+               lambda m: re.sub(r"(?<=[a-z]{2})(?=[A-Z][a-z])", " ", m.group()), t)
+    t = re.sub(r"\s+,", ",", t)
+    t = re.sub(r"(?i)\b(no)(?=\d)", r"\1 ", t)
+    t = re.sub(r",(?=[^\s,])", ", ", t)
+    return re.sub(r"[ \t]{2,}", " ", t)
+
+
+def _tidy_name(name, text=""):
+    """A party name with the spaces OCR dropped put back. The document's own
+    better-spaced printing of the same letters wins ("PRECISIONTECHSERVE
+    PVTLTD" when another page reads "PRECISION TECHSERVE PVT LTD");
+    otherwise only company suffixes are separated."""
+    name = str(name or "")
+    # After "PVT" the suffix can only be "LTD" ("PVT ETD").
+    name = re.sub(r"(?i)(\bpvt\.?\s*)[a-z1|](?=td\b)",
+                  lambda m: m.group(1) + ("L" if name.isupper() else "l" if "ltd" in name else "L"), name)
+    letters = re.sub(r"[^A-Za-z0-9]", "", name)
+    if len(letters) < 8:
+        return name
+    pattern = r"(?<![A-Za-z0-9])" + r"[ .]{0,2}".join(map(re.escape, letters)) + r"(?![A-Za-z0-9])"
+    # "TechServe" is how a company writes itself; only a word too long to be
+    # one word is a glued one.
+    glued = bool(re.search(r"[A-Za-z]{11,}", name))
+    best = name
+    for m in re.finditer(pattern, text or "", re.IGNORECASE):
+        if glued and len(m.group().split()) > len(best.split()):
+            best = m.group()
+    if best != name:
+        return best + (name[-1] if name[-1] in ".)" and best[-1] != name[-1] else "")
+    for _ in range(2):
+        name = re.sub(r"(?i)(?<=[a-z]{4})(?=(?:private|pvt|limited|ltd)\b)", " ", name)
+    name = re.sub(r"(?i)\b(pvt|private)(?=ltd\b|limited\b)", r"\1 ", name)
+    return re.sub(r"(?<=[a-z]{3})(?=[A-Z][a-z]{3})", " ", name) if glued and " " in name else name
+
+
 def _address_pieces(address, state_name="", name=""):
     """(street/area pieces, city) of an address - the printed lines cut at
     the PIN code line, with contact/landmark noise, PIN, state and country
@@ -862,15 +1237,10 @@ def _address_pieces(address, state_name="", name=""):
     if not address:
         return [], ""
 
-    # OCR sometimes glues neighbouring words into one long token with no
-    # space ("TowerNear", "StationNehru") - split a lowercase->Capitalised
-    # seam inside any 9+ letter token so landmark/contact cutting below can
-    # see the word boundary. 9+ keeps ordinary names ("McDonald") intact.
-    address = re.sub(
-        r"[A-Za-z]{9,}",
-        lambda m: re.sub(r"(?<=[a-z])(?=[A-Z][a-z])", " ", m.group()),
-        address,
-    )
+    # OCR glues neighbouring words together ("TowerNear", "16Udyog") - put
+    # the spaces back first so the landmark/contact cutting below can see
+    # the word boundaries.
+    address = "\n".join(_tidy_spacing(ln) for ln in address.split("\n"))
     raw_lines = [ln.strip() for ln in address.split("\n") if ln.strip()]
 
     # The postal address ends on the line carrying its PIN code - whatever
@@ -910,6 +1280,8 @@ def _address_pieces(address, state_name="", name=""):
         # an OCR artifact; ", T" (comma + space) is a split place name and
         # is handled by the carry-over below instead.
         p = re.sub(r",[A-Za-z]$", "", p).strip(" ,.-")
+        # "Gurugram-, Haryana": the dash left behind by a removed PIN.
+        p = re.sub(r"\s*-\s*(?=,)", "", p)
         if not p:
             continue
         # A lone "No"/"No." is the wrapped caption of a door number, not a place.
@@ -953,6 +1325,133 @@ def _money(value):
     return f"{n:.2f}"
 
 
+def _tally_with_total(items, text):
+    """Make the lines plus GST agree with the invoice's printed total when
+    they don't, but only where the printed figures prove the correction:
+      - amounts already include GST (sum == total, and sum less GST is the
+        printed sub total): reduce each line to its taxable value;
+      - only some lines are taxed (an agent's fee on a pass-through fare):
+        exactly one choice of taxed lines reproduces the total;
+      - no rate was readable: total / sum is exactly a GST slab and the tax
+        (or each CGST/SGST half) is printed.
+    Anything else is left untouched."""
+    lines = [it for it in items if _num(it.get("Amount"))]
+    if not lines or len(lines) != len(items) or any(it["_charge"] for it in items):
+        return
+
+    number = re.compile(r"(?<![\w.,/-])\d[\d,]*(?:\.\d{1,2})?(?![\w%/-]|\.\d)")
+
+    def figures(pattern):
+        return [_num(n) or 0 for ln in text.splitlines()
+                if re.search(pattern, ln, re.IGNORECASE) for n in number.findall(ln)]
+
+    total = max(figures(r"total|payable"), default=0)
+    amounts = [_num(it["Amount"]) for it in lines]
+    subtotal = round(sum(amounts), 2)
+    rates = {_num(it.get("TaxPercentage")) or 0 for it in lines}
+    if not total or len(rates) != 1:
+        return
+    rate = rates.pop()
+    if rate and abs(subtotal * (1 + rate / 100) - total) <= 1:
+        return
+
+    def set_rate(it, pct):
+        it["TaxPercentage"] = pct if pct else "0"
+        it["HSN_Percentage_Description"] = f"Goods {pct:g}%"
+
+    if not rate:
+        tax = round(total - subtotal, 2)
+        slab = next((s for s in (5, 12, 18, 28, 40)
+                     if abs(tax / subtotal * 100 - s) < 0.02), None)
+        printed = figures(r"\d")
+        if slab and any(abs(n - part) < 0.011 for n in printed for part in (tax, tax / 2)):
+            for it in lines:
+                set_rate(it, float(slab))
+        return
+
+    if abs(subtotal - total) < 0.011:
+        taxable = subtotal / (1 + rate / 100)
+        if any(abs(n - taxable) <= 0.05 for n in figures(r"sub\s*total|taxable")):
+            for it, amt in zip(lines, amounts):
+                net = round(amt / (1 + rate / 100), 2)
+                qty = _num(it.get("Quantity")) or 1
+                it["Amount"] = it["GST_Base_Amount"] = net
+                it["amount"] = _money(net)
+                it["rate"] = _money(net / qty)
+        return
+
+    if 2 <= len(lines) <= 8:
+        hits = [pick for pick in range(1, 2 ** len(lines) - 1)
+                if abs(subtotal + sum(a for i, a in enumerate(amounts) if pick >> i & 1)
+                       * rate / 100 - total) <= 0.5]
+        if len(hits) == 1:
+            for i, it in enumerate(lines):
+                set_rate(it, rate if hits[0] >> i & 1 else 0.0)
+
+
+_UNLISTED_CHARGE_RE = re.compile(
+    r"((?:shipping|freight|courier|packing|delivery|handling|transport\w*)"
+    r"(?:\s*(?:&|and|/)\s*\w+)?\s*charges?)[ \t:₹.\-]*(\d[\d,]*\.\d{2})\s*$",
+    re.IGNORECASE | re.MULTILINE)
+
+
+def _add_unlisted_charge(items, text):
+    """A courier/shipping charge printed among the totals instead of in the
+    item table ("Sub Total ... / Shipping charge 250.00 / Total") becomes its
+    own charge line - only when the lines read so far miss the printed total
+    and adding exactly this amount reaches it."""
+    if not items or any(it["_charge"] for it in items):
+        return
+    found = {(m.group(1).strip(), _num(m.group(2))) for m in _UNLISTED_CHARGE_RE.finditer(text)}
+    if len(found) != 1:
+        return
+    label, amount = found.pop()
+    totals = [_num(n) or 0 for ln in text.splitlines()
+              if re.search(r"total|payable", ln, re.IGNORECASE)
+              for n in re.findall(r"\d[\d,]*\.\d{1,2}", ln)]
+    taxed = sum((_num(it["Amount"]) or 0) * (1 + (_num(it["TaxPercentage"]) or 0) / 100)
+                for it in items)
+    if (not amount or any(abs(t - taxed) <= 1 for t in totals)
+            or not any(abs(t - taxed - amount) <= 1 for t in totals)):
+        return
+    n = max(it["sl_no"] for it in items) + 1
+    line = {k: "" for k in items[-1]}
+    line.update({
+        "sl_no": n, "Line_No": n * 10000, "Description": label, "PartSpecification": label,
+        "_description_raw": label, "Type": "Charge (Item)", "_charge": True,
+        "_summary_line": False, "PurchaseOrderNo": items[-1]["PurchaseOrderNo"],
+        "Quantity": 1.0, "rate": _money(amount), "amount": _money(amount),
+        "Amount": amount, "GST_Base_Amount": amount, "TaxPercentage": "0",
+        "HSN_Type": "Goods"})
+    items.append(line)
+
+
+def _tally_charge_tax(items, rate, text):
+    """Courier/freight lines left at 0 % when the invoice's own total shows
+    they were taxed like the goods (tax printed as a bare "IGST 1,854.00", or
+    only in a "Sub Total" row). Changed only when the lines as read do NOT
+    add up to any printed total and taxing the charges does."""
+    if not rate:
+        rates = {_num(it["TaxPercentage"]) or 0 for it in items if not it["_charge"]}
+        rate = rates.pop() if len(rates) == 1 else 0
+    charges = [it for it in items if it["_charge"] and not (_num(it["TaxPercentage"]) or 0)
+               and (_num(it["Amount"]) or 0) > 0 and not _ROUND_OFF_RE.search(it["Description"])]
+    if not rate or not charges:
+        return
+    totals = [_num(n) or 0 for ln in text.splitlines()
+              if re.search(r"total|payable", ln, re.IGNORECASE)
+              for n in re.findall(r"\d[\d,]*\.\d{1,2}", ln)]
+    taxed = sum((_num(it["Amount"]) or 0) * (1 + (_num(it["TaxPercentage"]) or 0) / 100)
+                for it in items)
+    extra = sum(_num(it["Amount"]) for it in charges) * rate / 100
+    if any(abs(t - taxed) <= 1 for t in totals) or not any(
+            abs(t - taxed - extra) <= 1 for t in totals):
+        return
+    for it in charges:
+        it["TaxPercentage"] = rate
+        it["HSN_Percentage_Description"] = f"Goods {rate:g}%"
+
+
 def _reconcile_line(qty, rate, amount, tax_pct, allow_misread=True):
     """Make one line's Quantity / Rate / Amount agree with each other,
     using only the line's OWN numbers plus its GST rate. Returns
@@ -976,7 +1475,11 @@ def _reconcile_line(qty, rate, amount, tax_pct, allow_misread=True):
         return qty, 0.0, amount
     if not qty or qty <= 0 or not amount or amount <= 0:
         return qty, rate, amount
-    if rate is None or rate <= 0:
+    if rate == 0:
+        # A 0 price cannot give a real amount: the rupees and paise are printed
+        # in two columns ("6500 | 00") and only the paise was read.
+        return qty, round(amount / qty, 2), amount
+    if rate is None or rate < 0:
         return qty, rate, amount
     tol = max(0.5, 0.0005 * amount)
     if abs(qty * rate - amount) <= tol:
@@ -1106,6 +1609,12 @@ def _rate_near(text, keyword):
             match = re.search(r"(\d{1,2}(?:\.\d+)?)\s*%", line)
             if match:
                 value = float(match.group(1))
+                # "IGST @ 1 8 %": letter-spaced digits of one number.
+                spaced = re.search(r"(?<!\d)(\d) (\d)\s*%", line)
+                if (spaced and match.start() == spaced.start(2)
+                        and value not in (3, 5, 6, 9)
+                        and float(spaced.group(1) + spaced.group(2)) in (12, 14, 18, 28, 40)):
+                    value = float(spaced.group(1) + spaced.group(2))
                 if 0 < value <= 40:
                     return value
     return None
@@ -1151,7 +1660,7 @@ def _case_ids_as_description(desc, has_case_id_column):
     return ",".join(ids) if ids else None
 
 
-def _clean_item_description(desc, serial):
+def _clean_item_description(desc, serial, as_printed=False):
     """Strip OCR noise from an item's own description: a leading echo of
     this row's serial number ('1. ', '2 ') - matched against the row's
     actual SI so a genuine leading measurement ('18.5" TFT...') is never
@@ -1166,6 +1675,9 @@ def _clean_item_description(desc, serial):
     if m:
         desc = desc[:m.start()]
     desc = re.sub(r"\s*\d{1,2}(?:\.\d+)?\s*%\s*$", "", desc)
+    if as_printed:
+        # The PDF's own text: a closing "." or "," is what the vendor typed.
+        return desc.lstrip(" ,.-").rstrip()
     return desc.strip(" ,.-")
 
 
@@ -1297,6 +1809,26 @@ def build_invoice_json(result, pdf_path=""):
         fields.get("Consignee State Name", "")
     )
 
+    # The printed state can carry more than the state ("Jaipur.Rajasthan",
+    # "33-Tamil Nadu", "33"): keep just the state itself.
+    def _clean_state(name, code):
+        if not name:
+            return name, code
+        if name in STATE_CODES:
+            return STATE_CODES[name][0], code or name
+        found = _state_from_text(re.sub(r"[^A-Za-z]+", " ", name))
+        if not found:
+            # "TAMILNADU Stale": no space, then the next caption's text.
+            compact = re.sub(r"[^a-z]", "", name.lower())
+            found = next(((real, c) for low, (c, real) in _STATE_NAME_TO_CODE.items()
+                          if " " in low and compact.startswith(low.replace(" ", ""))), None)
+        return (found[0], code or found[1]) if found else (name, code)
+
+    seller_state_name, seller_state_code = _clean_state(seller_state_name, seller_state_code)
+    buyer_state_name, buyer_state_code = _clean_state(buyer_state_name, buyer_state_code)
+    consignee_state_name, consignee_state_code = _clean_state(
+        consignee_state_name, consignee_state_code)
+
     # State code fallback: the first 2 digits of a GSTIN are the state code.
     # Fill any state code/name the layout didn't print explicitly so the
     # downstream State / GST Order Address State / Location State Code columns
@@ -1312,9 +1844,16 @@ def build_invoice_json(result, pdf_path=""):
     if not consignee_state_code:
         consignee_state_code = _state_from_gstin(fields.get("Consignee GSTIN/UIN", ""))
 
-    seller_addr = fields.get("Seller Address", "")
-    buyer_addr = fields.get("Buyer Address", "")
-    consignee_addr = fields.get("Consignee Address", "")
+    # "JaipurRajasthan302019": keep a PIN glued to the word before it readable.
+    seller_addr, buyer_addr, consignee_addr = (
+        re.sub(r"(?<=[A-Za-z])(?=[1-9]\d{5}\b)", " ", fields.get(k, "") or "")
+        for k in ("Seller Address", "Buyer Address", "Consignee Address"))
+
+    # "X Limited (formerly known as Y Private / Limited)" above the street is
+    # the company's name, not its address.
+    seller_addr = re.sub(
+        r"(?is)^[^()]{0,120}\(\s*(?:formerly|previously|earlier|erstwhile)\b[^()]{0,200}\)\s*(?=\S)",
+        "", seller_addr)
 
     # A garbled buyer address line (OCR noise, not real words) is never
     # content worth keeping - treated as if nothing was read at all, so it
@@ -1389,11 +1928,21 @@ def build_invoice_json(result, pdf_path=""):
     if not buyer_state_name:
         buyer_state_name = STATE_CODES[buyer_state_code][0]
 
-    seller_a1, seller_a2 = _address_lines(
-        seller_addr, seller_state_name, fields.get("Seller Name", ""))
-    buyer_a1, buyer_a2 = _address_lines(
+    as_printed = bool(result.get("TextLayer") or result.get("PrintedAddress"))
+
+    def _party_lines(addr, state, party, from_image=False):
+        if as_printed and not from_image:
+            lines = _printed_address_lines(addr, state, party, has_city_field=True)
+            if any(lines):
+                return lines
+        return _address_lines(addr, state, party)
+
+    seller_a1, seller_a2 = _party_lines(
+        seller_addr, seller_state_name, fields.get("Seller Name", ""),
+        bool(result.get("LetterheadImage")))
+    buyer_a1, buyer_a2 = _party_lines(
         buyer_addr, buyer_state_name, fields.get("Buyer Name", ""))
-    consignee_a1, consignee_a2 = _address_lines(
+    consignee_a1, consignee_a2 = _party_lines(
         consignee_addr, consignee_state_name,
         fields.get("Consignee Name", "") or fields.get("Buyer Name", ""))
 
@@ -1526,7 +2075,10 @@ def build_invoice_json(result, pdf_path=""):
     # numbered per-item list, or a caption itself too OCR-garbled for the
     # anchor to recognize at all).
     gl_code_anchor = fields.get("GL Code", "").strip()
-    if gl_code_anchor and re.fullmatch(r"\d{3,}", gl_code_anchor):
+    gl_code_list = gl_code_lib.find_gl_code_list(result.get("Text", ""))
+    if gl_code_list:
+        gl_codes = gl_code_list
+    elif gl_code_anchor and re.fullmatch(r"\d{3,}", gl_code_anchor):
         gl_codes = [gl_code_anchor]
     else:
         gl_codes = gl_code_lib.find_gl_codes(result.get("Text", ""))
@@ -1683,7 +2235,8 @@ def build_invoice_json(result, pdf_path=""):
             # - prefer it over re-scanning the description for the same
             # thing, which would only find it if it happened to survive
             # into the text.
-            item_rate = it.get("ChargeRatePercent") or _rate_near(raw_desc, "") or 0
+            item_rate = (it.get("ChargeRatePercent") or it.get("TaxRatePercent")
+                         or _rate_near(raw_desc, "") or 0)
         else:
             # TaxRatePercent (see ocr_engine's is_gst3_breakdown) is this
             # exact item's own row-level CGST+SGST+IGST rate, read straight
@@ -1698,8 +2251,11 @@ def build_invoice_json(result, pdf_path=""):
         # (keyword="" matches every line - the description is what we're
         # scanning here, not a labelled tax-summary line.)
 
-        desc = _clean_item_description(raw_desc, serial)
-        case_desc = _case_ids_as_description(raw_desc, has_case_id_column)
+        desc = _clean_item_description(raw_desc, serial, bool(result.get("TextLayer")))
+        # "Pressure roller (LECS case id:INS/...)" names the part itself; only a
+        # row of a CASE ID column has nothing else to describe it.
+        case_desc = ("" if re.search(r"(?i)case\s*id", str(raw_desc or ""))
+                     else _case_ids_as_description(raw_desc, has_case_id_column))
         if case_desc:
             desc = case_desc
 
@@ -1732,6 +2288,7 @@ def build_invoice_json(result, pdf_path=""):
             "Document No.": "",
             "Type": "Charge (Item)" if is_charge else "Item",
             "_charge": is_charge,
+            "_summary_line": bool(it.get("summary_line")),
             "Line_No": serial * 10000,
             "PurchaseOrderNo": order_no.lower(),
             "Quantity": qty_n if qty_n is not None else "",
@@ -1910,6 +2467,10 @@ def build_invoice_json(result, pdf_path=""):
                             f"Goods {resolved_rate:g}%" if resolved_rate else ""
                         )
 
+    _add_unlisted_charge(items, result.get("Text", ""))
+    _tally_charge_tax(items, rate, result.get("Text", ""))
+    _tally_with_total(items, result.get("Text", ""))
+
     # Consignee / Ship-to falls back to Buyer / Bill-to when the PDF has no
     # separate consignee block (item 12).
     buyer_name_v = fields.get("Buyer Name", "")
@@ -1936,6 +2497,29 @@ def build_invoice_json(result, pdf_path=""):
         consignee_pin = consignee_pin or buyer_pin
         if not consignee_city:
             consignee_city = _city(buyer_addr, buyer_state_name)
+    # With no PIN and no known city, _city() falls back to the block's last
+    # word, which can be unrelated text printed below the address (a meter
+    # reading's "Normal"). If that word isn't in the address itself, use the
+    # city of a utility bill's own "Circle" row, else leave it blank.
+    def _checked_city(city, line1, line2):
+        if not city or city.lower() in _KNOWN_CITIES or city.lower() in f"{line1} {line2}".lower():
+            return city
+        circle = re.search(r"^\W*circle\b\W*([A-Za-z]+)", result.get("Text", ""),
+                           re.IGNORECASE | re.MULTILINE)
+        circle = circle.group(1) if circle else ""
+        return circle.capitalize() if circle.lower() in _KNOWN_CITIES else ""
+
+    consignee_city = _checked_city(consignee_city, consignee_a1, consignee_a2)
+    buyer_city = _checked_city(_city(buyer_addr, buyer_state_name), buyer_a1, buyer_a2)
+    seller_city = _checked_city(
+        _city(registered_office or seller_addr, seller_state_name), seller_a1, seller_a2)
+    if seller_city.lower() not in _KNOWN_CITIES - _KNOWN_AREAS:
+        # "Mission Road,Bangalore", "BHUBANESWAR, Dist-khurda": a city known by
+        # name in the address wins over the word that merely ends it.
+        printed = [w for w in re.findall(r"[A-Za-z]{4,}", f"{seller_a1} {seller_a2}".lower())
+                   if w in _KNOWN_CITIES - _KNOWN_AREAS and w != "nagar"]
+        if printed:
+            seller_city = printed[-1].capitalize()
     # A Ship-to block that states nothing but a city (its street lines were
     # lost or never printed there, e.g. "CHENNAI / 600017 Tamil Nadu") says
     # nothing about WHERE - the Bill-to block's full address is the better
@@ -1978,6 +2562,9 @@ def build_invoice_json(result, pdf_path=""):
         telecom_statement.find_statement_seller_name(result.get("Text", ""))
         or fields.get("Seller Name", "")
     )
+    doc_text = result.get("Text", "")
+    seller_name_v, buyer_name_v, consignee_name_v = (
+        _tidy_name(n, doc_text) for n in (seller_name_v, buyer_name_v, consignee_name_v))
 
     data = {
         "invoice_no": invoice_no_v,
@@ -1997,6 +2584,7 @@ def build_invoice_json(result, pdf_path=""):
         "payment_terms_code": fields.get("Mode/Terms of Payment", ""),
         "seller_pincode": seller_pin,
         "Pay_to_Post_Code": seller_pin,
+        "Pay_to_City": seller_city,
         "buyer_pincode": buyer_pin,
         "Ship_to_Post_Code": consignee_pin,
         "pincode": seller_pin,
@@ -2018,6 +2606,7 @@ def build_invoice_json(result, pdf_path=""):
         "Pay_to_Name": seller_name_v,
         "Due_Date": "",
         "consignee_city": consignee_city,
+        "buyer_city": buyer_city,
         "buyer_state_GST_code": buyer_state_code,
         "seller_state_GST_code": seller_state_code,
         "buyer_state_short": buyer_short,

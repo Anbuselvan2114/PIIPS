@@ -243,6 +243,33 @@ class ProcessingJob:
             }
 
 
+def _fill_missing_address(data, company_addresses):
+    """Ship-to address for an EXPENSES invoice that prints none: the
+    configured address of our company's GSTIN and PIN code, else the company's
+    name. Without a PIN on the invoice the GSTIN alone decides only when it has
+    a single office - which of several is meant is never guessed.
+    Where it came from is kept for the Fields screen."""
+    if str(data.get("buyer_address1") or "").strip():
+        return
+    gstin = str(data.get("buyer_gstin") or data.get("consignee_gstin") or "").strip().upper()
+    pin = re.sub(r"\D", "", str(data.get("buyer_pincode") or data.get("Ship_to_Post_Code") or ""))
+    offices = (company_addresses or {}).get(gstin) or []
+    if pin:
+        offices = [o for o in offices if str(o.get("pincode") or "") == pin]
+    own = offices[0] if len(offices) == 1 else {}
+    name = str(data.get("buyer_name") or "").strip()
+    if own.get("address1"):
+        data["buyer_address1"] = own["address1"]
+        data["buyer_address2"] = own.get("address2", "")
+        data["buyer_city"] = own.get("city", "")
+        data["buyer_pincode"] = own.get("pincode", "")
+        data["Ship_to_Address_Source"] = (
+            "GST No. + PIN (Configuration)" if pin else "GST No. (Configuration)")
+    elif name:
+        data["buyer_address1"] = name[:50].strip()
+        data["Ship_to_Address_Source"] = "Company Name"
+
+
 class JobManager:
 
     def __init__(self):
@@ -600,6 +627,12 @@ class JobManager:
 
                     else:
 
+                        if ocr_result.get("ScanNotClear"):
+                            raise ValueError(
+                                "Scan is not clear. Please scan the invoice "
+                                "again and upload it."
+                            )
+
                         # Predict against trained formats (matched once per
                         # file, off its primary/first invoice — a PDF with
                         # multiple invoices is assumed to be one vendor).
@@ -695,10 +728,20 @@ class JobManager:
                             }
 
                             # Already saved (any batch) - matched by
-                            # (Invoice No., Buyer's Order No.) together, not
-                            # the PDF's filename and not the invoice number
-                            # alone (the same invoice number can
-                            # coincidentally recur against a different PO).
+                            # (Invoice No., vendor/format, Buyer's Order No.)
+                            # together, not the PDF's filename and not the
+                            # invoice number alone: the same bill/invoice
+                            # number must not repeat for the SAME vendor, but
+                            # a different vendor (or the same vendor against
+                            # a different PO) can legitimately reuse it.
+                            # fmt_name stands in for "vendor" here - format
+                            # detection is keyed on seller GSTIN, so one
+                            # format = one vendor in practice - which matters
+                            # most for SERVICE/EXPENSES, whose buyer_order_no
+                            # is always forced blank above, so without the
+                            # format component their match key would collapse
+                            # to InvoiceNo alone and wrongly collide across
+                            # vendors.
                             # Given a real tracker row like every other
                             # outcome (not silently skipped with none at
                             # all) so it's visible/counted on the
@@ -722,13 +765,24 @@ class JobManager:
                             # instead of being parked as DUPLICATE.
                             match_key = (
                                 inv_no,
+                                str(fmt_name or "").strip().lower(),
                                 str(data.get("buyer_order_no") or "").strip().lower(),
                             )
-                            if match_key in invoice_map:
-                                existing = invoice_map[match_key]
+                            # Saved before its template was trained, so it
+                            # has no format: re-uploading that same file
+                            # must still update it, not add a second record.
+                            untrained_key = (inv_no, "", match_key[2])
+                            lookup_key = match_key
+                            if (match_key not in invoice_map
+                                    and (invoice_map.get(untrained_key) or {}).get("reprocessable")
+                                    and (invoice_map[untrained_key].get("filename") or "").lower()
+                                    == filename.lower()):
+                                lookup_key = untrained_key
+                            if lookup_key in invoice_map:
+                                existing = invoice_map[lookup_key]
                                 if existing.get("reprocessable") and existing.get("header_id"):
                                     ctx["_reprocess_into_header_id"] = existing["header_id"]
-                                    del invoice_map[match_key]
+                                    del invoice_map[lookup_key]
                                 else:
                                     verdict = {
                                         "status": "DUPLICATE", "is_active": False,
@@ -768,7 +822,9 @@ class JobManager:
                             # that's already trained.
                             no_real_items = (
                                 invoice_type == "PART"
-                                and not any(not it.get("_charge") for it in data.get("items", []))
+                                and not any(
+                                    not it.get("_charge") and not it.get("_summary_line")
+                                    for it in data.get("items", []))
                             ) or (
                                 invoice_type == "EXPENSES"
                                 and not data.get("items")
@@ -786,8 +842,8 @@ class JobManager:
                             # misleading "needs training".
                             if fmt_name is not None and not inv_no and data.get("_is_scanned"):
                                 raise ValueError(
-                                    "Vendor Invoice No. could not be read from this scan "
-                                    "(the format itself is already trained) — unsupported."
+                                    "Scan is not clear - the invoice number could not be "
+                                    "read. Please scan the invoice again and upload it."
                                 )
                             if fmt_name is None or not inv_no or no_real_items:
                                 # Either the format itself is unrecognized,
@@ -901,18 +957,12 @@ class JobManager:
                                 # out an already-correct value instead of
                                 # fixing a wrong one.
                                 if invoice_type == "EXPENSES":
+                                    _fill_missing_address(
+                                        data, config_store.load_config().get("company_addresses"))
                                     data["consignee_name"] = data.get("buyer_name", "")
                                     data["consignee_address1"] = data.get("buyer_address1", "")
                                     data["consignee_address2"] = data.get("buyer_address2", "")
-                                    # No separate "buyer_city" field exists
-                                    # to copy from (city is only ever
-                                    # derived FROM an address, and that
-                                    # derivation is invoice_schema.py's own
-                                    # internal helper, not available here) -
-                                    # blanked rather than left as whatever
-                                    # unreliable text was read, consistent
-                                    # with every other field overridden here.
-                                    data["consignee_city"] = ""
+                                    data["consignee_city"] = data.get("buyer_city", "")
                                     data["Ship_to_Post_Code"] = data.get("buyer_pincode", "")
                                     # "Location GST Reg. No." (the ONLY
                                     # column mapped to buyer_gstin - see
@@ -1030,6 +1080,8 @@ class JobManager:
                             moved_to = config_store.move_pdf_to_status(
                                 filename, "UNSUPPORTED", src_path=src_path
                             )
+                            if moved_to:
+                                config_store.save_unsupported_reason(filename, exc)
                         except Exception:  # noqa: BLE001 - file move is best-effort
                             traceback.print_exc()
 
@@ -1516,9 +1568,9 @@ class JobManager:
             # Entry (database.invoices_vendor_code_missing), just found by
             # the blank column now instead of a dedicated status name:
             #   - all mandatory Header/Line/Reservation fields filled ->
-            #     READY TO LOAD, regardless of what Service First said
-            #     (PENDING IN SF / DATA MISMATCH verdicts are provisional,
-            #     not final, until the data itself is checked).
+            #     READY TO LOAD, unless Service First's own answer failed a
+            #     check (DATA MISMATCH verdict on a PART invoice), which is
+            #     final; a PENDING IN SF verdict is only provisional.
             #   - a mandatory field whose source is the PDF itself (not
             #     Service First/System/Template) is missing on a born-
             #     digital page -> NEW TEMPLATE, not DATA MISMATCH: the
@@ -1611,6 +1663,12 @@ class JobManager:
                     # generic message when nothing more specific was set.
                     if not matched[i].get("reason"):
                         matched[i]["reason"] = "Missing required field(s): " + ", ".join(missing_names)
+                elif (matched[i].get("_invoice_type") not in ("SERVICE", "EXPENSES")
+                        and tracker["statuses"][i] == "DATA MISMATCH"):
+                    # Every field is filled, but Service First's own answer
+                    # is wrong for this invoice (see service_api.
+                    # evaluate_invoice) - keep its verdict and its reason.
+                    tracker["isactives"][i] = False
                 else:
                     tracker["statuses"][i] = "READY TO LOAD"
                     tracker["isactives"][i] = True

@@ -8,6 +8,7 @@ rest of this codebase's preference for no unnecessary dependencies.
 """
 
 import base64
+import html
 import os
 import smtplib
 from email.mime.multipart import MIMEMultipart
@@ -137,6 +138,9 @@ def _shell(accent, heading, body_html, footer_note=""):
 
 
 def _password_chip(password):
+    # Temporary passwords may contain < > &: unescaped, the mail shows a
+    # different password from the one that was set.
+    password = html.escape(password or "")
     return f"""\
 <table role="presentation" cellpadding="0" cellspacing="0" style="margin:18px 0;width:100%;">
   <tr>
@@ -175,6 +179,7 @@ def _button(label, url):
 
 
 def welcome_email_html(username, password, login_url="", user_type=""):
+    username, user_type = html.escape(username or ""), html.escape(user_type or "")
     type_row = f"""\
   <tr><td style="color:#64748b;font-size:13px;padding-bottom:2px;padding-top:10px;">Account type</td></tr>
   <tr><td style="font-weight:700;color:#0f172a;font-size:15px;">{user_type}</td></tr>
@@ -194,6 +199,7 @@ below - you'll be asked to set your own password the first time you log in.
 
 
 def password_reset_email_html(username, password, login_url=""):
+    username = html.escape(username or "")
     body = f"""\
 A new temporary password has been generated for your PIIPS account
 (<b>{username}</b>). Sign in with it below - you'll be asked to set your
@@ -208,6 +214,7 @@ own password the first time you log in.
 
 
 def deactivation_email_html(username, login_url=""):
+    username = html.escape(username or "")
     body = f"""\
 Your PIIPS account (<b>{username}</b>) has been <b style="color:#dc2626;">deactivated</b>
 by an administrator. You will not be able to sign in until it is reactivated.
@@ -219,6 +226,7 @@ by an administrator. You will not be able to sign in until it is reactivated.
 
 
 def activation_email_html(username, login_url=""):
+    username = html.escape(username or "")
     body = f"""\
 Your PIIPS account (<b>{username}</b>) has been <b style="color:#16a34a;">reactivated</b>.
 You can sign in again.

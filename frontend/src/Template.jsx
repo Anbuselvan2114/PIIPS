@@ -141,10 +141,10 @@ function TemplateEdit({ data, sources, editKey, user, onBack }) {
   const [invoiceType, setInvoiceType] = useState(editKey ? editKey.split("\\")[1] : (invoiceTypes || [])[0] || "");
   const [name, setName] = useState(editKey ? editKey.split("\\").slice(2).join("\\") : "");
   const [poFormat, setPoFormat] = useState(existing?.PO_Number_Format || "");
-  // Default when creating a new template: PART/SERVICE start not allowed,
-  // EXPENSES starts allowed. A Super Admin can still check/uncheck it
-  // either way - these are just sensible starting points, not a lock.
-  const defaultAllowScanned = (it) => it === "EXPENSES";
+  // Default when creating a new template, every invoice type: unchecked.
+  // A Super Admin can still turn it on per template - this is just the
+  // starting point, not a lock.
+  const defaultAllowScanned = () => false;
   const [allowScannedPdfs, setAllowScannedPdfs] = useState(
     editKey ? !!existing?.AllowScannedPdfs : defaultAllowScanned(invoiceType)
   );

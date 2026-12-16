@@ -27,6 +27,7 @@ except Exception:  # noqa: BLE001 - fall back to OCR-only if unavailable
     fitz = None
 
 import anchor_extract
+import config_store
 
 # Rasterisation DPI used for OCR; the text-layer fast path scales PDF point
 # coordinates (72 dpi) to the same pixel space so all downstream thresholds
@@ -98,10 +99,23 @@ def _has_corrupted_numeric_fields(page):
         for nxt in lines[i + 1:]:
             if not nxt or anchor_extract._is_label(nxt):
                 continue
-            if not re.search(r"\d", nxt):
+            if re.fullmatch(r"[\s:.,\-|/]+", nxt):
+                continue              # a lone separator, not a value
+            if not re.search(r"\d", nxt) and _looks_like_symbol_noise(nxt):
                 return True
             break
     return False
+
+
+def _looks_like_symbol_noise(value):
+    """True for text no reader could make sense of - control/private-use
+    characters, or symbols with no word in them ('! "', '!(\\x1f\\x05'). Real
+    words ("TIRUPATI COURIER" in the next cell, "External doc. No.") only
+    mean the field's own value is printed elsewhere or left blank."""
+    if any((ord(c) < 32 and c not in "\t\r\n") or 0xE000 <= ord(c) < 0xF900
+           or c == "\ufffd" for c in value):
+        return True
+    return not re.search(r"[A-Za-z]{2,}", value)
 
 
 # ---- Photographed-page detection ------------------------------------------
@@ -184,6 +198,98 @@ def _looks_like_blurry_page(image):
     return cv2.Laplacian(gray, cv2.CV_64F).var() < _BLUR_VARIANCE_MIN
 
 
+# Share of a scan's text boxes read below 0.80 confidence. Clean scans of
+# the sample set stay at 0-5% (51 scans measured 2026-12-15); the poor ones,
+# where a letter of the invoice number or whole address lines were misread,
+# were at 8-31%.
+_UNCLEAR_LOW_CONFIDENCE_SHARE = 0.06
+
+
+# Words that make a digit-free row part of an item table's own heading.
+_CAPTION_WORDS = {
+    "description", "particulars", "goods", "services", "service", "item", "items",
+    "product", "hsn", "sac", "qty", "quantity", "rate", "price", "unit", "uom",
+    "amount", "amt", "value", "taxable", "tax", "gst", "cgst", "sgst", "igst",
+    "total", "disc", "discount", "per", "sl", "sr", "no", "code",
+}
+
+
+def _join_wrapped_hsn(items, rows):
+    """An HSN/SAC code has 4, 6 or 8 digits. One of 5 or 7 digits whose
+    missing digit sits alone right below it was wrapped inside a narrow
+    column ("9617001" / "2" -> "96170012")."""
+    for item in items:
+        hsn = str(item.get("HSN") or "")
+        if not re.fullmatch(r"\d{5}|\d{7}", hsn):
+            continue
+        for row, below in zip(rows, rows[1:]):
+            top = next((w for w in row if w["text"].strip() == hsn), None)
+            if top is None:
+                continue
+            tail = [w for w in below if re.fullmatch(r"\d", w["text"].strip())
+                    and abs(w["x"] - top["x"]) <= 60]
+            if len(tail) == 1:
+                item["HSN"] = hsn + tail[0]["text"].strip()
+            break
+
+
+def _repair_short_hsn(items, tax_summary):
+    """A 5 or 7 digit HSN/SAC lost one digit to the scan ("98525"). Restored
+    only when exactly one complete code printed elsewhere on the same invoice
+    is that code plus one digit."""
+    known = {str(x.get("HSN") or "").strip() for x in list(items) + list(tax_summary or [])}
+    known = {h for h in known if re.fullmatch(r"\d{6}|\d{8}", h)}
+    for item in items:
+        hsn = str(item.get("HSN") or "")
+        if re.fullmatch(r"\d{5}|\d{7}", hsn):
+            full = [k for k in known if len(k) == len(hsn) + 1
+                    and any(k[:i] + k[i + 1:] == hsn for i in range(len(k)))]
+            if len(full) == 1:
+                item["HSN"] = full[0]
+
+
+# "SAC Code : 9985", "HSN/SAC Code: 998739": one code for the whole invoice.
+_INVOICE_HSN_RE = re.compile(
+    r"\b(?:HSN\s*/\s*SAC|SAC\s*/\s*HSN|HSN|SAC)\s*(?:Code|No)\b\.?\s*[:\-]+\s*"
+    r"(\d{8}|\d{6}|\d{4})(?!\d)", re.IGNORECASE)
+
+
+def _apply_invoice_hsn(items, text):
+    """Give every line the HSN/SAC code the invoice prints once for itself,
+    when no line has a code of its own and only one such code is printed."""
+    codes = set(_INVOICE_HSN_RE.findall(text or ""))
+    if len(codes) == 1 and not any(str(i.get("HSN") or "").strip() for i in items):
+        code = codes.pop()
+        for item in items:
+            if not item.get("charge"):
+                item["HSN"] = code
+
+
+# A handwritten G/L code beside the Amount column read as part of the amount:
+# "62,013.5440401013", "31,006.772)40402003".
+_AMOUNT_PLUS_CODE_RE = re.compile(r"^(\d[\d,]*\.\d{2})\s*(?:\d\s*[).]\s*)?\d{7,10}$")
+
+
+def _split_handwriting_off_amounts(boxes):
+    for b in boxes or []:
+        m = _AMOUNT_PLUS_CODE_RE.match((b.get("text") or "").strip())
+        if m:
+            b["text"] = m.group(1)
+
+
+def _scan_not_clear(result):
+    """True when a scan is too poor to trust: an unusual share of its text
+    was read with low confidence. What WAS read is no proof of quality - a
+    poor scan gives a complete but wrong invoice number ("R/2627/07461" for
+    "RJ/2627/07461"). A clear scan of an untrained layout has normal
+    confidence and still goes to NEW TEMPLATE."""
+    scores = [b["confidence"] for page in result["Pages"] for b in page.get("Boxes") or []
+              if b.get("confidence") is not None]
+    if not scores:
+        return False
+    return sum(sc < 0.80 for sc in scores) / len(scores) >= _UNCLEAR_LOW_CONFIDENCE_SHARE
+
+
 # Calibrated against a real survey of ~2,900 OCR'd text boxes across the
 # trained-format sample corpus: ~2.6% read below 0.80 confidence, ~1.1%
 # below 0.70. A genuinely garbled line found during testing ("Service
@@ -243,8 +349,21 @@ _LOW_CONFIDENCE_RETRY_ACCEPT_MIN = 0.85
 # bar "|"/"I" and "8"/"B" were each held to.
 _INVOICE_NO_CANON = str.maketrans({
     "|": "I", "8": "B", "1": "I", "L": "I",
-    "2": "Z", "6": "G",
+    "2": "Z", "6": "G", "0": "O",
 })
+
+
+def _plausible_invoice_no(text):
+    """True when `text` has enough real alphanumeric content to trust as a
+    page's own genuine "Invoice No." reading for invoice-grouping purposes -
+    a badly garbled scan can collapse an entire invoice number down to a
+    single stray punctuation mark (e.g. ";" captured out of "BILLNO; P012"),
+    which would otherwise look like a real, differing value on the very
+    next page and wrongly split one genuine multi-page invoice into
+    phantom ones (see its use in read_pdf's page-grouping loop).
+    Sample: _plausible_invoice_no(';') -> False
+    Sample: _plausible_invoice_no('P012') -> True"""
+    return len(re.sub(r"[^A-Za-z0-9]", "", text)) >= 2
 
 
 def _invoice_no_differs(a, b):
@@ -339,8 +458,12 @@ _DATE_LIKE_RE = re.compile(r"^\d{1,4}[/-]\d{1,2}[/-]\d{1,4}$")
 
 
 def _norm_gstin(value):
-    """Uppercase, alphanumerics only — for comparing GSTIN values."""
-    return re.sub(r"[^A-Z0-9]", "", (value or "").upper())
+    """Uppercase, alphanumerics only, with look-alike characters folded —
+    for comparing GSTIN values only, never for storing one. The same number
+    read as "...CIZP" on one line and "...C1ZP" on another must compare equal,
+    or the buyer's GSTIN gets accepted as the seller's."""
+    return re.sub(r"[^A-Z0-9]", "", (value or "").upper()).translate(
+        str.maketrans("IOSBZ", "10582"))
 
 
 # "Serial Number:XXXX", "Serial No.: XXXX", "S/N: XXXX", "Sr. No: XXXX" - the
@@ -352,6 +475,9 @@ _SERIAL_NO_RE = re.compile(
     # ...and any further serials of the same list ("S/N: A1B2C3 / D4E5F6, ..."):
     # unspaced UPPERCASE alphanumerics of 6+ chars that contain a digit.
     r"(?:[\s,/&]+(?-i:(?=[A-Z0-9\-]*\d)[A-Z0-9][A-Z0-9\-]{5,})(?![A-Za-z0-9\-]))*"
+    # ...and the vendor's own stock tag in brackets right after the serial
+    # ("S0N3CY4B (HDD-66284)").
+    r"(?:\s*\((?-i:[A-Z]{2,6})-\d{4,}\))?"
 )
 
 
@@ -452,6 +578,18 @@ _VALIDITY_TILL_RE = re.compile(r"(?i)[-\s]*(?:P\.?O\.?\s*)?valid(?:ity)?\s+till\
 # item's genuine product name.
 _CLIENT_NAME_PRESENT_RE = re.compile(r"(?i)CLIENT\s+NAME")
 _LEADING_REF_DATE_RE = re.compile(r"^\s*\S+/\S+\s+\d{1,2}/\d{1,2}/\d{4}\s*")
+# A "Stay Date"/similar date column with no gap before its own row's
+# Description text can OCR its day+month+year as one glued token with the
+# leading day split off separately ("24 Nov 2026" -> "24" + "NoV2026", a
+# travel/booking invoice's own check-in/stay date, e.g. TRAVEL PLUS) -
+# never a genuine product/service name, so it's excluded from Description
+# wherever it lands, regardless of which (if any) column it's nearest to.
+# Case-insensitive and tolerant of a stray capital mid-word (OCR case
+# noise, "NoV" for "Nov") since the month abbreviation is matched as a
+# whole, case-folded unit.
+_MONTH_YEAR_FRAGMENT_RE = re.compile(
+    r"(?i)^\d{0,2}(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\d{4}$"
+)
 _CLIENT_NAME_ONWARD_RE = re.compile(r"(?i)CLIENT\s+NAME.*$", re.DOTALL)
 _TRAILING_ASSET_TAG_RE = re.compile(r"\s+[A-Z0-9]{5,10}\s*$")
 
@@ -539,6 +677,19 @@ def _is_pure_wrapper_page(page_text):
     if not page_text:
         return False
     return bool(_PURE_WRAPPER_RE.search(page_text))
+
+
+def _digits_belong_to_text(words, idx, value_cols):
+    """True when the leading digits of a wrapped description row are part of
+    its text: printed joined to the next word ("126NW") or one normal space
+    before it - not standing alone in another column ("4 |    3CQ60103NS")."""
+    w = words[idx] if idx < len(words) else None
+    if w is None:
+        return False
+    if "glue" in w or not re.fullmatch(r"\d{1,3}[.)]?", w["text"].strip()):
+        return True
+    nxt = words[idx + 1] if idx + 1 < len(words) else None
+    return nxt is not None and 0 <= nxt["x"] - w.get("right", w["x"]) <= 30
 
 
 class OCREngine:
@@ -1031,6 +1182,40 @@ class OCREngine:
         retry_boxes = self.normalize_result(retry_result)
         return retry_boxes[0] if len(retry_boxes) == 1 else None
 
+    def _reread_skipped_hsn(self, image, items, table_rows):
+        """On a scan, OCR can skip one line's printed HSN/SAC cell entirely.
+        When other lines have theirs, the cell's place is known - the same
+        column, on this line's own row - so just that cell is read again,
+        enlarged. Accepted only as a clean, complete code."""
+        def find(test):
+            return next(((row, w) for row in table_rows for w in row if test(w)), (None, None))
+
+        for item in items:
+            desc = re.sub(r"\W", "", str(item.get("Description") or "")).lower()
+            if item.get("HSN") or item.get("charge") or len(desc) < 4:
+                continue
+            ref = None
+            for other in items:
+                hsn = str(other.get("HSN") or "")
+                if re.fullmatch(r"\d{4}|\d{6}|\d{8}", hsn):
+                    ref = find(lambda w: w["text"].strip() == hsn)[1]
+                    if ref:
+                        break
+            if not ref:
+                return
+            row, _ = find(lambda w: len(re.sub(r"\W", "", w["text"])) >= 4 and
+                          desc.startswith(re.sub(r"\W", "", w["text"]).lower()))
+            # Something is already printed in that column: nothing was skipped.
+            if not row or any(w["x"] < ref["right"] and w["right"] > ref["x"] for w in row):
+                continue
+            top, bottom = min(w["top"] for w in row), max(w["bottom"] for w in row)
+            got = self._zoom_crop_reread(
+                image, dict(ref, top=top, bottom=bottom, y=top, text="", confidence=0))
+            code = re.sub(r"\s", "", got["text"]) if got else ""
+            if (re.fullmatch(r"\d{4}|\d{6}|\d{8}", code)
+                    and got["confidence"] >= _LOW_CONFIDENCE_RETRY_ACCEPT_MIN):
+                item["HSN"] = code
+
     def _retry_low_confidence_boxes(self, image, boxes):
         """A second, closer look at the few boxes PaddleOCR itself flagged
         as unclear (confidence below _LOW_CONFIDENCE_RETRY_THRESHOLD) - see
@@ -1189,6 +1374,7 @@ class OCREngine:
                 )
 
                 boxes = self._retry_low_confidence_boxes(image, boxes)
+                _split_handwriting_off_amounts(boxes)
 
             self._report(0.55)      # text/OCR boxes in hand
 
@@ -1379,6 +1565,8 @@ class OCREngine:
                 print("==============================")
                 # Clean OCR table rows first
 
+                raw_table_rows = table_rows
+
                 table_rows = self.clean_table_rows(
                     table_rows
                 )
@@ -1388,9 +1576,22 @@ class OCREngine:
 
                     table_rows,
 
-                    columns
+                    columns,
+
+                    raw_table_rows=raw_table_rows
 
                 )
+                _join_wrapped_hsn(items, table_rows)
+                if image is not None:
+                    self._reread_skipped_hsn(image, items, table_rows)
+
+            if not items:
+
+                fallback_items = self._extract_repeated_total_item(rows)
+
+                if fallback_items:
+
+                    items = fallback_items
 
 
             # -----------------------------------------
@@ -1791,7 +1992,9 @@ class OCREngine:
                             # ahead of the real text rows, so it flows into
                             # Seller Name/Address detection exactly like an
                             # ordinary letterhead's first lines would.
-                            boxes = self._header_image_boxes(page, boxes) + boxes
+                            header = self._header_image_boxes(page, boxes)
+                            self._letterhead_image = self._letterhead_image or bool(header)
+                            boxes = header + boxes
                             inputs.append((boxes, None, False))   # fast path
                         elif not is_broken_font and not page.get_images(full=True):
                             # A scan/photocopy always carries its content as
@@ -1835,6 +2038,7 @@ class OCREngine:
         if progress:
             progress(0.02)
 
+        self._letterhead_image = False
         page_inputs = self._page_inputs(pdf_path)
         if progress:
             progress(0.15)
@@ -1864,6 +2068,12 @@ class OCREngine:
         rasterised = [image for _boxes, image, is_broken_font in page_inputs
                       if image is not None and not is_broken_font]
         if rasterised:
+            if not allow_scanned:
+                raise ValueError(
+                    "Scanned PDF is not allowed for this template. Turn on "
+                    "\"Allow scanned/photocopied PDFs\" in the Template screen, "
+                    "or upload the original PDF."
+                )
             photo_count = sum(1 for image in rasterised if _looks_like_photo_page(image))
             if photo_count * 2 > len(rasterised):
                 raise ValueError(
@@ -1874,13 +2084,8 @@ class OCREngine:
             blurry_count = sum(1 for image in rasterised if _looks_like_blurry_page(image))
             if blurry_count * 2 > len(rasterised):
                 raise ValueError(
-                    "Document looks too blurry/shaky to read reliably "
-                    "(low edge sharpness) — unsupported."
-                )
-            if not allow_scanned:
-                raise ValueError(
-                    "Document is a scanned or photocopied PDF, not an original "
-                    "born-digital PDF (no embedded text layer) — unsupported."
+                    "Scan is not clear. Please scan the invoice again and "
+                    "upload it."
                 )
 
         if progress:
@@ -2058,13 +2263,18 @@ class OCREngine:
                     group["text"].append(page["Text"])
                 continue
 
-            if page_invoice_no:
+            if page_invoice_no and _plausible_invoice_no(page_invoice_no):
                 # Kept immediately for the SYNCHRONOUS "does this NEXT page
                 # open a new group" comparison just above, which needs
                 # some representative value before every page is even
                 # seen yet - the group's own FINAL invoice_no is resolved
                 # from every page's vote (see _resolve_consensus_value)
-                # once the whole file has been read, below.
+                # once the whole file has been read, below. A reading with
+                # no real alphanumeric content (see _plausible_invoice_no)
+                # is never trusted here at all - letting it seed the
+                # group's invoice_no would wrongly flag the NEXT page's
+                # genuine reading as "differs" and split one real invoice
+                # into phantom ones.
                 if not group["invoice_no"]:
                     group["invoice_no"] = page_invoice_no
                 group["invoice_no_votes"].append(page_invoice_no)
@@ -2136,6 +2346,21 @@ class OCREngine:
             progress(0.97)
 
         result["Invoices"] = [self._merge_group(g) for g in groups]
+        # True when nothing was read from a picture: every character is the
+        # PDF's own text, so it can be kept exactly as printed.
+        text_layer = bool(page_inputs) and all(
+            image is None for _boxes, image, _bad in page_inputs)
+        for inv in result["Invoices"]:
+            inv["TextLayer"] = text_layer
+            inv["LetterheadImage"] = self._letterhead_image
+            # A digital page whose font cannot be read is rendered sharp, so
+            # its address lines are as reliable as printed text.
+            inv["PrintedAddress"] = bool(page_inputs) and all(
+                image is None or bad for _boxes, image, bad in page_inputs)
+
+        # Acted on by processor.py for uploads only - training still needs
+        # to read such a file to learn its layout.
+        result["ScanNotClear"] = bool(rasterised) and _scan_not_clear(result)
 
         # Back-compat top-level aliases: single-invoice consumers (format
         # training/matching, anything reading Fields/Items/Text/TaxSummary
@@ -2183,6 +2408,9 @@ class OCREngine:
             "Invoice No.", "Vendor Code",
         }
 
+        _repair_short_hsn(group["items"], group["tax"])
+        _apply_invoice_hsn(group["items"], text)
+
         merged_fields = {}
         # Every page's own reading of a single-value field is kept as a
         # vote, not just the first page's - see _resolve_consensus_value's
@@ -2199,6 +2427,10 @@ class OCREngine:
                     continue
                 if key not in merged_fields:
                     merged_fields[key] = value
+                elif key in ("Seller Address", "Buyer Address", "Consignee Address"):
+                    # Later pages only reprint the letterhead or carry
+                    # unrelated text (bank details, terms) in its place.
+                    continue
                 elif value not in merged_fields[key] and not _is_near_duplicate(
                     value, merged_fields[key]
                 ):
@@ -2207,6 +2439,15 @@ class OCREngine:
 
         for key, votes in single_value_votes.items():
             merged_fields[key] = _resolve_consensus_value(votes)
+
+        # "TOPRECISION TECHSERVE ...": a "TO" salutation glued to the name.
+        # Only removed when the document also prints the name without it.
+        buyer = re.sub(r"[\s,(]+$", "", merged_fields.get("Buyer Name") or "")
+        if buyer:
+            merged_fields["Buyer Name"] = buyer
+            if (re.match(r"TO[A-Z]{3}", buyer)
+                    and re.search(r"(?<![A-Za-z])" + re.escape(buyer[2:]), text)):
+                merged_fields["Buyer Name"] = buyer[2:]
 
         # A multi-page invoice's own per-page party pass can misfire on ONE
         # page only (e.g. a short continuation/summary page with no textual
@@ -2223,6 +2464,22 @@ class OCREngine:
         # Mirrors the Seller-GSTIN-equals-Buyer's check just below, applied
         # generally to every GSTIN field instead of only Seller's.
         _GSTIN_FIELDS = ("Seller GSTIN/UIN", "Buyer GSTIN/UIN", "Consignee GSTIN/UIN")
+        # "PARTY GST NO" names the customer's own number. Pages can read it
+        # differently; the reading its check digit proves is the right one.
+        party = {
+            v for v in (anchor_extract._labelled_gstin(ln[m.start():])
+                        for ln in text.splitlines()
+                        for m in [re.search(r"(?i)party\W*gst", ln)] if m)
+            if v and anchor_extract._gstin_checksum_ok(v)
+        }
+        if len(party) == 1:
+            party = party.pop()
+            for key in _GSTIN_FIELDS[1:]:
+                value = merged_fields.get(key) or ""
+                if key == "Buyer GSTIN/UIN" or (value and party not in value):
+                    merged_fields[key] = party
+            if party in (merged_fields.get("Seller GSTIN/UIN") or ""):
+                merged_fields["Seller GSTIN/UIN"] = ""
         _raw_gstins = {k: merged_fields.get(k, "") for k in _GSTIN_FIELDS}
         for key in _GSTIN_FIELDS:
             value = _raw_gstins[key]
@@ -2261,6 +2518,13 @@ class OCREngine:
                 val = anchor_extract._gstin_from_text(line)
                 if val and val not in found:
                     found.append(val)
+            # "GSTNO29AMCPD3454D2ZE": labelled "GST NO", glued to its value.
+            # "PARTY GST NO" is the customer's own number, never the seller's.
+            for m in re.finditer(
+                    r"(PARTY\W*)?GST\W*NO\W*(\d{2}[A-Z]{5}\d{4}[A-Z][A-Z0-9])[Z2]([A-Z0-9])\b",
+                    (text or "").upper()):
+                if not m.group(1):
+                    found.append(f"{m.group(2)}Z{m.group(3)}")
             seller = next((g for g in found if _norm_gstin(g) not in already), None)
             if seller:
                 merged_fields["Seller GSTIN/UIN"] = seller
@@ -2680,7 +2944,16 @@ class OCREngine:
 
             "sgst",
 
-            "disc"
+            "disc",
+
+            # Some layouts' item-table header reads e.g. "...Total Courier
+            # CGST @9% SGST @9% Total" (THE PROFESSIONAL COURIERS) - "total"
+            # alongside the tax-breakdown words already above is still an
+            # unambiguous item-table header, just like any other word here;
+            # on its own it's far too common (every invoice's footer has a
+            # "Total"/"Grand Total" line) to add any signal, so it only ever
+            # matters combined with >=2 of the other, already-specific words.
+            "total"
 
         }
 
@@ -2725,6 +2998,33 @@ class OCREngine:
             if {"description", "amount"} <= matched:
 
                 table_start = index
+
+                break
+
+            # Same reasoning as the description+amount pair above, but for
+            # layouts that caption the item column "Particulars" instead of
+            # "Description" (e.g. MAYANITA, My Travel Hub's own rent/travel
+            # invoices: "S.No | Particulars | Amount") - "particular" isn't
+            # in TABLE_WORDS (too generic/common in disclaimer prose to
+            # safely count toward the >=3 threshold on its own), so it's
+            # checked directly against the row text rather than `matched`.
+            if "particular" in text and "amount" in matched:
+
+                table_start = index
+
+                break
+
+            # A travel/booking-style invoice (e.g. TRAVEL PLUS) captions its
+            # billing section "Billing details" as its own standalone row
+            # directly above the item table - useful precisely because its
+            # own header row can be too badly OCR-garbled to keyword-match
+            # at all ("SNc.Fortculurs SAC/HSH StoyDote S.lRute..." for "Sl
+            # No. Particulars SAC/HSN Stay Date S/I Rate..."). The table
+            # itself starts at the NEXT row (the garbled header), not this
+            # caption row.
+            if "billing details" in text and index + 1 < len(rows):
+
+                table_start = index + 1
 
                 break
 
@@ -2830,6 +3130,27 @@ class OCREngine:
             # payment/bank-details block - as bogus extra item rows.
             "total in words",
 
+            # Bare "In words:..." with no "Amount"/"Total" prefix at all
+            # (e.g. THE PROFESSIONAL COURIERS: "In words:Two Thousand Two
+            # Hundred One Rupees And Six Paise Only") - none of the three
+            # prefixed variants above match it, so without this the table
+            # swallows the courier's entire bank-details/signature footer
+            # as bogus item rows, losing the real item's own Amount
+            # (overwritten by whatever numberless row ends up last) in the
+            # process. Strictly more general than the three entries above,
+            # so it never changes where an already-correct file's table
+            # ends, only recovers the layouts that were never ending
+            # anywhere at all.
+            "in words",
+
+            # Some layouts caption it "Amount Words:-..." - "amount" and
+            # "words" with no "in" between them at all (e.g. MAYANITA) -
+            # neither "amount in words" nor the bare "in words" entry just
+            # above matches this phrasing, so without this the table still
+            # swallows that invoice's signature block into the last item's
+            # Description.
+            "amount words",
+
         ]
 
         # OCR sometimes drops the space inside a multi-word footer marker
@@ -2876,6 +3197,26 @@ class OCREngine:
 
                     break
 
+            # A row's own FIRST word being exactly "total" (e.g. TRAVEL
+            # PLUS: "Total 5185.44 0.00 0.00 5185.44 129.64 129.64 5444.72"
+            # right after the real item row) is the invoice's own grand-
+            # total summary line - a plain substring check (FOOTER_WORDS
+            # above) is deliberately NOT used for bare "total" anywhere in
+            # this function: it's too common inside a genuine item's own
+            # column header/description to safely end the table on sight
+            # wherever it appears. Requiring it to be the row's own
+            # leading word is far narrower - no genuine item description
+            # starts with the bare word "Total".
+            if not found and rows[index]:
+
+                first_word = rows[index][0]["text"].strip().lower()
+
+                if first_word == "total":
+
+                    table_end = index
+
+                    found = True
+
             if found:
 
                 break
@@ -2895,7 +3236,8 @@ class OCREngine:
     def extract_items(
             self,
             table_rows,
-            columns=None
+            columns=None,
+            raw_table_rows=None
     ):
 
         items = []
@@ -2957,7 +3299,8 @@ class OCREngine:
                      # with no values at all. "deliver charge" is a prefix
                      # of both "Deliver Charges" and "Delivery Charges", so
                      # one entry still covers both spellings.
-                     "deliver charge")
+                     "deliver charge",
+                     "transport charge", "transportation charge")
 
         # "continued"/"contd" is a multi-page invoice's own page-footer
         # marker ("continued ...", printed below the table on every page
@@ -3326,6 +3669,8 @@ class OCREngine:
                     continue
                 if is_glued_money_cluster(t):
                     continue
+                if _MONTH_YEAR_FRAGMENT_RE.match(t):
+                    continue
                 if value_cols:
                     col = min(value_cols, key=lambda c: abs(w["x"] - value_cols[c]))
                     if col in ("GST", "IGST"):
@@ -3352,7 +3697,22 @@ class OCREngine:
                     # every check below and leak into the description on
                     # a wrapped continuation row, the same bleed already
                     # fixed for a row's own first/primary line.
+                    # Exception: a line that starts left of the Description
+                    # heading and runs on past it is description text, even
+                    # when a "Warranty" heading further left is nearer to
+                    # where it starts (a centred "Description of Goods"
+                    # heading over left-aligned text). A real Warranty value
+                    # is short and stays inside its own column.
+                    desc_x = value_cols.get("Description")
+                    if (col == "Warranty" and desc_x is not None
+                            and w["x"] < desc_x < w.get("right", w["x"])):
+                        out.append((w, t))
+                        continue
                     if col in ("Discount", "Warranty"):
+                        continue
+                    if col == "RateIncl" and (
+                        is_number(t) or number_with_unit(t) is not None
+                    ):
                         continue
                     # A value that OCR glued to its own unit ("20.00 Nos",
                     # "398.31Nos") is still a leaked Quantity/Rate/Amount
@@ -3390,6 +3750,12 @@ class OCREngine:
                 prev_w = out[i - 1][0]
                 w, t = out[i]
                 gap = w["x"] - prev_w.get("right", prev_w["x"])
+                # A box split off its own leading digits has an artificial
+                # position; the gap as printed was recorded then.
+                glue = prev_w.get("glue")
+                if glue is not None:
+                    result += glue + t
+                    continue
                 result += t if gap <= 2 else " " + t
             return result.strip()
 
@@ -3407,7 +3773,7 @@ class OCREngine:
             key: columns[key]
             for key in ("SI", "Description", "HSN", "Quantity", "Rate",
                         "Per", "Amount", "Discount", "IGST", "GST", "Total",
-                        "Warranty")
+                        "Warranty", "RateIncl")
             if columns and key in columns
         }
 
@@ -3503,6 +3869,15 @@ class OCREngine:
                 sorted(r, key=lambda w: w.get("center_x", w["x"]))[0]["text"].strip(),
             )
             for r in table_rows[1:]
+        )
+
+        # Same, but a Quantity printed as the row's first figure ("01 | 1290.00 |
+        # 1290.00") is not a serial.
+        own_serials = any(
+            r and re.fullmatch(r"\d{1,3}[.)]?", r[0]["text"].strip())
+            and (not value_cols or min(
+                value_cols, key=lambda c: abs(r[0]["x"] - value_cols[c])) != "Quantity")
+            for r in (sorted(x, key=lambda w: w.get("center_x", w["x"])) for x in table_rows)
         )
 
         for row in table_rows:
@@ -3609,6 +3984,37 @@ class OCREngine:
                 hsn_m = re.search(r"hsn\s*/?\s*sac\s*[-:]?\s*(\d{4,8})\b", lower)
                 if hsn_m:
                     current_item["HSN"] = hsn_m.group(1)
+                    # "CABLE (HSN/SAC 85044090)": the word before it still
+                    # belongs to the name.
+                    lead = row_text[:hsn_m.start()].rstrip(" (-")
+                    if (re.fullmatch(r"[A-Za-z][A-Za-z ]{2,}", lead) and not is_unit(lead)
+                            and not any(k in lead.lower() for k in EXCLUDE_KW)):
+                        current_item["Description"] += " " + lead
+                    continue
+
+            # The same values-first layout further down the table: a row of
+            # nothing but Quantity, Rate and Amount that multiply out, below
+            # an item that already has its own, opens the next item.
+            if (current_item is not None and current_item.get("Amount") is not None
+                    and not current_item.get("charge") and not footer_started
+                    and not own_serials and value_cols
+                    and not any(re.search(r"[A-Za-z]", t) and not is_unit(t) for t in texts)):
+                by_col = {}
+                for w in words:
+                    t = w["text"].strip()
+                    if is_number(t):
+                        col = min(value_cols, key=lambda c: abs(w["x"] - value_cols[c]))
+                        by_col.setdefault(col, clean_number(t))
+                q, r_, a_ = (by_col.get(c) for c in ("Quantity", "Rate", "Amount"))
+                if (len(by_col) == 3 and q and r_ and a_ and abs(q * r_ - a_) < 0.02
+                        and (q, r_, a_) != tuple(current_item.get(c) for c in ("Quantity", "Rate", "Amount"))):
+                    items.append(current_item)
+                    item_seq += 1
+                    current_item = {
+                        "SI": str(item_seq), "Description": "", "HSN": None,
+                        "Quantity": q, "Rate": r_, "Amount": a_, "charge": False,
+                    }
+                    last_peelable_addition = None
                     continue
 
             # Ignore table header
@@ -3658,6 +4064,7 @@ class OCREngine:
             serial = None
             desc = ""
             serial_from_token = False
+            serial_printed = ""       # the digits as printed, with their gap
 
             serial_word_idx = 0
 
@@ -3665,6 +4072,7 @@ class OCREngine:
             if std:
                 serial = std.group(1)
                 serial_from_token = True
+                serial_printed = first + words[0].get("glue", " ")
             else:
                 glued = re.match(r"^(\d{1,3})[.)]?\s*([A-Za-z].*)$", first)
                 # Same measurement/warranty-period guard as split_serial_
@@ -3735,6 +4143,7 @@ class OCREngine:
                     serial = glued.group(1)
                     desc = glued.group(2).strip()
                     serial_from_token = True
+                    serial_printed = first[:glued.start(2)]
 
             # Fallback: the serial sits at the table's own detected SI/Sl No.
             # column position but isn't the row's first token — some layouts
@@ -4034,6 +4443,13 @@ class OCREngine:
                         r"^(GB|TB|MB|KB)\b", cont, re.IGNORECASE
                     ):
                         cont = serial + cont
+                    # The digits were never a serial number here - they open
+                    # the printed text itself ("126NW TAFLON SLEEVE",
+                    # "80LFWH4 60LFWH4", "8th", "3M WARRANTY").
+                    elif (cont and serial_printed
+                            and not is_unit(cont.split()[0])
+                            and _digits_belong_to_text(words, serial_word_idx, value_cols)):
+                        cont = serial_printed + cont
                     if cont:
                         current_item["Description"] += " " + cont
                     last_peelable_addition = None
@@ -4078,6 +4494,22 @@ class OCREngine:
                         ).strip() if pending_lead_in else last_peelable_addition
                 last_peelable_addition = None
 
+                # Values printed in the MIDDLE of each description cell (Care
+                # IT): the lines above this row belong partly to the item
+                # before and partly to this one. The blank strip between the
+                # two cells - wider than the line spacing inside a cell -
+                # is where this item's text begins.
+                if current_item and current_item.get("_lead") and not pending_lead_in:
+                    lines = current_item.get("_cont") or []
+                    gaps = [b[0] - a[0] for a, b in zip(lines, lines[1:])]
+                    if gaps and max(gaps) > 1.5 * max(min(gaps), 1):
+                        cut = gaps.index(max(gaps)) + 1
+                        tail = " ".join(t for _y, t in lines[cut:])
+                        if current_item["Description"].endswith(" " + tail):
+                            current_item["Description"] = (
+                                current_item["Description"][: -len(tail)].rstrip())
+                            pending_lead_in = tail
+
                 if current_item:
 
                     items.append(
@@ -4091,6 +4523,15 @@ class OCREngine:
                     "SI": serial,
 
                     "Description": (pending_lead_in + " " + desc).strip() if pending_lead_in else desc,
+
+                    "_lead": bool(pending_lead_in),
+                    # "02KV9G": digits printed joined to the text, given back
+                    # if this turns out to be a wrapped line, not an item.
+                    "_digits": serial_printed if serial_printed[-1:].isalnum() else "",
+                    "_cont": [],
+                    # Where the description starts and which line it is on.
+                    "_at": next(((w["x"], w["y"]) for w in words
+                                 if re.search(r"[A-Za-z]{2}", w["text"])), None),
 
                     "HSN": None,
 
@@ -4201,7 +4642,12 @@ class OCREngine:
                                                w["text"].strip()))),
                         key=lambda w: w["x"],
                     )
-                is_gst2_breakdown = len(gst2_tokens) == 4
+                # Both rate slots must be the two equal halves - "18% | 450.00 |
+                # 1 | 450.00" is a price and a quantity, not a breakdown.
+                is_gst2_breakdown = len(gst2_tokens) == 4 and (
+                    gst2_tokens[0]["text"].strip().rstrip("%").strip()
+                    == gst2_tokens[2]["text"].strip().rstrip("%").strip()
+                )
 
                 for word in value_words:
 
@@ -4390,6 +4836,12 @@ class OCREngine:
                             continue
 
 
+                        # "600.00PCS" under "per": the Rate cell read together
+                        # with its unit.
+                        if col == "Per" and re.fullmatch(r"[\d,]+\.\d{2}\s*[A-Za-z]{2,5}\.?", txt):
+                            current_item["Rate"] = number_with_unit(txt)
+                            continue
+
                         # A number OCR glued to its unit ("3,800.00Pcs") under
                         # a value column: recover the number, drop the unit.
                         if col in ("Quantity", "Rate", "Amount"):
@@ -4468,7 +4920,7 @@ class OCREngine:
                         # own "GSAY0128Grandstream GWN7660E AX3000 Wi-Fi
                         # Direct 0 % 6 AP Warranty 35B04F0685" bled in
                         # both this way.
-                        if col in ("Discount", "Warranty"):
+                        if col in ("Discount", "Warranty", "RateIncl"):
                             continue
 
                         # Numbers under other columns are ignored; free
@@ -4480,8 +4932,18 @@ class OCREngine:
                         # no anchor at all, so this token was never
                         # claimed by the dedicated Quantity/Rate/Amount
                         # handling above and would otherwise land here
-                        # as if it were ordinary free text.
-                        if not is_number(txt) and not is_glued_money_cluster(txt):
+                        # as if it were ordinary free text. A glued day+
+                        # month+year date fragment (see
+                        # _MONTH_YEAR_FRAGMENT_RE) is the same kind of leak,
+                        # just from an unanchored date column instead of a
+                        # money one (e.g. TRAVEL PLUS's own "Stay Date"
+                        # column, never recognised as its own column at
+                        # all).
+                        if (
+                            not is_number(txt)
+                            and not is_glued_money_cluster(txt)
+                            and not _MONTH_YEAR_FRAGMENT_RE.match(txt)
+                        ):
                             current_item["Description"] += " " + txt
 
                         continue
@@ -4545,6 +5007,25 @@ class OCREngine:
                         for i in (0, 2)
                     ]
                     current_item["TaxRatePercent"] = sum(r for r in rates if r is not None)
+
+                # A row printing the same percentage twice, each followed by the
+                # same tax amount ("9 % | 441.00 | 9 % | 441.00"), states the
+                # CGST and SGST halves: the line's GST % is their sum. Only
+                # taken when that percentage of the line's Amount is the
+                # printed tax.
+                halves = []
+                cells = [w["text"].strip() for w in value_words]
+                for a, b in zip(cells, cells[1:]):
+                    pm = re.fullmatch(r"(\d{1,2}(?:\.\d+)?)\s*%", a)
+                    if pm and float(pm.group(1)) and is_number(b):
+                        halves.append((float(pm.group(1)), clean_number(b)))
+                base = current_item.get("Amount")
+                if (len(halves) == 2 and halves[0] == halves[1] and base
+                        and halves[0][0] > 0
+                        and abs(base * halves[0][0] / 100 - halves[0][1]) < 0.06):
+                    current_item["TaxRatePercent"] = halves[0][0] * 2
+                elif not 0 <= (current_item.get("TaxRatePercent") or 0) <= 40:
+                    current_item.pop("TaxRatePercent")
 
                 # -----------------------------
                 # Assign numeric values (fallback, by order)
@@ -4623,10 +5104,12 @@ class OCREngine:
                     if hsn_match:
                         current_item["HSN"] = hsn_match.group(1)
 
+                # "Freight / Courier & Handling Charges (TAXABLE)" is a charge;
+                # the bracketed remark is not a tax row.
                 is_charge = (has_text
                              and any(k in lower for k in CHARGE_KW)
-                             and not any(k in lower for k in
-                                         ("total", "tax", "output")))
+                             and not any(k in re.sub(r"\(\s*(?:non[\s-]*)?taxable\s*\)", "", lower)
+                                         for k in ("total", "tax", "output")))
 
                 if is_charge:
                     # Same fused Description+HSN/SAC token as the generic
@@ -4685,9 +5168,12 @@ class OCREngine:
 
                     hsn = next((w["text"].strip() for w in words
                                 if is_hsn_or_sac(w["text"].strip())), None)
+                    # "2 COURIER" read as one word: the serial is not its name.
                     label = " ".join(
-                        w["text"].strip() for w in words
-                        if _val(w["text"]) is None and not is_hsn_or_sac(w["text"].strip())
+                        re.sub(r"^\d{1,2}[.)]?\s+(?=[A-Za-z]{4})", "", w["text"].strip())
+                        for w in words
+                        if (_val(w["text"]) is None
+                            or re.match(r"\d{1,2}[.)]?\s+[A-Za-z]{4}", w["text"].strip())) and not is_hsn_or_sac(w["text"].strip())
                     ).strip() or "Freight"
 
                     # Some layouts print the charge's OWN GST rate as a
@@ -4739,6 +5225,39 @@ class OCREngine:
                     last_peelable_addition = None
                     continue
 
+                # "1007 PickUp Roller" / "1213", "... M2140/2170" / "/3170/3180":
+                # a model number alone on the line right below the description
+                # it belongs to. An HSN code, a "001" counter or a long serial
+                # number is none.
+                if (current_item and not has_text and not footer_started
+                        and len(words) == 1 and current_item.get("_at")
+                        and not current_item.get("charge")
+                        and re.fullmatch(r"/?[1-9]\d{2,5}(?:/\d{3,5})*", row_text.strip())
+                        and row_text.strip() != str(current_item.get("HSN") or "")
+                        and -30 <= words[0]["x"] - current_item["_at"][0] <= 120):
+                    last_y = max([current_item["_at"][1]]
+                                 + [y for y, _t in current_item.get("_cont") or []])
+                    if 0 < words[0]["y"] - last_y <= 90:
+                        model = row_text.strip()
+                        current_item["Description"] = (
+                            current_item["Description"].rstrip()
+                            + ("" if model[0] == "/" else " ") + model)
+                        current_item.setdefault("_cont", []).append((words[0]["y"], model))
+                        continue
+
+                # "(LECS case id:INS/2026/09/05-" / "882074)": the digits close
+                # a bracket the description opened on the line above.
+                if (current_item and not has_text and not footer_started
+                        and re.fullmatch(r"[\d/\-]+\)", row_text.strip())
+                        and current_item["Description"].count("(")
+                        > current_item["Description"].count(")")):
+                    tail = current_item["Description"].rstrip()
+                    current_item["Description"] = (
+                        tail + ("" if re.search(r"[\w/]-$", tail) else " ")
+                        + row_text.strip())
+                    current_item.setdefault("_cont", []).append((words[0]["y"], row_text.strip()))
+                    continue
+
                 if (current_item and has_text and not footer_started
                         and not any(k in lower for k in EXCLUDE_KW)
                         and not any(k in lower for k in CHARGE_KW)
@@ -4786,6 +5305,7 @@ class OCREngine:
                     content = descriptive_text(words)
                     if content:
                         current_item["Description"] += " " + content
+                        current_item.setdefault("_cont", []).append((words[0]["y"], content))
                     # Only a plain, non-parenthetical, non-"label: value",
                     # multi-WORD text-only row is ever a candidate to be
                     # peeled back onto a LATER item as its own lead-in (see
@@ -4852,6 +5372,97 @@ class OCREngine:
                 current_item
             )
 
+        # Last-resort fallback: a flat single-charge invoice whose item
+        # table has no per-row description text at all - the charge's own
+        # name lives entirely in the column HEADER (e.g. THE PROFESSIONAL
+        # COURIERS: "...Total Courier Charges | CGST @9% | SGST @9% |
+        # Total" over one lone data row of bare numbers, "1622.00 | 243.30
+        # | 1,865.30 | 167.88 | 167.88 | 2,201.06", no letters anywhere on
+        # it). Every row here already failed the main loop above for
+        # exactly that reason: the header/tax row has no leading serial
+        # (skipped as a tax row further up), and the data row fails the
+        # item-start gate's own "needs real description text" check (the
+        # SAME check, for the opposite reason - no letters at all). Only
+        # ever attempted when NOTHING else produced a single item, so an
+        # ordinary invoice - which always carries its own item-level
+        # description text - is completely unaffected by this; it can only
+        # ever turn a genuine "0 items" result into 1, never change an
+        # already-produced item.
+        if not items and value_cols.get("Amount") is not None:
+            # Prefer "Amount" itself over "Total": detect_table_columns can
+            # now resolve them to two genuinely DIFFERENT columns (pre-tax
+            # subtotal vs. final grand total) - Amount is always the one
+            # actually wanted here, "Total" is only a fallback for a layout
+            # where no distinct subtotal column was ever found at all.
+            target_x = value_cols.get("Amount", value_cols.get("Total"))
+            label_words = []
+            data_row_words = None
+            hsn_val = None
+            # clean_table_rows already strips the table's own header row
+            # (that's its job) by the time `table_rows` reaches here - but
+            # that header row is exactly where this fallback's label text
+            # lives, so it needs the PRE-clean rows instead. Falls back to
+            # the (already-cleaned) `table_rows` itself when the caller
+            # doesn't supply raw_table_rows, so this never breaks if called
+            # from anywhere else with the older 2-argument signature.
+            source_rows = raw_table_rows if raw_table_rows is not None else table_rows
+            # First pass: pick out the one all-numeric data row and the
+            # standalone HSN-caption row.
+            label_row_word_lists = []
+            for row in source_rows:
+                row_words = [w for w in row if w["text"].strip()]
+                if not row_words:
+                    continue
+                if (
+                    data_row_words is None
+                    and len(row_words) >= 2
+                    and all(is_number(w["text"].strip().replace(",", "")) for w in row_words)
+                ):
+                    data_row_words = row_words
+                    continue
+                if len(row_words) == 1:
+                    hsn_m = re.fullmatch(
+                        r"(?i)hsn\s*/?\s*(?:sac)?\s*[-:]?\s*(\d{4,10})",
+                        row_words[0]["text"].strip(),
+                    )
+                    if hsn_m:
+                        hsn_val = hsn_m.group(1)
+                        continue
+                # Every other row is the header - which, unlike this
+                # invoice's single data row, can legitimately span 2+
+                # physical OCR rows ("Total Courier" on one line, its own
+                # continuation "Charges" directly below it) - so label text
+                # isn't limited to whichever one row happens to mention
+                # "cgst"/"sgst" itself.
+                label_row_word_lists.append(row_words)
+            for row_words in label_row_word_lists:
+                label_words.extend(
+                    w["text"] for w in row_words
+                    if abs(w["x"] - target_x) < 150
+                )
+            label = " ".join(label_words).strip()
+            amount_val = None
+            if data_row_words:
+                best_gap = None
+                for w in data_row_words:
+                    v = clean_number(w["text"])
+                    if v is None:
+                        continue
+                    gap = abs(w["x"] - value_cols["Amount"])
+                    if best_gap is None or gap < best_gap:
+                        best_gap = gap
+                        amount_val = v
+            if label and amount_val:
+                items.append({
+                    "SI": 1,
+                    "Description": label,
+                    "HSN": hsn_val,
+                    "Quantity": 1,
+                    "Rate": amount_val,
+                    "Amount": amount_val,
+                    "summary_line": True,
+                })
+
         # A "next serial + name words" row that never received any value of
         # its own was really a wrapped description line whose leading digits
         # only looked like the next serial ("2 PORT SERAIL CARD", or the
@@ -4867,7 +5478,7 @@ class OCREngine:
                 and not item.get("charge")
             ):
                 folded[-1]["Description"] = (
-                    folded[-1]["Description"] + " " + item["Description"]
+                    folded[-1]["Description"] + " " + item.get("_digits", "") + item["Description"].strip()
                 ).strip()
                 continue
             folded.append(item)
@@ -4929,18 +5540,33 @@ class OCREngine:
             # with SF's own wording instead of silently losing it to cleanup
             # noise-removal that SF's side was never applying.
             item["_description_raw"] = item.get("Description", "")
+            item.pop("_lead", None)
+            item.pop("_cont", None)
+            item.pop("_digits", None)
+            item.pop("_at", None)
 
             # Device serial numbers ("Serial Number:CN05NT8RPRC00626041SA08",
             # "S/N: CN-0657PN-64180-...") are never part of the item's name:
             # drop each label + its value, keeping the product text.
+            before = item["Description"]
             item["Description"] = _SERIAL_NO_RE.sub(
                 lambda m: " " if re.search(r"\d", m.group("val")) else m.group(0),
-                item["Description"],
+                before,
             )
+            if item["Description"] != before:
+                # ...and the brackets or comma that held only the serial.
+                item["Description"] = re.sub(
+                    r",\s+(?=,)", "", re.sub(r"\(\s*\)", " ", item["Description"]))
             # Unlabelled Dell service-tag serials ("CN-05NT8R-PRC00-627-08LI-A08").
             item["Description"] = _DELL_TAG_RE.sub(" ", item["Description"])
             # Unlabelled bare serial lists ("3ZXRTD4 / 59YRTD4 / HT2S7D4 /").
-            item["Description"] = _BARE_SERIAL_LIST_RE.sub(" ", item["Description"])
+            # A list labelled as the part number ("Dell P/N: 01K2CF / RJ40G")
+            # is part of the name.
+            item["Description"] = _BARE_SERIAL_LIST_RE.sub(
+                lambda m: m.group(0) if re.search(
+                    r"(?i)(?:\bp\s*/\s*n|\bpart\s*(?:no|number)|\bmodel)\W*(?:no\W*)?$",
+                    m.string[:m.start()]) else " ",
+                item["Description"])
             # Misdetected column boundary carrying the row's own Sl.No. +
             # table rule into the start of the Description cell.
             item["Description"] = _LEADING_SL_NO_PIPE_RE.sub("", item["Description"])
@@ -5013,6 +5639,115 @@ class OCREngine:
             ):
                 item["Quantity"] = 1
 
+        return items
+
+    # A trailing page/sequence marker on a label ("REVERSEPAGE1",
+    # "FORWARDPAGE-Z"). A letter misread for a digit only counts after a
+    # dash/space, so an ordinary word's own last letter is never stripped.
+    _TRAILING_SEQ_MARKER_RE = re.compile(
+        r"(?:[\s\-]*[0-9]{1,2}|[\s\-]+[OIZSBGL])\s*$", re.IGNORECASE)
+
+    _GST_SLABS = (5, 12, 18, 28, 40)
+
+    def _extract_repeated_total_item(self, rows):
+        """Fallback for a page with no item table whose amounts sit in a
+        vertical "<label> <amount>" summary: charge rows, "TOTAL",
+        surcharge rows (e.g. fuel), a second "TOTAL" (the pre-tax value),
+        CGST/SGST rows, "GRAND TOTAL".
+
+        Charge rows differing only by a trailing page number are summed into
+        one line; a surcharge on their TOTAL is not a line of its own but is
+        shared over them in proportion to their value. The lines are used only
+        when they add up exactly to the printed pre-tax TOTAL - otherwise a
+        single line carrying that TOTAL is returned, so the purchase lines
+        always tally with the PDF. Returns None when the shape is absent."""
+        sections = [[]]     # labelled rows, split at each bare "TOTAL"
+        totals = []
+        grand_total_seen = False
+        # Text well left of the summary block (more than half its own width
+        # before the "TOTAL" caption) is unrelated content sharing the row,
+        # e.g. a "For <company>" signature.
+        left_limit = min(
+            (row[i]["x"] - (row[-1]["right"] - row[i]["x"]) / 2
+             for row in (sorted(r, key=lambda w: w["x"]) for r in rows)
+             for i in range(len(row) - 1)
+             if row[i]["text"].strip().lower() == "total"),
+            default=0,
+        )
+        # Likewise text right of the amounts, e.g. a handwritten G/L code.
+        right_limit = max(
+            (row[i + 1]["right"]
+             for row in (sorted(r, key=lambda w: w["x"]) for r in rows)
+             for i in range(len(row) - 1)
+             if row[i]["text"].strip().lower() == "total"),
+            default=float("inf"),
+        )
+        for row in rows:
+            texts = [w["text"].strip() for w in sorted(row, key=lambda w: w["x"])
+                     if w["text"].strip() and w["right"] >= left_limit
+                     and w["x"] < right_limit]
+            if not texts:
+                continue
+            if "grandtotal" in "".join(texts).lower().replace(" ", ""):
+                grand_total_seen = True
+                break
+            if len(texts) < 2 or not re.fullmatch(r"[\d,]+(?:\.\d+)?", texts[-1]):
+                continue
+            amt = float(texts[-1].replace(",", "") or 0)
+            if not amt:
+                continue
+            label = " ".join(texts[:-1])
+            if label.lower() == "total":
+                totals.append(amt)
+                sections.append([])
+            else:
+                sections[-1].append((label, amt))
+        if not (grand_total_seen and len(totals) >= 2):
+            return None
+
+        taxable = totals[-1]
+        lines = {}
+        for label, amt in sections[0]:
+            base = self._TRAILING_SEQ_MARKER_RE.sub("", label).strip() or label
+            lines[base.upper()] = lines.get(base.upper(), 0.0) + amt
+        surcharge = sum(a for section in sections[1:-1] for _, a in section)
+        base_total = sum(lines.values())
+        if surcharge and base_total:
+            lines = {k: round(a + surcharge * a / base_total, 2) for k, a in lines.items()}
+            # A paisa lost to rounding goes on the last line.
+            last = list(lines)[-1]
+            lines[last] = round(
+                lines[last] + base_total + surcharge - sum(lines.values()), 2)
+        if (not sections[0] or abs(sum(a for _, a in sections[0]) - totals[0]) >= 0.01
+                or abs(sum(lines.values()) - taxable) >= 0.01):
+            lines = {"TOTAL": taxable}
+
+        # The tax labels on a poor scan can be unreadable, so the rate comes
+        # from the arithmetic: the tax rows against the pre-tax TOTAL.
+        tax_pct = sum(a for _, a in sections[-1]) / taxable * 100
+        gst_rate = next((r for r in self._GST_SLABS if abs(tax_pct - r) < 0.02), None)
+
+        def squash(s):
+            return re.sub(r"[^A-Z0-9]", "", str(s).upper())
+
+        wording = {squash(k): v for k, v in
+                   (config_store.load_config().get("summary_line_descriptions") or {}).items()}
+
+        items = []
+        for i, (label, amt) in enumerate(lines.items(), start=1):
+            item = {
+                "SI": i,
+                "Description": wording.get(squash(label)) or re.sub(
+                    r"(?<=[A-Z])(PAGE|CHARGE)", r" \1", label).title(),
+                "HSN": None,
+                "Quantity": 1,
+                "Rate": round(amt, 2),
+                "Amount": round(amt, 2),
+                "summary_line": True,
+            }
+            if gst_rate:
+                item["TaxRatePercent"] = gst_rate
+            items.append(item)
         return items
 
     def detect_table_columns(self, table_rows):
@@ -5114,9 +5849,41 @@ class OCREngine:
 
         amount_locked = False   # "Taxable Value" wins the Amount column
 
+        # A "Rate" caption is not always the unit price: stacked under "GST"
+        # it is the tax rate, and with "(Incl. of Tax)" under it, the price
+        # including tax. Only set aside when another plain "Rate"/"Price"
+        # heading is there to be the unit price.
+        def _stacked(a, b):
+            """b sits directly above/below a, over the same column."""
+            return (a is not b
+                    and 5 < abs(a.get("y", 0) - b.get("y", 0)) < 130
+                    and a["x"] < b.get("right", b["x"])
+                    and b["x"] < a.get("right", a["x"]))
+
+        price_heads = [w for w in header_row
+                       if re.fullmatch(r"(?i)(unit\s*)?(rate|price)\.?", w["text"].strip())]
+        gst_rate_heads = [
+            w for w in price_heads
+            if any(_stacked(w, o) and re.search(r"(?i)gst", o["text"]) for o in header_row)]
+        incl_heads = [
+            w for w in price_heads
+            if w not in gst_rate_heads
+            and any(_stacked(w, o) and re.search(r"(?i)\bincl", o["text"]) for o in header_row)]
+        others = [w for w in header_row
+                  if re.search(r"(?i)rate|price", w["text"])
+                  and w not in gst_rate_heads and w not in incl_heads]
+        if not others:
+            gst_rate_heads = incl_heads = []
+
         for word in header_row:
 
             txt = word["text"].lower().replace(".", "").strip()
+
+            if any(word is w for w in gst_rate_heads):
+                continue              # its own "GST" caption is the column
+            if any(word is w for w in incl_heads):
+                columns["RateIncl"] = word["x"]
+                continue
 
             x = word["x"]
 
@@ -5220,6 +5987,27 @@ class OCREngine:
                 if not amount_locked:
                     columns.setdefault("Amount", x)
 
+        # A header whose "Total" caption has OTHER words glued onto it with
+        # no gap at all ("Total Courier Charges" OCR'd as one fused box,
+        # e.g. THE PROFESSIONAL COURIERS) never matches the exact `txt ==
+        # "total"` branch above (reserved for a genuine standalone grand-
+        # total column) - it's silently left with no column at all, and
+        # the genuine data under it (the pre-tax subtotal) has nowhere to
+        # land. By GST-invoice convention the pre-tax subtotal always sits
+        # to the LEFT of the CGST/SGST/IGST breakdown while the final,
+        # bare "Total" always sits to its right - so a "total"-containing
+        # word found there plays the same authoritative-Amount role as a
+        # "Taxable Value" column would, and only ever fires when nothing
+        # more specific (a real "Amount"/"Taxable" word) already claimed
+        # Amount.
+        if "Amount" not in columns:
+            tax_x = columns.get("IGST")
+            for word in header_row:
+                txt = word["text"].lower().replace(".", "").strip()
+                if txt != "total" and "total" in txt and (tax_x is None or word["x"] < tax_x):
+                    columns["Amount"] = word["x"]
+                    break
+
         # A scanned page can OCR the "Amount" header into something
         # unrecognizable (e.g. "Aannnt") - no keyword above ever matches it,
         # so the column is silently never created and every value in it
@@ -5233,6 +6021,21 @@ class OCREngine:
             rightmost = max(header_row, key=lambda w: w["x"])
             if not columns or rightmost["x"] > max(columns.values()):
                 columns["Amount"] = rightmost["x"]
+
+        # A flat-charge layout with no HSN/Qty/Rate breakdown at all (e.g.
+        # THE PROFESSIONAL COURIERS: "...CGST @9% SGST @9% Total", no
+        # "Amount" word anywhere) captions its one amount-bearing column
+        # "Total" instead - that word's own branch above claims it as
+        # "Total", not "Amount", so it's already the header's rightmost
+        # column and the generic fallback just above never fires (nothing
+        # sits further right to adopt). Reusing "Total"'s own position as
+        # "Amount" only when no Amount column was found by any route above
+        # is still never wrong: a layout that truly has both a separate
+        # Amount and a later Total column already set "Amount" earlier in
+        # the elif chain, so this is only ever reached when "Total" is the
+        # sole amount-bearing column there is.
+        if "Amount" not in columns and "Total" in columns:
+            columns["Amount"] = columns["Total"]
 
         # ------------------------------------------
         # Merge split headers
@@ -5378,7 +6181,13 @@ class OCREngine:
             # inside the leading header block, so a genuine short/
             # numberless line appearing later (e.g. a wrapped description)
             # is never dropped this way.
-            if (in_header_block
+            # Exception: a full sentence with no caption word in it is the
+            # first line of a wrapped description printed above its own
+            # serial number ("Backup Support Given For Capri ... GROUND").
+            row_words = re.findall(r"[a-z]+", lower)
+            is_lead_in = (len(row_words) >= 6 and len(words_in_row) == 1
+                          and not _CAPTION_WORDS.intersection(row_words))
+            if (in_header_block and not is_lead_in
                     and not any(re.search(r"\d", w) for w in words_in_row)):
                 continue
 
@@ -5491,6 +6300,8 @@ class OCREngine:
                     serial_box = word.copy()
 
                     serial_box["text"] = serial
+                    # how the digits stood before the text ("126NW" / "8 GB")
+                    serial_box["glue"] = " " if re.match(r"^\d+\s", text) else ""
 
                     serial_box["right"] = (
                         serial_box["x"]

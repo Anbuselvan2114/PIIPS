@@ -89,6 +89,7 @@ def _bootstrap_menu_storage():
             database.init_mail_settings_table()
             database.ensure_default_super_admin()
             database.ensure_default_viewer()
+            database.migrate_buy_from_city_mapping()
     except Exception:  # noqa: BLE001 - never block startup on DB issues
         traceback.print_exc()
 
@@ -1918,10 +1919,8 @@ def batch_history(batch: str, user_id: Optional[int] = None):
 @app.get("/api/batches/export")
 def export_batch(batch: str, user_id: Optional[int] = None):
     """Super Admin only: export a batch's EXISTING data to Excel exactly as
-    currently persisted - every header regardless of status (Loaded/
-    Posted/Completed/Data Mismatch/Buyer Order No Doesn't Exist/...)
-    EXCEPT Excluded and New Template, which are left out entirely (see
-    database.fetch_batch_readonly) - and every Document No./Entry No.
+    currently persisted - only its Ready to Load invoices (see
+    database.fetch_batch_readonly), with every Document No./Entry No.
     exactly as already stored (blank if the batch was never downloaded).
     Unlike /api/batches/download, this never mints a number, never locks/
     unlocks anything, and never marks the batch downloaded - a pure read,
@@ -1942,7 +1941,7 @@ def export_batch(batch: str, user_id: Optional[int] = None):
         raise HTTPException(status_code=500, detail=f"Database error: {exc}")
 
     if not sheet_data["Purchase Header"]["rows"]:
-        raise HTTPException(status_code=404, detail=f"Batch '{name}' not found")
+        raise HTTPException(status_code=404, detail=f"Batch '{name}' has no Ready to Load invoice to export.")
 
     # SERVICE/EXPENSES never have a real Reservation Entry row at all (see
     # excel_export._write_workbook's own skip_sheets) - drop that tab
@@ -2229,11 +2228,13 @@ def input_status_files(status: str, user_id: Optional[int] = None):
         _require_not_viewer(user_id)
 
     folder = config_store.status_folder(status_u, create=True)
+    reasons = config_store.unsupported_reasons() if status_u == "UNSUPPORTED" else {}
     items = []
     for name in sorted(os.listdir(folder)):
         path = os.path.join(folder, name)
         if os.path.isfile(path) and name.lower().endswith(ACCEPTED_EXTS):
-            items.append({"name": name, "size": os.path.getsize(path)})
+            items.append({"name": name, "size": os.path.getsize(path),
+                          "reason": reasons.get(name, "")})
 
     return {"folder": folder, "files": items}
 
@@ -2898,6 +2899,15 @@ class UserResetPasswordModel(BaseModel):
     new_password: Optional[str] = None   # None = auto-generate
 
 
+class UserUpdateModel(BaseModel):
+    user_id: int          # the acting admin/super admin
+    target_user_id: int   # who is being updated
+    full_name: Optional[str] = None
+    email: Optional[str] = None
+    user_type_id: int
+    new_password: Optional[str] = None   # blank = keep the current password
+
+
 class UserChangeTypeModel(BaseModel):
     user_id: int          # the acting admin/super admin
     target_user_id: int   # whose role is being changed
@@ -2951,7 +2961,7 @@ def api_create_user(payload: UserCreateModel, request: Request):
     is_viewer = type_name.strip().lower() == "viewer"
 
     if not name:
-        raise HTTPException(status_code=400, detail="Username is required.")
+        raise HTTPException(status_code=400, detail="Employee Code is required.")
     if is_viewer:
         # A Viewer's password is assigned directly by the Super Admin
         # creating it, not auto-generated and emailed - there's no welcome
@@ -2964,7 +2974,7 @@ def api_create_user(payload: UserCreateModel, request: Request):
             raise HTTPException(status_code=400, detail="A password is required for a Viewer account.")
     else:
         if not email:
-            raise HTTPException(status_code=400, detail="Username and email are required.")
+            raise HTTPException(status_code=400, detail="Employee Code and email are required.")
         if "@" not in email or "." not in email.split("@")[-1]:
             raise HTTPException(status_code=400, detail="Enter a valid email address.")
 
@@ -3180,6 +3190,103 @@ def api_admin_change_user_type(payload: UserChangeTypeModel):
     security.forget_user(payload.target_user_id)
 
     return {"ok": True, "user_type_name": types[payload.new_user_type_id]}
+
+
+@app.post("/api/users/update")
+def api_admin_update_user(payload: UserUpdateModel, request: Request):
+    """Update an existing user's Employee Name, email, type and - only when
+    one is entered - password. Same permission rule as reset-password and
+    change-type: a Super Admin may update anyone; an Admin only accounts that
+    are not their own, another Admin's or a Super Admin's, and may not promote.
+    The Employee Code is the login id and is never changed here."""
+    import database
+    import mailer
+
+    caller_role = database.get_user_role(payload.user_id)
+    if not caller_role or not caller_role["active"] or caller_role["role"].lower() not in ("admin", "super admin"):
+        raise HTTPException(status_code=403, detail="Admin access required.")
+    is_super_admin = caller_role["role"].lower() == "super admin"
+
+    target = database.get_user_by_id(payload.target_user_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found.")
+
+    types = {t["id"]: t["name"] for t in database.list_user_types()}
+    new_type = (types.get(payload.user_type_id) or "").strip().lower()
+    if not new_type:
+        raise HTTPException(status_code=400, detail="Unknown user type.")
+
+    if not is_super_admin:
+        if (payload.target_user_id == payload.user_id
+                or (target.get("UserTypeName") or "").strip().lower() in ("admin", "super admin")):
+            raise HTTPException(
+                status_code=403,
+                detail="Admins can only update a regular user's account - not their own, "
+                       "another Admin's, or a Super Admin's.",
+            )
+        if new_type in ("admin", "super admin"):
+            raise HTTPException(
+                status_code=403,
+                detail="Promoting to Admin or Super Admin requires a Super Admin.",
+            )
+
+    full_name = (payload.full_name or "").strip()
+    email = (payload.email or "").strip()
+    if len(full_name) > 200 or len(email) > 200:
+        raise HTTPException(status_code=400, detail="Employee Name and email can't exceed 200 characters.")
+    if email:
+        if re.search(r"\s", email) or not re.fullmatch(r"[^@]+@[^@]+\.[^@]+", email):
+            raise HTTPException(status_code=400, detail="Enter a valid email address.")
+    elif new_type != "viewer":
+        raise HTTPException(status_code=400, detail="Email is required.")
+
+    new_password = payload.new_password or None
+    is_default_admin = target["UserName"] == database.DEFAULT_SUPER_ADMIN_USERNAME
+    if is_default_admin and (new_password or payload.user_type_id != target["UserTypeID"]):
+        raise HTTPException(
+            status_code=400,
+            detail=f"The password and user type of '{target['UserName']}' are fixed and can't be changed.",
+        )
+    if new_password:
+        if is_super_admin:
+            if not new_password.strip() or len(new_password) > 128:
+                raise HTTPException(status_code=400, detail="Enter a password (1-128 characters).")
+        else:
+            try:
+                database.validate_password_policy(new_password)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
+
+    try:
+        database.update_user(
+            payload.target_user_id, full_name, email, payload.user_type_id, new_password,
+            # A Viewer's password is a fixed credential a Super Admin hands out.
+            force_change=not (is_super_admin and new_type == "viewer"),
+            modified_by=payload.user_id,
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=500, detail=f"Database error: {exc}")
+    security.forget_user(payload.target_user_id)
+
+    # Not entity "USER": those rows are the login/logout history. The password
+    # itself is never logged.
+    changed = ["name/email/type saved"] + (["password changed"] if new_password else [])
+    database.log_event("USER_UPDATED", user_id=payload.user_id, entity="USERADMIN",
+                       detail=f"{target['UserName']}: {', '.join(changed)}")
+
+    # Notify only about a new password - None = no mail was due.
+    email_sent, email_error = None, None
+    if new_password and email:
+        try:
+            mailer.send_mail(
+                email, "Your PIIPS password was reset",
+                mailer.password_reset_email_html(target["UserName"], new_password, _base_url(request)),
+            )
+            email_sent = True
+        except mailer.MailError as exc:
+            email_sent, email_error = False, str(exc)
+
+    return {"ok": True, **_email_result(email_sent, email_error)}
 
 
 class MailSettingsModel(BaseModel):

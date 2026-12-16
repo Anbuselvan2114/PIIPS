@@ -426,11 +426,11 @@ export default function Dashboard({ user }) {
     { key: "missing", label: "Status",
       render: (r) => (
         <div>
-          <span className={`badge ${r.optional ? "badge-muted" : r.missing ? "badge-warning" : "badge-success"}`}>
-            {r.optional ? "Optional" : r.missing ? "Missing" : "OK"}
+          <span className={`badge ${r.optional ? "badge-muted" : r.missing || r.check ? "badge-warning" : "badge-success"}`}>
+            {r.optional ? "Optional" : r.missing ? "Missing" : r.check ? "Check" : "OK"}
           </span>
           {r.reason && (
-            <div className="hint" style={{ marginTop: 3 }}>{r.reason}</div>
+            <div className="hint" style={{ marginTop: 3, whiteSpace: "normal", overflowWrap: "break-word", maxWidth: 320 }}>{r.reason}</div>
           )}
         </div>
       ) },
@@ -446,6 +446,12 @@ export default function Dashboard({ user }) {
       render: (row) => <div style={wrapCellStyle}>{row.invoice_type ?? "—"}</div> },
     { key: "status", label: "Status",
       render: (row) => <div style={wrapCellStyle}>{row.status ?? "—"}</div> },
+    ...((modal?.rows || []).some((r) => r.reason) ? [
+      { key: "reason", label: "Reason", sortable: false,
+        render: (row) => (
+          <div style={{ ...wrapCellStyle, minWidth: 260, maxWidth: 380 }}>{row.reason || "—"}</div>
+        ) },
+    ] : []),
     { key: "batch", label: "Batch",
       render: (row) => <div style={wrapCellStyle}>{row.batch ?? "—"}</div> },
     { key: "_fields", label: "", sortable: false,
@@ -615,7 +621,7 @@ export default function Dashboard({ user }) {
     finally { setBatchHistoryLoading(null); }
   };
 
-  // Super Admin only - exports the batch's EXISTING data exactly as
+  // Super Admin only - exports the batch's Ready to Load invoices exactly as
   // currently persisted (no minting, no locking, no marking downloaded -
   // see app.py's export_batch). A read-only snapshot for comparing against
   // an Excel someone says looks wrong, not a real download.
@@ -669,7 +675,7 @@ export default function Dashboard({ user }) {
       key: "_export", label: "", sortable: false,
       render: (row) => (
         <button className="btn btn-subtle btn-sm" disabled={exportingBatch === row.batch}
-                title="Download this batch's existing data as-is (no changes made)"
+                title="Download this batch's Ready to Load invoices as-is (no changes made)"
                 onClick={() => doExport(row.batch)}>
           {exportingBatch === row.batch ? "…" : "⬇"}
         </button>
@@ -886,6 +892,14 @@ export default function Dashboard({ user }) {
           {fieldModal.error && <div className="alert alert-danger">{fieldModal.error}</div>}
           {fieldModal.loading ? <div className="empty">Loading…</div> : fieldModal.data && (
             <>
+              {!!fieldModal.data.problems?.length && (
+                <div className="alert alert-danger" style={{ marginBottom: 12 }}>
+                  <b>Why this invoice is in Data Mismatch</b>
+                  <ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>
+                    {fieldModal.data.problems.map((p, i) => <li key={i}>{p}</li>)}
+                  </ul>
+                </div>
+              )}
               <div className="pills">
                 {[
                   ["header", "Purchase Header", null],

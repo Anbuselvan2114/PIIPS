@@ -447,6 +447,14 @@ export const adminResetPassword = (user_id, target_user_id, new_password) =>
     body: JSON.stringify({ user_id, target_user_id, new_password: new_password || null }),
   });
 
+// new_password blank = keep the user's current password.
+export const adminUpdateUser = (user_id, target_user_id, { full_name, email, user_type_id, new_password }) =>
+  request("/api/users/update", {
+    method: "POST",
+    body: JSON.stringify({ user_id, target_user_id, full_name, email, user_type_id,
+                           new_password: new_password || null }),
+  });
+
 export const adminChangeUserType = (user_id, target_user_id, new_user_type_id) =>
   request("/api/users/change-type", {
     method: "POST",

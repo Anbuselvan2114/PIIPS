@@ -57,6 +57,26 @@ DEFAULT_CONFIG = {
     # still rejected either way regardless of any toggle (see
     # ocr_engine._looks_like_photo_page).
     "allow_scanned_pdfs_new_vendor": False,
+    # Wording to save for a summary line instead of the one printed on the
+    # invoice: {printed label: description}. Compared ignoring case/spaces.
+    "summary_line_descriptions": {
+        "REVERSE PAGE": "REVERSE - INWARD",
+        "FORWARD PAGE": "FORWARD - OUTWARD",
+    },
+    # Our own companies' addresses by GSTIN, used as the Ship-to Address of an
+    # EXPENSES invoice that prints our name and GSTIN but no address at all.
+    # One GSTIN covers every office in a state, so each has a list: the office
+    # is picked by the PIN code on the invoice (see processor.py).
+    "company_addresses": {
+        "33AAACL9296J1Z3": [
+            {
+                "address1": "22, SENAI THALAIVAR MALLIGAI, 3RD FLOOR",
+                "address2": "HABIBULLAH ROAD, T NAGAR, Chennai",
+                "city": "Chennai",
+                "pincode": "600017",
+            },
+        ],
+    },
 }
 
 # Legacy keys that used to hold folder paths; migrated into folder_path.
@@ -368,6 +388,34 @@ def find_pdf(filename):
     if os.path.isfile(candidate):
         return candidate
     return ""
+
+
+_REASONS_FILE = "_reasons.json"
+
+
+def unsupported_reasons():
+    """{file name: why it was rejected} for the UNSUPPORTED folder. Those
+    files have no database row, so the reason is kept beside them."""
+    folder = status_folder("UNSUPPORTED", create=False)
+    try:
+        with open(os.path.join(folder, _REASONS_FILE), encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, TypeError, ValueError):
+        return {}
+
+
+def save_unsupported_reason(filename, reason):
+    """Record why `filename` was moved to UNSUPPORTED, dropping entries whose
+    file has since left the folder."""
+    folder = status_folder("UNSUPPORTED", create=True)
+    if not folder:
+        return
+    reasons = {f: r for f, r in unsupported_reasons().items()
+               if os.path.isfile(os.path.join(folder, f))}
+    reasons[filename] = str(reason)
+    with open(os.path.join(folder, _REASONS_FILE), "w", encoding="utf-8") as fh:
+        json.dump(reasons, fh, ensure_ascii=False, indent=1)
 
 
 def move_pdf_to_status(filename, status_name, src_path=None):

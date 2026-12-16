@@ -288,6 +288,124 @@ _HEADER_FROM_SF = {
 }
 
 
+def _description_forms(item):
+    """The texts one line may be registered under in Service First, in the
+    order they are tried: the description as shown, the text before its
+    serial numbers were taken out, then both without a closing "," or "."
+    (how parts were registered before that punctuation was kept).
+    Sample: {"Description": "Fan,"} -> ["Fan,", "Fan"]"""
+    forms = []
+    for text in (item.get("Description"), item.get("_description_raw")):
+        text = str(text or "").strip()
+        if text and text not in forms:
+            forms.append(text)
+    for text in list(forms):
+        text = text.rstrip(" ,.-")
+        if text and text not in forms:
+            forms.append(text)
+    return forms
+
+
+def _older_wordings(text):
+    """How an earlier version of the reader saved the same line. It lost a
+    few digits where a wrapped row began ("TFT 19 INCH" -> "TFT INCH",
+    "3M WARRANTY" -> "M WARRANTY"), a model number alone on the last row
+    ("PickUp Roller 1213" -> "PickUp Roller"), a "P/N: A / B" list and the
+    space after a code. Parts registered in Service First from that text
+    still carry it, so it is asked for when the correct text is unknown
+    there. One change at a time; never the line's own first word.
+    Sample: _older_wordings("TFT 19 INCH MONITOR") -> ["TFT INCH MONITOR", "TFT 19INCH MONITOR"]"""
+    text = str(text or "").strip()
+    words = text.split()
+    found = []
+
+    def _add(value):
+        value = value.strip()
+        if len(value) >= 5 and value != text and value not in found:
+            found.append(value)
+
+    for i, word in enumerate(words):
+        before, after = words[:i], words[i + 1:]
+        if i:
+            if re.fullmatch(r"\d{1,3}", word) or (not after and re.fullmatch(r"\d{3,6}", word)):
+                _add(" ".join(before + after))
+            lead = re.match(r"\d{1,3}(?=[A-Za-z])", word)
+            if lead:
+                _add(" ".join(before + [word[lead.end():]] + after))
+            tail = re.search(r"(?<=\d)(?:/\d{3,5})+$", word)
+            if tail:
+                groups = tail.group(0).split("/")[1:]
+                for keep in range(len(groups)):
+                    _add(" ".join(before + [word[:tail.start()]
+                                            + "".join("/" + g for g in groups[:keep])] + after))
+        if after and re.search(r"\d$", word) and after[0][:1].isalpha():
+            _add(" ".join(before + [word + after[0]] + after[1:]))
+    _add(re.sub(r"(?i)(P/N\s*:)\s*[A-Z0-9]{4,7}(?:\s*/\s*[A-Z0-9]{4,7})+(?=\s|$)", r"\1", text))
+    _add(re.sub(r",\s*(?=\d+\s*DAYS\b)", ", , ", text, flags=re.I))
+    return found
+
+
+def _older_forms(items):
+    """{id(item): [older wording, ...]} for the part lines of one invoice.
+    A wording that fits more than one of its lines ("19 INCH TFT" and
+    "22 INCH TFT" -> "INCH TFT") cannot tell them apart and is left out."""
+    parts = [item for item in items if not item.get("_charge")]
+    current = {id(item): {_clean(t) for t in _description_forms(item)} for item in parts}
+    older, owners = {}, {}
+    for item in parts:
+        texts = []
+        for form in _description_forms(item):
+            for text in _older_wordings(form):
+                if _clean(text) not in current[id(item)] and text not in texts:
+                    texts.append(text)
+        older[id(item)] = texts
+        for key in {_clean(t) for t in texts}:
+            owners.setdefault(key, set()).add(tuple(sorted(current[id(item)])))
+    taken = {key for keys in current.values() for key in keys}
+    return {
+        key: [t for t in texts if _clean(t) not in taken and len(owners[_clean(t)]) == 1]
+        for key, texts in older.items()
+    }
+
+
+def _find_row(hsn_map, order_no, texts):
+    """The first of `texts` Service First has an item number for, else the
+    first it knows at all."""
+    known = None
+    for text in texts:
+        info = hsn_map.get((_clean(order_no), _clean(text)))
+        if info and str(info.get("Nav_Item_No") or "").strip():
+            return info
+        known = known or info
+    return known
+
+
+def _fetch_hsn_map(invoices):
+    """GetHSNDetails for [(data, order_no), ...]: first by the text as
+    printed, then - only for lines still without an item number - by its
+    older wordings."""
+    hsn_map = get_hsn_details([row for data, order_no in invoices
+                               for row in _hsn_lookup_items(data, order_no)])
+    retry, asked = [], set()
+    for data, order_no in invoices:
+        items = data.get("items", []) or []
+        older = _older_forms(items)
+        for item in items:
+            if item.get("_charge"):
+                continue
+            row = _find_row(hsn_map, order_no, _description_forms(item))
+            if row and str(row.get("Nav_Item_No") or "").strip():
+                continue
+            for text in older[id(item)]:
+                key = (_clean(order_no), _clean(text))
+                if key not in asked:
+                    asked.add(key)
+                    retry.append({"PartSpecification": text, "PurchaseOrderNo": order_no})
+    if retry:
+        hsn_map.update(get_hsn_details(retry))
+    return hsn_map
+
+
 def _hsn_lookup_items(data, order_no):
     """{'PartSpecification', 'PurchaseOrderNo'} rows this invoice needs
     looked up in GetHSNDetails - no API call, just what to ask for. Split
@@ -304,24 +422,39 @@ def _hsn_lookup_items(data, order_no):
         # vendors - some keep serials/alternate P/N codes inline, some were
         # entered without them - so _apply_hsn_map tries both rather than
         # assuming one convention everywhere.
-        desc = str(item.get("Description", "")).strip()
-        if desc:
-            items.append({"PartSpecification": desc, "PurchaseOrderNo": order_no})
-        raw_desc = str(item.get("_description_raw") or "").strip()
-        if raw_desc and raw_desc != desc:
-            items.append({"PartSpecification": raw_desc, "PurchaseOrderNo": order_no})
+        items.extend({"PartSpecification": text, "PurchaseOrderNo": order_no}
+                     for text in _description_forms(item))
     return items
 
 
-def _apply_hsn_map(data, order_no, hsn_map):
+def _without_serials(item):
+    """The line's text without serial-number words (8+ characters mixing
+    letters and digits, or 8+ digits), to tell the same part printed once
+    per unit from two different parts.
+    Sample: {"Description": "18.5 LED MONITOR RAA06UW05165"} -> 18.5 led monitor"""
+    words = str(item.get("Description") or "").lower().split()
+    return " ".join(w for w in words
+                    if not re.fullmatch(r"(?=(?:.*\d){4})[a-z0-9]{8,}", w))
+
+
+def _line_quantity(item):
+    try:
+        return max(1, int(float(item.get("Quantity") or 1)))
+    except (TypeError, ValueError):
+        return 1
+
+
+def _apply_hsn_map(data, order_no, hsn_map, received=()):
     """Enrich this invoice's line items (item no., HSN, tax) from an
-    already-fetched {(po_lower, part_lower): row} map - no API call."""
+    already-fetched {(po_lower, part_lower): row} map - no API call.
+    `received` is the PO's GetSparePurchaseItem rows, one per unit."""
     # Only blank a not-yet-confirmed No. when SF integration is actually
     # active - build_invoice_json's PDF-HSN fallback is the real, intended
     # value when SF isn't configured at all (nothing to defer to), not a
     # placeholder standing in for an unconfirmed match.
     sf_active = bool(_base_url())
     items = data.get("items", []) or []
+    older = _older_forms(items)
 
     def _apply_info(item, info):
         # GetHSNDetails is the authoritative item-master lookup: no match at
@@ -365,18 +498,17 @@ def _apply_hsn_map(data, order_no, hsn_map):
         # convention that already works for most vendors - and only fall
         # back to the pre-cleanup text when that finds nothing, rather than
         # preferring one over the other everywhere (see _hsn_lookup_items).
-        info = hsn_map.get((_clean(order_no), _clean(desc_item.get("Description"))))
-        if info:
-            return info
-        raw_desc = desc_item.get("_description_raw")
-        if raw_desc:
-            info = hsn_map.get((_clean(order_no), _clean(raw_desc)))
-        return info
+        # Last, the wordings an earlier version saved (see _older_wordings).
+        return _find_row(hsn_map, order_no,
+                         _description_forms(desc_item) + older[id(desc_item)])
 
+    found = {}
     for item in items:
         if item.get("_charge"):
             continue
-        _apply_info(item, _lookup(item))
+        info = _lookup(item)
+        found[id(item)] = info
+        _apply_info(item, info)
 
     # A vendor can print the SAME physical part twice on one PO as separate
     # serialized units (e.g. "18.5 LED MONITOR ... RAA06UW05165" / "...
@@ -387,35 +519,93 @@ def _apply_hsn_map(data, order_no, hsn_map):
     # unit's own PDF text doesn't happen to equal that one confirmed string
     # can never get its own GetHSNDetails match by exact text, no matter how
     # many times a description gets "confirmed" on Part Description Mapping
-    # - only one sibling's text can ever be the confirmed one at a time. A
-    # sibling on the same PO sharing the same HSN/SAC code (the PDF's own
-    # stated code - reliable even before any match exists) and the same
-    # Rate is, in practice, the same generic part: inherit its resolved
-    # Nav Item No/HSN data too, instead of staying permanently unmatched.
+    # - only one sibling's text can ever be the confirmed one at a time. So
+    # such a line takes its sibling's Nav Item No/HSN data - but only when it
+    # really is the same part: same HSN/SAC, same Rate, the same text apart
+    # from the serial number, AND Service First received enough units of that
+    # item for both lines. Same HSN and Rate alone is not proof (a Dell and
+    # an Acer adapter at one price); those stay unmatched -> DATA MISMATCH.
+    units = {}
+    for row in received:
+        key = _clean(row.get("Nav_Item_No"))
+        units[key] = units.get(key, 0) + 1
+
+    def _enough_received(nav_item_no, item):
+        key = _clean(nav_item_no)
+        used = sum(_line_quantity(other) for other in items
+                   if not other.get("_charge") and not other.get("_hsn_nav_item_no_missing")
+                   and _clean(other.get("Nav_Item_No")) == key)
+        return used + _line_quantity(item) <= units.get(key, 0)
+
     for item in items:
         if item.get("_charge") or not item.get("_hsn_nav_item_no_missing"):
             continue
         hsn = str(item.get("hsn") or "").strip()
         if not hsn:
             continue
-        sibling = next(
-            (
-                other for other in items
-                if other is not item and not other.get("_charge")
-                and not other.get("_hsn_nav_item_no_missing")
-                and str(other.get("hsn") or "").strip() == hsn
-                and other.get("rate") == item.get("rate")
-            ),
-            None,
-        )
-        if sibling is None:
-            continue
-        _apply_info(item, _lookup(sibling))
+        for other in items:
+            if (other is item or other.get("_charge") or other.get("_hsn_nav_item_no_missing")
+                    or str(other.get("hsn") or "").strip() != hsn
+                    or other.get("rate") != item.get("rate")
+                    or _without_serials(other) != _without_serials(item)
+                    or not _enough_received(other.get("Nav_Item_No"), item)):
+                continue
+            found[id(item)] = found[id(other)]
+            _apply_info(item, found[id(item)])
+            break
 
 
 # ---------------------------------------------------------------------------
 # Orchestration
 # ---------------------------------------------------------------------------
+
+def _attach_sf_parts(invoices):
+    """Put Service First's own parts of each PO (name, mapped description,
+    price) on its invoice for _swapped_mapping_problem. When that call fails
+    nothing is attached and the check is simply not made."""
+    by_po = {}
+    for row in get_specification_mismatch_records(sorted({order_no for _, order_no in invoices})):
+        by_po.setdefault(_clean(row.get("PurchaseOrderNo")), []).append({
+            k: row.get(k) for k in ("PartNo", "PartSpecification", "UnitPrice", "Nav_Part_Description")})
+    for data, order_no in invoices:
+        data["_sf_parts"] = by_po.get(_clean(order_no), [])
+
+
+def _swapped_mapping_problem(data):
+    """Reason text when two descriptions are mapped to each other's part in
+    Service First: each line carries the price of the part the OTHER line is
+    mapped to. A plain price difference with the PO is not a swap and is not
+    reported. "" when nothing is wrong.
+    Sample: keyboard A (2850) mapped to part B (3500) and B (3500) to A (2850)"""
+    def price(value):
+        try:
+            return round(float(str(value or 0).replace(",", "")), 2)
+        except ValueError:
+            return 0.0
+
+    items = data.get("items") or []
+    older = _older_forms(items)
+    lines = []
+    for item in items:
+        if item.get("_charge"):
+            continue
+        for text in _description_forms(item) + older[id(item)]:
+            part = next((p for p in data.get("_sf_parts") or []
+                         if _clean(p.get("Nav_Part_Description")) == _clean(text)), None)
+            if part:
+                lines.append((item, price(item.get("rate")), part, price(part.get("UnitPrice"))))
+                break
+    for i, (item, rate, part, part_price) in enumerate(lines):
+        for other, other_rate, other_part, other_price in lines[i + 1:]:
+            if part is not other_part and rate != other_rate \
+                    and rate == other_price and other_rate == part_price:
+                return (
+                    f'Wrong mapping in Service First: "{item.get("Description")}" ({rate:g}) is mapped to '
+                    f'{part.get("PartSpecification")} ({part_price:g}), and "{other.get("Description")}" '
+                    f'({other_rate:g}) is mapped to {other_part.get("PartSpecification")} ({other_price:g}). '
+                    "They look exchanged - correct them in Part Description Mapping.")
+    return ""
+
 
 def fetch_sf_batch(invoices):
     """
@@ -429,15 +619,16 @@ def fetch_sf_batch(invoices):
     Sample: fetch_sf_batch([{'buyer_order_no': 'SPRPUR/2026/04/27-83650', 'items': []}])
     """
     order_nos = []
-    hsn_items = []
+    with_order = []
     for data in invoices:
         order_no = (data.get("buyer_order_no") or "").strip()
         if order_no:
             order_nos.append(order_no)
-            hsn_items.extend(_hsn_lookup_items(data, order_no))
+            with_order.append((data, order_no))
 
     spare_map = get_spare_purchase_items(order_nos) if order_nos else {}
-    hsn_map = get_hsn_details(hsn_items) if hsn_items else {}
+    hsn_map = _fetch_hsn_map(with_order) if with_order else {}
+    _attach_sf_parts(with_order)
     return spare_map, hsn_map
 
 
@@ -476,8 +667,9 @@ def enrich_invoice(data):
     if _base_url() and order_no:
         rows = get_spare_purchase_items([order_no]).get(_clean(order_no), [])
 
-    hsn_items = _hsn_lookup_items(data, order_no) if rows else []
-    hsn_map = get_hsn_details(hsn_items) if hsn_items else {}
+    hsn_map = _fetch_hsn_map([(data, order_no)]) if rows else {}
+    if rows:
+        _attach_sf_parts([(data, order_no)])
 
     return _apply_sf_to_invoice(data, order_no, rows, hsn_map)
 
@@ -495,7 +687,7 @@ def _apply_sf_to_invoice(data, order_no, rows, hsn_map):
     # reservation lookup never discards HSN data that was fetched fine -
     # the invoice can still fail its verdict below for lacking reservation
     # data, but its Purchase Line fields won't be blanked out for it.
-    _apply_hsn_map(data, order_no, hsn_map)
+    _apply_hsn_map(data, order_no, hsn_map, rows)
 
     if rows:
         apply_sf_item_defaults(rows)
@@ -574,6 +766,29 @@ def _apply_sf_to_invoice(data, order_no, rows, hsn_map):
     return evaluate_invoice(data)
 
 
+def _received_quantity_problem(items, sf_items):
+    """Reason text when a line's item no. was not received on this PO, or is
+    billed for more units than Service First received; "" when all is fine.
+    `sf_items` holds one row per received unit.
+    Sample: 2 lines of item X, 1 X received ->
+    "Item X is billed for 2 but Service First received 1 - ..." """
+    received, billed, names = {}, {}, {}
+    for row in sf_items:
+        key = _clean(row.get("Nav_Item_No"))
+        received[key] = received.get(key, 0) + 1
+    for item in items:
+        key = _clean(item.get("Nav_Item_No"))
+        if item.get("_charge") or not key:
+            continue
+        billed[key] = billed.get(key, 0) + _line_quantity(item)
+        names[key] = str(item.get("Nav_Item_No")).strip()
+    for key, quantity in billed.items():
+        if quantity > received.get(key, 0):
+            return (f"Item {names[key]} is billed for {quantity} but Service First received "
+                    f"{received.get(key, 0)} - check Part Description Mapping")
+    return ""
+
+
 def evaluate_invoice(data):
     """
     Decide the tracker verdict for one extracted invoice. Returns:
@@ -591,6 +806,9 @@ def evaluate_invoice(data):
     order_no = str(data.get("buyer_order_no") or "").strip()
     sf_items = data.get("sf_items") or []
     is_synced = bool(sf_items)
+    # Saved with the invoice so the Dashboard can show it.
+    data["sf_problem"] = _swapped_mapping_problem(data) if sf_items else ""
+    data.pop("_sf_parts", None)
 
     # tbl_status names are stored UPPER CASE — keep every status string here
     # upper case too (also matches the per-status folder names).
@@ -673,9 +891,17 @@ def evaluate_invoice(data):
         # vendor yet.
         for sf in sf_items:
             if not str(sf.get("Nav_Item_No") or "").strip():
-                return fail("Nav item No not mapped in SF")
+                return fail("Nav item No not mapped in SF", status="DATA MISMATCH")
             if not str(sf.get("Nav_VendorCode") or "").strip():
-                return fail("NAV Vendor Code not Mapped in SF")
+                return fail("NAV Vendor Code not Mapped in SF", status="DATA MISMATCH")
+
+        # Every line has an item no., but it must also be an item this PO
+        # really received, and not for more units than were received - two
+        # descriptions swapped between parts of the same price in Service
+        # First (laptop HDD / desktop HDD) show up nowhere else.
+        problem = _received_quantity_problem(items, sf_items)
+        if problem or data["sf_problem"]:
+            return fail(problem or data["sf_problem"], status="DATA MISMATCH")
 
         return {"status": "READY TO LOAD", "is_active": True, "is_synced": True,
                 "errors": [], "reason": ""}

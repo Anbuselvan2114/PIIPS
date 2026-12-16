@@ -39,11 +39,12 @@ function RetryFileList({ status, user }) {
       </div>
       {error && <div className="alert alert-danger">{error}</div>}
       <DataTable
-        rows={files.map((f) => ({ _key: f.name, name: f.name, size: f.size }))}
+        rows={files.map((f) => ({ _key: f.name, name: f.name, size: f.size, reason: f.reason || "" }))}
         searchKeys={["name"]} empty={`No files in ${status}.`}
         columns={[
           { key: "name", label: "File" },
           { key: "size", label: "Size", render: (r) => `${(r.size / 1024).toFixed(1)} KB` },
+          ...(status === "UNSUPPORTED" ? [{ key: "reason", label: "Reason", render: (r) => r.reason || "—" }] : []),
         ]} />
     </div>
   );
