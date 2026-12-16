@@ -286,6 +286,22 @@ _STATE_NAME_TO_CODE = {
     name.lower(): (code, name) for code, (name, _short) in STATE_CODES.items()
 }
 
+def _fix_scan_marks(text):
+    """Two marks a scan leaves in an address: a table border read as a letter
+    after the closing comma ("HABIBULLAH RD,E"), and a city whose last "i"
+    was read as "l" ("Chennal")."""
+    text = re.sub(r"(?m),[A-Z|]$", ",", text)
+
+    def city(m):
+        word = m.group(0)
+        fixed = word[:-1] + "i"
+        if word.lower() not in _KNOWN_CITIES and fixed.lower() in _KNOWN_CITIES:
+            return fixed
+        return word
+
+    return re.sub(r"\b[A-Z][a-z]{3,}l\b", city, text)
+
+
 def _fix_state_typo(text):
     """A two-word state name with one wrong letter, as some vendors print it
     ("TAMIL MADU"), put right so it is recognised as the state and does not
@@ -1791,6 +1807,8 @@ def _gst_amount_from_text(text):
 # stop at (e.g. "Invioce No: 1413    03.08.2026", where the trailing date
 # belongs to a different column entirely) - strip a trailing date pattern
 # rather than keeping it glued onto the number.
+# The transport caption printed right after the number ("445 GR/RR No.").
+_TRAILING_CAPTION_RE = re.compile(r"(?i)\s+G\.?\s*R\.?\s*/\s*R\.?\s*R\b.*$")
 _TRAILING_DATE_RE = re.compile(r"\s+\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\s*$")
 
 
@@ -1869,7 +1887,8 @@ def build_invoice_json(result, pdf_path=""):
 
     # "JaipurRajasthan302019": keep a PIN glued to the word before it readable.
     seller_addr, buyer_addr, consignee_addr = (
-        _fix_state_typo(re.sub(r"(?<=[A-Za-z])(?=[1-9]\d{5}\b)", " ", fields.get(k, "") or ""))
+        _fix_scan_marks(_fix_state_typo(
+            re.sub(r"(?<=[A-Za-z])(?=[1-9]\d{5}\b)", " ", fields.get(k, "") or "")))
         for k in ("Seller Address", "Buyer Address", "Consignee Address"))
 
     # "X Limited (formerly known as Y Private / Limited)" above the street is
@@ -2561,20 +2580,14 @@ def build_invoice_json(result, pdf_path=""):
 
     # ---- assembled schema ------------------------------------------------
 
-    invoice_no_v = _TRAILING_DATE_RE.sub("", fields.get("Invoice No.", "") or "").strip()
+    invoice_no_v = _TRAILING_CAPTION_RE.sub("", fields.get("Invoice No.", "") or "")
+    invoice_no_v = _TRAILING_DATE_RE.sub("", invoice_no_v).strip()
     if not invoice_no_v:
         # A utility bill's own REAL invoice number, squashed onto a grid
         # row with no separators at all (see telecom_statement.py) - tried
-        # before the bare handwritten reference below, since this is the
-        # vendor's own genuine invoice number, not an internal tracking
-        # code, when both happen to be present on the same page.
+        # only when no labelled number was found. The filing number our own
+        # staff write on a bill ("PTEXPINV-2627-00733") is never used.
         invoice_no_v = telecom_statement.find_utility_invoice_no(result.get("Text", ""))
-    if not invoice_no_v:
-        # Some telecom/utility statements print their own invoice
-        # reference as a bare, unlabeled code (see telecom_statement.py) -
-        # only tried once the ordinary labelled "Invoice No." anchor AND
-        # the utility grid-row fallback above have both come up empty.
-        invoice_no_v = telecom_statement.find_statement_invoice_no(result.get("Text", ""))
 
     # A telecom/utility "charges summary" statement (see telecom_statement.py)
     # states its real Seller Name inside a stock legal sentence instead of

@@ -11,6 +11,44 @@ sub-versions.
 
 ## Unreleased (next version)
 
+### Scanned bills: a value is used only when it is proven
+
+- Every line of a scan is read twice. Where the two readings differ in a value
+  the invoice needs, the file goes to Unsupported with the reason "Poor PDF -
+  not clear: <fields>. Please upload a clearer PDF." and nothing is saved.
+  A GSTIN is proven by its check digit, page totals by the printed total.
+- A vendor's earlier invoices can only reject a value (a name or PIN that is
+  nearly, but not exactly, the known one). No value is ever copied from them.
+- Handwriting is ignored, except the G/L code and the NAV vendor code. Our own
+  filing number ("PTEXPINV-2627-00733") is never used as an invoice number, and
+  a handwritten purchase order number is not read.
+- An unclear handwritten vendor code goes to Unsupported ("Poor PDF - not
+  clear: Vendor Code") instead of New Template. The code in the file name is
+  still used first.
+- Look-alike characters settled by the printed shape or the word: "O" read as
+  "0" in a code, "LAPT0P", "MALLIGA!", "Ij 706" -> "lj 706". Lost spaces are
+  put back ("M200Printer" -> "M200 Printer"); an HSN printed against a table
+  line ("|998713") is read.
+- The next caption no longer sticks to the invoice number ("445 GR/RR No").
+
+### Freight line Type on SERVICE and EXPENSES
+
+- The freight/courier line takes its Type from the template ("G/L Account"),
+  like every other line of these invoices. PART keeps "Charge (Item)".
+
+### Scanned bills: letterhead, invoice number and city fixes
+
+- Small letterhead print that a full-page scan skips (GSTIN, an address line,
+  the city line) is read a second time, enlarged; only a clear reading is kept.
+- An invoice number printed over two lines next to its date is joined
+  (Zaco "ZCPLC2627JU-" + "L030" -> "ZCPLC2627JUL030").
+- A capital "I" read as "1" inside a code is corrected from its printed shape.
+- A PIN outside the seller's own GST state is read again.
+- The City columns never carry a PIN code; it stays in the Post Code column.
+- A trained format saved without a GSTIN still matches by vendor name.
+- A trained SERVICE/EXPENSES bill with no vendor code goes to Unsupported with
+  the reason "Vendor code missing".
+
 ### Batch status: Rejected By Accounts no longer shows as a stuck "In Progress"
 
 - A rejected invoice is folded into the Loaded tier for the Dashboard's

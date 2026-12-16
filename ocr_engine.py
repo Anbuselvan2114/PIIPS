@@ -275,6 +275,7 @@ def _split_handwriting_off_amounts(boxes):
         m = _AMOUNT_PLUS_CODE_RE.match((b.get("text") or "").strip())
         if m:
             b["text"] = m.group(1)
+            b["code_beside"] = True
 
 
 _HALF_AND_FULL_GST_RATES = (2.5, 5, 6, 9, 12, 14, 18, 20, 28, 40)
@@ -299,6 +300,164 @@ def _correct_summary_rates(entry):
             proved = next((r for r in _HALF_AND_FULL_GST_RATES if abs(r - real) < 0.02), None)
             if proved:
                 entry[f"{tax}_Rate_%"] = f"{proved:g}%"
+
+
+# First caption of a customer block: the seller's own block ends above it.
+_PARTY_CAPTION_RE = re.compile(
+    r"(?i)(?:buyer|consignee|bill(?:ed)?\s*to|ship(?:ped)?\s*to|billing|shipping|delivery\s*address|"
+    r"customer|sold\s*to|party|guest|invoice\s*sent|m/s|to\b)")
+
+# First digit(s) of the PIN codes in each state (India Post zones), by GST
+# state code.
+_PIN_ZONE = {
+    "01": "1", "02": "1", "03": "1", "04": "1", "06": "1", "07": "1", "38": "1",
+    "05": "2", "09": "2", "08": "3", "24": "3", "26": "34",
+    "22": "4", "23": "4", "27": "4", "30": "4", "28": "5", "29": "5", "36": "5", "37": "5",
+    "32": "6", "33": "6", "34": "6", "31": "6", "19": "7", "21": "7",
+    "10": "8", "20": "8",
+}
+
+
+def reading_key(text):
+    """What two readings of the same print must share: letters and digits,
+    and the point inside a number - never spacing, case or punctuation."""
+    text = re.sub(r"(?<!\d)\.|\.(?!\d)", "", str(text or ""))
+    return re.sub(r"[^A-Z0-9.]", "", text.upper())
+
+
+def _fix_look_alikes(text):
+    """Characters no print can have meant where they stand."""
+    # "MALLIGA!": an I at the end of a word in capitals.
+    text = re.sub(r"(?<=[A-Z]{3})!(?![\w!])", "I", text)
+    # "Hp Ij 706": no word starts that way, the print is "lj".
+    text = re.sub(r"\bIj(?=\b|\d)", "lj", text)
+    # "LAPT0P": a zero inside a word of letters.
+    return re.sub(r"\b[A-Z]{2,}0[A-Z]+\b",
+                  lambda m: m.group().replace("0", "O") if len(m.group()) >= 6 else m.group(), text)
+
+
+def _ink_colour(image, box):
+    """How coloured the ink of one box is: near 0 for black print, high for a
+    pen (0-255)."""
+    crop = image[max(0, int(box["top"])):int(box["bottom"]), max(0, int(box["left"])):int(box["right"])]
+    if not crop.size:
+        return 0
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+    level, _ = cv2.threshold(gray, 0, 255, cv2.THRESH_OTSU)
+    ink = crop[gray < level].astype(int)
+    return int(np.median(ink.max(1) - ink.min(1))) if len(ink) >= 20 else 0
+
+
+def _ends_in_table_line(image, box):
+    """True when the last stroke of a box is a piece of the table border, not
+    the "1" it was read as: a thin plain bar (a printed 1 has its flag)
+    standing further off than the characters stand from each other."""
+    h = int(box["bottom"] - box["top"])
+    crop = image[max(0, int(box["top"])):int(box["bottom"]),
+                 max(0, int(box["right"] - 4 * h)):int(box["right"] + 0.15 * h)]
+    if not crop.size or h < 12:
+        return False
+    gray = cv2.cvtColor(cv2.resize(crop, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC), cv2.COLOR_BGR2GRAY)
+    level, _ = cv2.threshold(gray, 0, 255, cv2.THRESH_OTSU)
+    inked = (gray < level).sum(axis=0) >= 3
+    edges = np.flatnonzero(np.diff(np.concatenate(([0], inked.astype(int), [0]))))
+    strokes = list(zip(edges[::2], edges[1::2]))
+    if len(strokes) < 4:
+        return False
+    gaps = [b[0] - a[1] for a, b in zip(strokes, strokes[1:])]
+    width = strokes[-1][1] - strokes[-1][0]
+    return width <= 0.18 * 3 * h * 0.8 and gaps[-1] >= 1.8 * max(1, sorted(gaps[:-1])[len(gaps[:-1]) // 2])
+
+
+# The only handwriting that is data: a captioned G/L or NAV vendor code.
+_HANDWRITTEN_DATA_RE = re.compile(r"(?i)\bnav\b|\bven[a-z0-9]|c[o0]d[eo0]|g\s*[/|\\]\s*l|\bgl\b")
+# ...or an entry of the G/L code list written below its caption ("2)40301011").
+_HANDWRITTEN_CODE_RE = re.compile(r"^\W*(?:\d\s*[).]\s*)?(?=(?:\D*\d){5})[0-9A-Z]{7,10}\W*$")
+# Our own filing number written on the bill ("PTEXPINV-26Q7-00183").
+_FILING_NO_RE = re.compile(r"(?i)^(?=.*\d)\W*[A-Z]{1,4}\s*EXP\s*[A-Z]{1,5}\s*[-\s]")
+
+
+def _without_handwriting(rows):
+    """Rows without the remarks someone wrote on the bill by hand. They are
+    not part of the invoice and cannot be read reliably, so no field may be
+    built from them."""
+    kept = []
+    for row in rows:
+        captioned = _HANDWRITTEN_DATA_RE.search(" ".join(w["text"] for w in row))
+        row = [w for w in row if not w.get("handwritten") or (
+            (captioned or _HANDWRITTEN_CODE_RE.match(w["text"])) and not _FILING_NO_RE.match(w["text"]))]
+        if row:
+            kept.append(row)
+    return kept
+
+
+def _fix_bar_read_as_one(image, boxes):
+    """A capital "I" inside a code is read as "1" ("HF2733I012966787"). Where
+    the same code also prints real ones, the print itself tells them apart:
+    the "I" is a plain upright bar, the ones are not. Changed only when every
+    character of the code stands clear of the next, so each shape belongs to
+    a known character. `boxes` is updated in place."""
+    for b in boxes:
+        text = b["text"].strip()
+        if (text.count("1") < 2 or not re.fullmatch(r"[A-Z]{1,4}[A-Z0-9]{7,}", text)
+                or sum(c.isdigit() for c in text) < 6):
+            continue
+        crop = image[max(0, int(b["top"])):int(b["bottom"]), max(0, int(b["left"])):int(b["right"])]
+        if not crop.size:
+            continue
+        gray = cv2.cvtColor(cv2.resize(crop, None, fx=4, fy=4, interpolation=cv2.INTER_CUBIC),
+                            cv2.COLOR_BGR2GRAY)
+        _, ink = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+        _, _, stats, _ = cv2.connectedComponentsWithStats(ink, connectivity=8)
+        shapes = sorted((tuple(s) for s in stats[1:]), key=lambda s: s[0])
+        tallest = max((s[3] for s in shapes), default=0)
+        shapes = [s for s in shapes if s[3] >= 0.6 * tallest]
+        if len(shapes) != len(text):
+            continue
+        ones = [i for i, c in enumerate(text) if c == "1"]
+        bars = [i for i in ones
+                if shapes[i][2] <= 0.28 * shapes[i][3]
+                and shapes[i][4] >= 0.7 * shapes[i][2] * shapes[i][3]]
+        others = [shapes[i][2] for i in ones if i not in bars]
+        if bars and others and max(shapes[i][2] for i in bars) <= 0.6 * min(others):
+            fixed = "".join("I" if i in bars else c for i, c in enumerate(text))
+            if b.get("proven"):
+                b["second"] = fixed
+            b["text"] = fixed
+
+
+def _fix_letter_o_read_as_zero(image, boxes):
+    """A capital "O" inside a code is read as "0" ("20261130OTH045"). The same
+    code's real zeros tell it apart: they share one narrow shape and the
+    letter is clearly rounder. Changed only beside a letter, with two or more
+    zeros to compare, and when every character stands clear of the next.
+    `boxes` is updated in place."""
+    for b in boxes:
+        found = re.search(r"[A-Z0-9]{8,}$", b["text"].strip())
+        code = found.group() if found else ""
+        if code.count("0") < 3 or not re.search(r"[A-Z]", code):
+            continue
+        crop = image[max(0, int(b["top"])):int(b["bottom"]), max(0, int(b["left"])):int(b["right"])]
+        if not crop.size:
+            continue
+        gray = cv2.cvtColor(cv2.resize(crop, None, fx=4, fy=4, interpolation=cv2.INTER_CUBIC),
+                            cv2.COLOR_BGR2GRAY)
+        _, ink = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+        _, _, stats, _ = cv2.connectedComponentsWithStats(ink, connectivity=8)
+        tallest = max((s[3] for s in stats[1:]), default=0)
+        shapes = sorted((tuple(s) for s in stats[1:] if s[3] >= 0.6 * tallest), key=lambda s: s[0])
+        if len(shapes) != sum(c.isalnum() for c in b["text"]):
+            continue
+        roundness = {i: s[2] / s[3] for i, (c, s) in enumerate(zip(code, shapes[-len(code):])) if c == "0"}
+        widest = max(roundness, key=roundness.get)
+        others = [r for i, r in roundness.items() if i != widest]
+        beside = code[max(0, widest - 1):widest] + code[widest + 1:widest + 2]
+        if (max(others) - min(others) <= 0.1 and 1.2 * max(others) <= roundness[widest] <= 1.2
+                and re.search(r"[A-Z]", beside)):
+            fixed = code[:widest] + "O" + code[widest + 1:]
+            b["text"] = b["text"].strip()[:-len(code)] + fixed
+            if b.get("proven"):
+                b["second"] = b["text"]
 
 
 def _scan_not_clear(result):
@@ -1206,7 +1365,7 @@ class OCREngine:
         retry_boxes = self.normalize_result(retry_result)
         return retry_boxes[0] if len(retry_boxes) == 1 else None
 
-    def _reread_skipped_hsn(self, image, items, table_rows):
+    def _reread_skipped_hsn(self, image, items, table_rows, boxes):
         """On a scan, OCR can skip one line's printed HSN/SAC cell entirely.
         When other lines have theirs, the cell's place is known - the same
         column, on this line's own row - so just that cell is read again,
@@ -1239,6 +1398,10 @@ class OCREngine:
             if (re.fullmatch(r"\d{4}|\d{6}|\d{8}", code)
                     and got["confidence"] >= _LOW_CONFIDENCE_RETRY_ACCEPT_MIN):
                 item["HSN"] = code
+                again = re.sub(r"\s", "", self._ocr_crop(
+                    image, ref["left"] - 5, top - 3, ref["right"] + 5, bottom + 3, 2, det=False)[0])
+                boxes.append(dict(ref, top=top, bottom=bottom, y=top, text=code, second=again,
+                                  proven=again == code, handwritten=False))
 
     def _retry_low_confidence_boxes(self, image, boxes):
         """A second, closer look at the few boxes PaddleOCR itself flagged
@@ -1271,6 +1434,191 @@ class OCREngine:
                 b["text"] = retry_box["text"]
                 b["confidence"] = retry_box["confidence"]
         return boxes
+
+    def _ocr_crop(self, image, left, top, right, bottom, scale, det=True):
+        """Read one region enlarged. det=True: its boxes, in page coordinates.
+        det=False: (text, confidence) of the region taken as one line."""
+        h, w = image.shape[:2]
+        left, top = max(0, int(left)), max(0, int(top))
+        crop = image[top:min(h, int(bottom)), left:min(w, int(right))]
+        if not crop.size:
+            return [] if det else ("", 0.0)
+        crop = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+        try:
+            with OCREngine._ocr_lock:
+                OCREngine.initialize()
+                result = OCREngine._ocr.ocr(crop, det=det, rec=True, cls=False)
+            if not det:
+                return result[0][0][0], float(result[0][0][1])
+            found = self.normalize_result(result)
+        except Exception:  # noqa: BLE001 - a second look is never fatal
+            return [] if det else ("", 0.0)
+        for b in found:
+            for k in ("x", "left", "right", "center_x"):
+                b[k] = b[k] / scale + left
+            for k in ("y", "top", "bottom", "center_y"):
+                b[k] = b[k] / scale + top
+            for k in ("width", "height"):
+                if k in b:
+                    b[k] = b[k] / scale
+            b["box"] = [[p[0] / scale + left, p[1] / scale + top] for p in b["box"]]
+        return found
+
+    def _second_look(self, image, boxes):
+        """Read every line of a scan once more, enlarged and on its own. Two
+        readings that agree prove the text; a disagreement means the print is
+        not clear enough to trust ("second" / "proven" on each box, used by
+        proof.py). The same look tells handwriting from print by its ink and
+        restores a space lost on the full page ("SENAITHALAIVAR")."""
+        for b in boxes:
+            edges = (b["left"] - 5, b["top"] - 3, b["right"] + 5, b["bottom"] + 3)
+            second, conf = self._ocr_crop(image, *edges, 2, det=False)
+            second = second.strip()
+            code_beside = _AMOUNT_PLUS_CODE_RE.match(second)
+            if code_beside:
+                second, b["code_beside"] = code_beside.group(1), True
+            b["second"], b["second_confidence"] = second, conf
+            if conf < 0.85 and reading_key(second) != reading_key(b["text"]):
+                # Enlarging blurred this line instead: one more look decides.
+                third, third_conf = self._ocr_crop(image, *edges, 3, det=False)
+                if third_conf >= 0.85 and reading_key(third) == reading_key(b["text"]):
+                    second, conf = third.strip(), third_conf
+                    b["second"], b["second_confidence"] = second, conf
+            b["proven"] = bool(reading_key(second)) and reading_key(second) == reading_key(b["text"])
+            b["ink"] = _ink_colour(image, b)
+            if (b["proven"] and conf >= 0.9 and second.count(" ") > b["text"].strip().count(" ")
+                    and re.sub(r"\s", "", second) == re.sub(r"\s", "", b["text"])
+                    and self._ocr_crop(image, *edges, 1, det=False)[0].strip().count(" ")
+                    > b["text"].strip().count(" ")):
+                b["text"] = second
+            # "|998713": the column line read along with the text.
+            if b["proven"] and "|" in (b["text"].strip()[0], b["text"].strip()[-1]) and not (
+                    "|" in (second[0], second[-1])):
+                b["text"] = b["text"].strip().strip("|").strip()
+            # A table line beside the text read as its last "1" ("0104 |").
+            if re.search(r"\d[1Il|]$", b["text"].strip()) and _ends_in_table_line(image, b):
+                b["proven"], b["table_line"] = False, True
+            b["text"], b["second"] = _fix_look_alikes(b["text"]), _fix_look_alikes(b["second"])
+        print_ink = sorted(b["ink"] for b in boxes if b["confidence"] >= 0.95)
+        usual = print_ink[len(print_ink) // 2] if print_ink else 0
+        heights = sorted(b["height"] for b in boxes)
+        tall = 1.4 * heights[len(heights) // 2] if heights else 0
+        letterhead = min([b["top"] for b in boxes if _PARTY_CAPTION_RE.match(b["text"].strip())]
+                         + [image.shape[0] * 0.35])
+        for b in boxes:
+            pen = b["ink"] >= max(45, usual + 25) and (not b["proven"] or b["confidence"] < 0.93)
+            # Black pen: much taller than the print around it and less surely
+            # read. The letterhead's own large titles are left out of this.
+            scrawl = len(reading_key(b["text"])) >= 4 and b["top"] > letterhead and (
+                (not b["proven"] and b["confidence"] < 0.86 and b["height"] > tall)
+                or (b["confidence"] < 0.96 and b["height"] > 1.4 * tall))
+            # A printed amount with a code written right beside it is print.
+            b["handwritten"] = bool(pen or scrawl) and not b.get("code_beside")
+
+    def _reread_letterhead(self, image, boxes):
+        """A second, enlarged look at the seller's printed block of a scan
+        (everything above the first Bill To / Ship To caption). On the whole
+        page its small print is shrunk so far that a line can be skipped
+        outright (the GSTIN line of a letterhead, one line of an address) or
+        lose a comma ("C-179, 10th" -> "C-17910th"). `boxes` is updated in
+        place; only a clearly read line is ever added."""
+        captions = [b["top"] for b in boxes if _PARTY_CAPTION_RE.match(b["text"].strip())]
+        limit = min(captions + [image.shape[0] * 0.35])
+        block = sorted((b for b in boxes if b["bottom"] <= limit + b["height"] * 0.5),
+                       key=lambda b: b["center_y"])
+
+        def overlap(a, b):
+            return min(a["right"], b["right"]) - max(a["left"], b["left"])
+
+        def seller_zone(lines):
+            """First PIN digits possible in the state of the seller's GSTIN."""
+            for b in lines:
+                code = anchor_extract._gstin_from_text(b["text"])
+                if len(code) == 15 and anchor_extract._gstin_checksum_ok(code):
+                    return _PIN_ZONE.get(code[:2])
+            return None
+
+        added = []
+        looked = 0
+        for i, a in enumerate(block):
+            below = next((b for b in block[i + 1:]
+                          if b["center_y"] - a["center_y"] > a["height"] * 0.5
+                          and overlap(a, b) > 0.5 * min(a["width"], b["width"])), None)
+            if below is None or looked >= 8:
+                continue
+            gap = below["center_y"] - a["center_y"]
+            # Room for a whole skipped line, but not a genuinely empty area.
+            if not 1.35 * min(a["height"], below["height"]) <= gap <= 4.5 * a["height"]:
+                continue
+            looked += 1
+            left, right = min(a["left"], below["left"]), max(a["right"], below["right"])
+            width = right - left
+
+            def skipped(side, scale):
+                """(lines not read before, True when one runs out of the region)"""
+                lo, hi = max(0, left - side), min(image.shape[1], right + side)
+                lines, cut = [], False
+                faint.append({})
+                for b in self._ocr_crop(image, lo, a["top"] - 4, hi, below["bottom"] + 4, scale):
+                    if (b["confidence"] < 0.75 or len(re.sub(r"\W", "", b["text"])) < 6
+                            or not a["center_y"] < b["center_y"] < below["center_y"]
+                            or b["height"] > 1.6 * max(a["height"], below["height"])):
+                        continue
+                    # Already read: another box on this very line.
+                    if any(overlap(b, o) > 0 and abs(b["center_y"] - o["center_y"])
+                           < 0.35 * max(o["height"], b["height"]) for o in boxes + added):
+                        continue
+                    if b["confidence"] < 0.93:
+                        # Faint "CITY - 641045": kept aside, see below.
+                        m = re.fullmatch(r"([A-Za-z0][A-Za-z0 .]+?)[\s,-]+([1-9]\d{5})\.?",
+                                         b["text"].strip())
+                        if m:
+                            city = m.group(1).upper().replace("0", "O")
+                            faint[-1][(city, m.group(2))] = b
+                        continue
+                    lines.append(b)
+                    cut = cut or (lo > 0 and b["left"] - lo < 12) or (
+                        hi < image.shape[1] and hi - b["right"] < 12)
+                return lines, cut
+
+            faint = []
+            for scale in (2, 4):
+                lines, cut = skipped(0.25 * width, scale)
+                if cut:
+                    lines, cut = skipped(1.5 * width, scale)
+                if lines and not cut:
+                    added.extend(lines)
+                    break
+            else:
+                # A faint city line counts only when every look that saw one
+                # read the very same city and PIN, at least twice, and the PIN
+                # lies in the state of the seller's own GSTIN.
+                seen = [f for f in faint if f]
+                zone = seller_zone(block)
+                if (len(seen) >= 2 and zone and all(f.keys() == seen[0].keys() for f in seen)
+                        and len(seen[0]) == 1):
+                    (city, pin), b = next(iter(seen[-1].items()))
+                    if pin[0] in zone:
+                        added.append(dict(b, text=f"{city} - {pin}"))
+        boxes.extend(added)
+
+        block += added
+        zone = seller_zone(block)
+        for b in block:
+            # "17910th": a house number run into the street's ordinal.
+            if re.search(r"(?i)\d{3,}(?:st|nd|rd|th)\b", b["text"]):
+                text, conf = self._ocr_crop(image, b["left"] - 6, b["top"] - 6,
+                                            b["right"] + 6, b["bottom"] + 6, 2, det=False)
+                plain = [re.sub(r"\W", "", t).lower() for t in (text, b["text"])]
+                if conf >= 0.85 and plain[0] == plain[1]:
+                    b["text"] = text.strip()
+            # A PIN code outside the seller's own state (by its GSTIN).
+            pin = re.search(r"(?<!\d)[1-9]\d{5}(?!\d)", b["text"])
+            if zone and pin and pin.group()[0] not in zone:
+                again = self._zoom_crop_reread(image, b)
+                new = again and re.search(r"(?<!\d)[1-9]\d{5}(?!\d)", again["text"])
+                if new and new.group()[0] in zone and new.group()[1:] == pin.group()[1:]:
+                    b["text"] = b["text"].replace(pin.group(), new.group())
 
     # Single-value fields reprinted identically across a multi-page
     # invoice already get a correction chance from _resolve_consensus_value
@@ -1399,6 +1747,11 @@ class OCREngine:
 
                 boxes = self._retry_low_confidence_boxes(image, boxes)
                 _split_handwriting_off_amounts(boxes)
+                if image is not None:
+                    self._reread_letterhead(image, boxes)
+                    self._second_look(image, boxes)
+                    _fix_bar_read_as_one(image, boxes)
+                    _fix_letter_o_read_as_zero(image, boxes)
 
             self._report(0.55)      # text/OCR boxes in hand
 
@@ -1478,6 +1831,7 @@ class OCREngine:
                 boxes
             )
             rows = self.merge_table_header_rows(rows)
+            rows = _without_handwriting(rows)
             self._report(0.7)       # rows grouped
 
             # -----------------------------------------
@@ -1607,7 +1961,7 @@ class OCREngine:
                 )
                 _join_wrapped_hsn(items, table_rows)
                 if image is not None:
-                    self._reread_skipped_hsn(image, items, table_rows)
+                    self._reread_skipped_hsn(image, items, table_rows, boxes)
 
             if not items:
 
@@ -5732,10 +6086,12 @@ class OCREngine:
             return None
 
         taxable = totals[-1]
-        lines = {}
+        lines, names = {}, {}
         for label, amt in sections[0]:
-            base = self._TRAILING_SEQ_MARKER_RE.sub("", label).strip() or label
-            lines[base.upper()] = lines.get(base.upper(), 0.0) + amt
+            base = (self._TRAILING_SEQ_MARKER_RE.sub("", label).strip() or label).upper()
+            # "REVERSE PAGE-1" and "REVERSEPAGE-2" are the same charge.
+            base = names.setdefault(re.sub(r"\s", "", base), base)
+            lines[base] = lines.get(base, 0.0) + amt
         surcharge = sum(a for section in sections[1:-1] for _, a in section)
         base_total = sum(lines.values())
         if surcharge and base_total:

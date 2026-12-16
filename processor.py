@@ -38,6 +38,7 @@ from invoice_schema import (
 from format_model import FormatModel
 import template_store
 import service_api
+import proof
 import vendor_code
 
 # On a scanned/OCR'd page, a missing PDF-sourced field is normally left as
@@ -410,6 +411,7 @@ class JobManager:
             # Process mode: assign this run's batch name and load the set of
             # invoices already saved in earlier batches (for de-duplication).
             invoice_map = {}
+            vendor_history = {}
             # One Start run scans every template's Input subfolder at once,
             # so it can easily contain files for several different
             # Templates - each gets its OWN batch (via _batch_name_for
@@ -439,6 +441,7 @@ class JobManager:
                     if (config_store.load_config().get("db_connection") or "").strip():
                         import database
                         invoice_map = database.get_processed_invoices()
+                        vendor_history = database.vendor_history()
                 except Exception:  # noqa: BLE001
                     traceback.print_exc()
                 job.set_prep(55, "Preparing (loading trained templates)")
@@ -630,8 +633,8 @@ class JobManager:
 
                         if ocr_result.get("ScanNotClear"):
                             raise ValueError(
-                                "Scan is not clear. Please scan the invoice "
-                                "again and upload it."
+                                f"{proof.POOR_PDF} - the scan is not clear. "
+                                "Please upload a clearer PDF."
                             )
 
                         # Predict against trained formats (matched once per
@@ -654,9 +657,17 @@ class JobManager:
                         rel = os.path.relpath(src_path, job.source_folder).replace("\\", "/")
                         records = []
 
-                        for group_idx, invoice_ocr in enumerate(invoice_groups):
+                        # Every invoice of the file is proven before any of
+                        # them is accepted, so a doubtful page never leaves
+                        # half a file behind.
+                        group_data = [build_invoice_json(g, src_path) for g in invoice_groups]
+                        if fmt_name is not None and ocr_result.get("IsScanned"):
+                            doubtful = self._unproven_fields(
+                                job, src_path, group_data, ocr_result, vendor_history)
+                            if doubtful:
+                                raise ValueError(proof.poor_pdf_reason(doubtful))
 
-                            data = build_invoice_json(invoice_ocr, src_path)
+                        for group_idx, data in enumerate(group_data):
 
                             data["Template_Name"] = fmt_name
                             data["Template"] = fmt_name
@@ -680,6 +691,9 @@ class JobManager:
                             )
 
                             inv_no = (data.get("invoice_no") or "").strip()
+                            # A caption ("GST") picked up instead of a number.
+                            if not any(ch.isdigit() for ch in inv_no):
+                                inv_no = data["invoice_no"] = ""
 
                             # Static values from the business template chosen
                             # by the PDF's path: <Input>/<entity>/<name>/...
@@ -842,10 +856,7 @@ class JobManager:
                             # already takes) instead of parking it as a
                             # misleading "needs training".
                             if fmt_name is not None and not inv_no and data.get("_is_scanned"):
-                                raise ValueError(
-                                    "Scan is not clear - the invoice number could not be "
-                                    "read. Please scan the invoice again and upload it."
-                                )
+                                raise ValueError(proof.poor_pdf_reason(["Vendor Invoice No."]))
                             # Newer upload convention for SERVICE/EXPENSES
                             # only: the code is typed as the last "_"-segment
                             # of the PDF's own filename instead of
@@ -1032,8 +1043,22 @@ class JobManager:
                                                       f"Code(s) for {len(items)} line item(s).",
                                         }
 
+                                # A code written by hand must be certain; a
+                                # doubtful one is not saved, so nobody takes
+                                # the guess for the real code.
+                                unclear_code = bool(data.get("Nav_VendorCode")) and not filename_vendor_code and (
+                                    data.get("vendor_code_doubtful")
+                                    or (data.get("_is_scanned") and not proof.read_twice(
+                                        data["Nav_VendorCode"], ocr_result.get("Pages"))))
+                                if unclear_code:
+                                    data["Nav_VendorCode"] = data["Pay_to_Vendor_No"] = ""
+
                                 if gl_code_verdict:
                                     verdict = gl_code_verdict
+                                elif unclear_code:
+                                    verdict = {"status": "UNSUPPORTED",
+                                               "is_active": False, "is_synced": False,
+                                               "reason": proof.poor_pdf_reason(["Vendor Code"])}
                                 elif not str(data.get("Nav_VendorCode") or "").strip():
                                     # Per explicit instruction: a trained
                                     # SERVICE/EXPENSES invoice without a Nav
@@ -1048,11 +1073,6 @@ class JobManager:
                                     verdict = {"status": "UNSUPPORTED",
                                                "is_active": False, "is_synced": False,
                                                "reason": vendor_code.MISSING_REASON}
-                                elif data.get("vendor_code_doubtful"):
-                                    verdict = {"status": "NEW TEMPLATE",
-                                               "is_active": False, "is_synced": False,
-                                               "new_format": True,
-                                               "reason": "Nav vendor code format is doubtful — please verify"}
                                 else:
                                     verdict = {"status": "READY TO LOAD", "is_active": True, "is_synced": False}
                                 records.append(_finish_group(ctx, verdict))
@@ -1816,6 +1836,20 @@ class JobManager:
                     config_store.save_unsupported_reason(r.get("file"), r["reason"])
         except Exception:  # noqa: BLE001 - best-effort file organisation
             traceback.print_exc()
+
+    @staticmethod
+    def _unproven_fields(job, src_path, group_data, ocr_result, vendor_history):
+        """Fields of a scanned file that could not be proven (see proof.py)."""
+        import config_store
+        invoice_type = template_store.invoice_type_for_path(job.source_folder, src_path)
+        doubtful = []
+        for data in group_data:
+            for field in proof.unproven(
+                    data, ocr_result.get("Pages"), invoice_type,
+                    vendor_history.get(data.get("seller_gstin") or "")):
+                if field not in doubtful:
+                    doubtful.append(field)
+        return doubtful
 
     @staticmethod
     def _reset_moved_files(job):

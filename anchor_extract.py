@@ -995,7 +995,14 @@ def _merge_wrapped_values(rows):
                 else None
             )
             if target is not None and abs(target["x"] - frag_x) <= 300:
-                new_target = dict(target, text=target["text"].rstrip("-") + text)
+                # The next caption can be glued on after the break
+                # (":ZCPLC2627JU-Date:31-Jul-26"): the wrapped part belongs
+                # in between, under the start of the value.
+                glued = re.match(r"(?i)(\W*[A-Z0-9/-]+)-\s*(date\w*\s*:.*)$", target["text"])
+                if glued and abs(target["x"] - frag_x) <= 40:
+                    new_target = dict(target, text=f"{glued.group(1)}{text} {glued.group(2)}")
+                else:
+                    new_target = dict(target, text=target["text"].rstrip("-") + text)
                 merged[-1] = [w for w in prev_row if w is not target] + [new_target]
                 continue
         merged.append(row)

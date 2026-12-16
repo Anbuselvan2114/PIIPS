@@ -288,9 +288,14 @@ def _link_override(sheet, col, inv, item):
         if col == "Line No.":
             return line_no
         if col == "Type" and (item or {}).get("_charge"):
-            # A freight/courier charge stays a "Charge (Item)" line; every
-            # other line's Type is the template's own Purchase Line value.
-            return item.get("Type", "")
+            # A freight/courier charge on a PART invoice stays a
+            # "Charge (Item)" line. On SERVICE/EXPENSES its "No." is a G/L
+            # code like any other line's, so its Type is the template's own
+            # Purchase Line value too.
+            static_type = ((inv.get("_static") or {}).get("Purchase Line") or {}).get("Type")
+            if (inv.get("_invoice_type") or "").strip().upper() == "PART" or not static_type:
+                return item.get("Type", "")
+            return static_type
         freight = _freight_line_override(sheet, col, inv, item)
         if freight is not None:
             return freight
@@ -404,6 +409,9 @@ def _fit_header_fields(row):
                 if addr2 in row:
                     row[addr2] = second
     for col in ("Pay-to City", "Ship-to City", "Buy-from City"):
+        # The PIN has its own column, whatever a template value carries here.
+        if re.search(r"\d{3}\s?\d{3}\b", str(row.get(col) or "")):
+            row[col] = re.sub(r"[\s,\-–]*\b\d{3}\s?\d{3}\b[\s.,\-–]*", " ", str(row[col])).strip()
         if len(str(row.get(col) or "")) > 30:
             row[col] = str(row[col])[:30].strip()
     for col in ("Pay-to Name", "Ship-to Name", "Buy-from Vendor Name"):

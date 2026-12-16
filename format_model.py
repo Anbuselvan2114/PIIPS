@@ -265,9 +265,10 @@ class FormatModel:
         for fmt in self.formats:
             if gstin and fmt.get("seller_gstin") and fmt["seller_gstin"] == gstin:
                 return fmt["name"], 1.0
-            # Name fallback only when THIS invoice has no trusted GSTIN, so a
-            # GSTIN-keyed vendor is never matched by name alone.
-            if (not gstin and name_key
+            # Name fallback only when this invoice or the trained format has
+            # no trusted GSTIN, so a GSTIN-keyed vendor is never matched by
+            # name alone.
+            if ((not gstin or not fmt.get("seller_gstin")) and name_key
                     and self._norm(fmt.get("seller_name")) == name_key):
                 return fmt["name"], 1.0
             score = self._similarity(pdf_fields, fmt.get("fields", []))
@@ -387,7 +388,7 @@ class FormatModel:
             if gstin and fmt.get("seller_gstin") and fmt["seller_gstin"] == gstin:
                 self._merge_into(fmt, ocr_result, source, persist)
                 return fmt["name"], "merged"
-            if (not gstin and name_key
+            if ((not gstin or not fmt.get("seller_gstin")) and name_key
                     and self._norm(fmt.get("seller_name")) == name_key):
                 self._merge_into(fmt, ocr_result, source, persist)
                 return fmt["name"], "merged"

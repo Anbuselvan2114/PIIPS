@@ -19,11 +19,6 @@ Tax is never its own line item here - same rule as every other invoice
 in PIIPS (see invoice_schema.py). The "Taxes (GST)" row is used only to
 derive one overall tax rate, applied to the real service row(s) like any
 other invoice's own GST %.
-
-Also provides find_statement_invoice_no() for this kind of bill's own
-invoice reference, which some of these statements print with no
-"Invoice No."-style caption at all - just a bare code sitting on the page
-(Airtel's own convention: "PTEXPINV-2627-").
 """
 
 import re
@@ -102,56 +97,6 @@ def parse_charges_summary(text):
     return services, rate
 
 
-# Some of these statements print their own invoice reference with no
-# "Invoice No."-style caption at all - just a bare, hand-written code
-# sitting on the page (Airtel's own convention: "PTEXPINV-2627-").
-# Recognized by this specific prefix, not a generic "any code near the
-# top" guess, which would be far too prone to grabbing unrelated text.
-#
-# Purely numeric after the prefix by the same business rule as gl_code.py
-# (a plain, hand-written reference code) - so a letter OCR'd where a
-# digit belongs is always a misread, never a real character, and safe to
-# normalize rather than reject outright (same physical confusable shapes
-# gl_code.py's own table already validated - "Q" is this module's own
-# extra one, a handwritten "2" misread as "Q", e.g. "Q6Q7" for "2627").
-_DIGIT_CONFUSION_GROUPS = ["0OUD", "1ILJF", "2ZQ", "4A", "5S", "6G", "8B", "9P"]
-_DIGIT_CANON_MAP = {ch: group[0] for group in _DIGIT_CONFUSION_GROUPS for ch in group}
-
-
-def _normalize_digits(raw):
-    """`raw` with every confusable letter mapped to its canonical digit, or
-    None if it contains any character that isn't a digit or one of those
-    known confusables.
-    Sample: _normalize_digits('Q6Q7') -> '2627'"""
-    out = []
-    for ch in raw:
-        if ch.isdigit():
-            out.append(ch)
-            continue
-        mapped = _DIGIT_CANON_MAP.get(ch.upper())
-        if mapped is None:
-            return None
-        out.append(mapped)
-    return "".join(out)
-
-
-_STATEMENT_INVOICE_RE = re.compile(r"(?i)PT\s*EXP\s*INV[\s\-]*([0-9A-Za-z]{2,8})")
-
-
-def find_statement_invoice_no(text):
-    """The bare "PTEXPINV-NNNN" invoice reference some telecom statements
-    print with no label at all, or "" if not found (including when the
-    code itself is too garbled to normalize into a plausible number).
-    Sample: find_statement_invoice_no("blah PTEXPINV-2627- blah") -> "PTEXPINV-2627"
-    Sample: find_statement_invoice_no("blah PTEXPINV-Q6Q7- blah") -> "PTEXPINV-2627"
-    """
-    m = _STATEMENT_INVOICE_RE.search(text or "")
-    if not m:
-        return ""
-    value = _normalize_digits(m.group(1))
-    return f"PTEXPINV-{value}" if value else ""
-
-
 # This statement family's genuine Seller Name (e.g. "Bharti Airtel
 # Limited") sits inside a stock legal sentence on its tax-invoice page -
 # "Original Copy for Recipient provided by <Name> - Tax Invoice" - not at
@@ -210,7 +155,7 @@ def find_statement_seller_gstin(text):
 # recognized here instead purely by this row's own distinctive shape: a
 # long alphanumeric code immediately followed by "/Date" and an actual
 # date, which nothing else on an ordinary invoice page is ever shaped
-# like. Tried as a fallback, same priority as find_statement_invoice_no -
+# like. Tried only as a fallback -
 # a vendor that actually labels its Invoice No. properly is read by the
 # ordinary anchor first, same as always.
 _UTILITY_INVOICE_NO_RE = re.compile(

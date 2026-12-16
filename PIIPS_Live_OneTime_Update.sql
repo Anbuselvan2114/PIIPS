@@ -1,6 +1,6 @@
 ﻿/* ============================================================================
    PIIPS - one-time database update for LIVE
-   Prepared 15-12-2026 by comparing PIIPS (development) with PIIPS_Staging2
+   Prepared 15-12-2026, updated 16-12-2026, by comparing PIIPS (development) with PIIPS_Staging2
    (copy of live).
 
    BEFORE: 1. Take a full backup of the live database.
@@ -187,7 +187,8 @@ BEGIN
     ELSE
         CREATE UNIQUE INDEX UQ_InvoiceType_Key ON dbo.tbl_InvoiceType (InvoiceTypeName);
 END
-IF NOT EXISTS (SELECT 1 FROM sys.indexes i WHERE i.object_id = OBJECT_ID('dbo.tbl_ProcessedFiles') AND i.is_unique = 1
+IF OBJECT_ID('dbo.tbl_ProcessedFiles') IS NOT NULL
+   AND NOT EXISTS (SELECT 1 FROM sys.indexes i WHERE i.object_id = OBJECT_ID('dbo.tbl_ProcessedFiles') AND i.is_unique = 1
                AND (SELECT COUNT(*) FROM sys.index_columns k WHERE k.object_id = i.object_id AND k.index_id = i.index_id) = 1
                AND (SELECT COUNT(*) FROM sys.index_columns k JOIN sys.columns c ON c.object_id = k.object_id AND c.column_id = k.column_id
                     WHERE k.object_id = i.object_id AND k.index_id = i.index_id AND c.name IN ('FileName')) = 1)
@@ -671,7 +672,7 @@ BEGIN
     DECLARE @StaleIds TABLE (StatusId INT);
     INSERT INTO @StaleIds
     SELECT StatusId FROM dbo.tbl_status
-     WHERE StatusName IN ('DATA MISMATCH', 'EXCLUDED', 'NEW TEMPLATE',
+     WHERE StatusName IN ('DATA MISMATCH', 'EXCLUDED', 'NEW TEMPLATE', 'UNSUPPORTED',
                            'BUYER ORDER NO DOESN''T EXIST',
                            'NAV VENDOR CODE DOESN''T EXIST');
     DECLARE @ManuallyUpdatedId INT = (SELECT StatusId FROM dbo.tbl_status WHERE StatusName = 'MANUALLY UPDATED');
@@ -1385,15 +1386,14 @@ BEGIN
     DECLARE @sql NVARCHAR(MAX), @cols NVARCHAR(MAX);
 
     -- The batch's exportable headers: BatchName now lives on the tracker,
-    -- only active, non-excluded invoices are exported, and — once an
-    -- invoice has advanced past Ready to Load — it's already been
-    -- finalized (see advance_status's Load step) and has nothing left
-    -- to (re-)download, so it's excluded here too.
+    -- and only active, non-excluded invoices at READY TO LOAD are
+    -- exported - no duplicate, unresolved, rejected or already loaded
+    -- invoice ever reaches the Excel.
     DECLARE @idset NVARCHAR(600) =
         N'(SELECT pt.Purchase_Header_ID FROM dbo.tbl_Purchase_Tracker pt '
       + N'LEFT JOIN dbo.tbl_status s ON s.StatusId = pt.StatusID '
       + N'WHERE pt.BatchName = @b AND pt.IsActive = 1 AND ISNULL(pt.IsExcluded, 0) = 0 '
-      + N'AND ISNULL(s.StatusName, '''') NOT IN (''LOADED'', ''POSTED'', ''COMPLETED''))';
+      + N'AND s.StatusName = ''READY TO LOAD'')';
 
     -- Header
     IF OBJECT_ID('dbo.tbl_Purchase_Header') IS NULL
@@ -1473,7 +1473,7 @@ BEGIN
         N'(SELECT pt.Purchase_Header_ID FROM dbo.tbl_Purchase_Tracker pt '
       + N'LEFT JOIN dbo.tbl_status s ON s.StatusId = pt.StatusID '
       + N'WHERE pt.BatchName = @b AND ISNULL(pt.IsExcluded, 0) = 0 '
-      + N'AND ISNULL(s.StatusName, '''') <> ''NEW TEMPLATE'')';
+      + N'AND s.StatusName = ''READY TO LOAD'')';
 
     IF OBJECT_ID('dbo.tbl_Purchase_Header') IS NULL
         SELECT TOP 0 CAST(NULL AS INT) AS _empty;

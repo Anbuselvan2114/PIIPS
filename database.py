@@ -888,6 +888,39 @@ def get_processed_invoices():
 
 
 
+def vendor_history():
+    """{vendor GSTIN: {"invoice_no": [...], "name": [...], "pin": [...]}} of
+    the invoices users already accepted (Loaded, Posted, Completed). proof.py
+    uses it only to REJECT a scanned value that contradicts it - an earlier
+    value is never copied into a new invoice. A name or PIN counts once two
+    invoices carry it, so one old mistake is not taken as a fact.
+    Sample: vendor_history()["33ANNPG3407B1ZL"]["pin"] -> ["620018"]"""
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT h.[Vendor GST Reg. No.], h.[Vendor Invoice No.], h.[Buy-from Vendor Name], "
+            "       h.[Buy-from Post Code] "
+            "FROM dbo.tbl_Purchase_Header h "
+            "JOIN dbo.tbl_Purchase_Tracker t ON t.Purchase_Header_ID = h.Id "
+            "JOIN dbo.tbl_Status s ON s.StatusId = t.StatusID "
+            "WHERE s.StatusName IN ('LOADED', 'POSTED', 'COMPLETED') "
+            "  AND ISNULL(t.IsDeleted, 0) = 0 AND ISNULL(h.[Vendor GST Reg. No.], '') <> ''")
+        seen = {}
+        for gstin, number, name, pin in cur.fetchall():
+            vendor = seen.setdefault(gstin.strip(), {"invoice_no": {}, "name": {}, "pin": {}})
+            for kind, value in (("invoice_no", number), ("name", name), ("pin", pin)):
+                value = str(value or "").strip()
+                if value:
+                    vendor[kind][value] = vendor[kind].get(value, 0) + 1
+        return {gstin: {"invoice_no": list(v["invoice_no"]),
+                        "name": [n for n, count in v["name"].items() if count >= 2],
+                        "pin": [p for p, count in v["pin"].items() if count >= 2]}
+                for gstin, v in seen.items()}
+    finally:
+        conn.close()
+
+
 # Statuses an existing header may be re-processed FROM (in place, same
 # header/batch/No.) instead of the re-upload being parked as a DUPLICATE -
 # see reprocess_reworkable_header. Each represents an invoice that never
@@ -2345,10 +2378,15 @@ def _invoice_list(where_sql, params):
                     [p["text"] for p in problems.get(o["header_id"], [])]
                     + ([sf_problem] if sf_problem else [])) \
                     or "A required value is missing - open Fields to see which."
+        import config_store
+        import proof
         from vendor_code import MISSING_REASON
-        for o in out:
-            if o["status"] == "UNSUPPORTED" and not o["vendor_code"].strip():
-                o["reason"] = MISSING_REASON
+        unsupported = [o for o in out if o["status"] == "UNSUPPORTED" and not o["vendor_code"].strip()]
+        kept = config_store.unsupported_reasons() if unsupported else {}
+        for o in unsupported:
+            # An unclear handwritten code says so; otherwise there was none.
+            why = str(kept.get(o["file_name"]) or "")
+            o["reason"] = why if why.startswith(proof.POOR_PDF) else MISSING_REASON
         return out
     finally:
         conn.close()
