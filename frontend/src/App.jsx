@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { Logo, AnnouncementBell, JobBanner } from "./components";
+import { Logo, AnnouncementBell, HeaderProgress } from "./components";
 import Dashboard from "./Dashboard";
 import Configuration from "./Configuration";
 import DatabaseConfig from "./DatabaseConfig";
@@ -336,6 +336,7 @@ export default function App() {
           <button className="toggle" onClick={toggleCollapsed} title={collapsed ? "Expand menu" : "Collapse menu"}>☰</button>
           <h1>{title}</h1>
           <div style={{ flex: 1 }} />
+          <HeaderProgress user={user} />
           <AnnouncementBell />
           <label className="theme-select" title="Theme">
             <span className="ico">🎨</span>
@@ -348,7 +349,6 @@ export default function App() {
           </label>
         </header>
         <div className="content" style={{ flex: 1 }}>
-          <JobBanner hidden={activePage === "dashboard"} />
           {Active ? <Active user={user} onRoleMenusSaved={refreshRoleMenus} /> : null}
         </div>
         <div className="hint" style={{ textAlign: "center", padding: "14px 28px",

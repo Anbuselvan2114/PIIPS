@@ -34,6 +34,19 @@ _DIGIT_CONFUSION_GROUPS = ["0OUD", "1ILJF", "2Z", "4A", "5S", "6G", "8B", "9P"]
 _DIGIT_CANON_MAP = {ch: group[0] for group in _DIGIT_CONFUSION_GROUPS for ch in group}
 
 
+# Navision's G/L No. field: digits only (never a letter or any other
+# character), at least 6 and at most 40 (the field is NVARCHAR(40)). A
+# reading that doesn't fit is not used at all - the invoice then goes to
+# G/L CODE DOESN'T EXIST instead of being saved with a wrong code.
+GL_CODE_RE = re.compile(r"\d{6,40}")
+
+
+def is_valid(code):
+    """Sample: is_valid('40401014') -> True; is_valid('9992') -> False;
+    is_valid('4040-1014') -> False"""
+    return bool(GL_CODE_RE.fullmatch(str(code or "")))
+
+
 def _normalize_digits(raw):
     """`raw` with every confusable letter mapped to its canonical digit, or
     None if it contains any character that isn't a digit or one of those
@@ -42,7 +55,7 @@ def _normalize_digits(raw):
     Sample: _normalize_digits('9992') -> '9992'
     Sample: _normalize_digits('40X01014') -> None"""
     out = []
-    for ch in raw:
+    for ch in raw or "":
         if ch.isdigit():
             out.append(ch)
             continue
@@ -50,7 +63,8 @@ def _normalize_digits(raw):
         if mapped is None:
             return None
         out.append(mapped)
-    return "".join(out)
+    code = "".join(out)
+    return code if is_valid(code) else None
 
 
 # The caption itself - "/" or "." punctuation between "G" and "L"
@@ -118,7 +132,7 @@ _NUMBERED_RE = re.compile(r"^\s*\d+\s*[.)\-]\s*([0-9A-Za-z]{3,})\s*$")
 # The same entry in a list that must be proven before it is preferred over a
 # code already found: a full-length code, its own number possibly lost
 # (") 40101009").
-_LIST_ENTRY_RE = re.compile(r"^\W*(\d?)\s*[.)]\s*([0-9A-Za-z]{6,10})(?:\s{2,}.*)?$")
+_LIST_ENTRY_RE = re.compile(r"^\W*(\d?)\s*[.)]\s*([0-9A-Za-z]{6,40})(?:\s{2,}.*)?$")
 
 # A bare code value straight after the caption's own separator on the
 # SAME line ("GL Code:- 40401014") - at least 3 digits/confusable-letters
@@ -157,7 +171,7 @@ def find_gl_code_list(text):
     for i, line in enumerate(lines):
         if not (_LABEL_RE.search(line) or _GARBLED_LABEL_RE.match(line)):
             continue
-        inline = re.search(r"[:;\-)]\s*([0-9A-Za-z]{6,10})(?!\w)", line)
+        inline = re.search(r"[:;\-)]\s*([0-9A-Za-z]{6,40})(?!\w)", line)
         first = _normalize_digits(inline.group(1)) if inline else None
         codes = [first] if first else []
         for later in lines[i + 1:]:
@@ -180,7 +194,7 @@ def find_gl_codes(text):
     lines below it returns each entry's code in order.
 
     Sample: find_gl_codes("GL Code:- 40401014") -> ["40401014"]
-    Sample: find_gl_codes("GL Code:\\n1. 9992\\n2. 9898787") -> ["9992", "9898787"]
+    Sample: find_gl_codes("GL Code:\\n1. 40401014\\n2. 9898787") -> ["40401014", "9898787"]
     Sample: find_gl_codes("no such caption here") -> []
     """
     listed = find_gl_code_list(text)

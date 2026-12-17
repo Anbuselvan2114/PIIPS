@@ -33,6 +33,13 @@ import config_store
 # coordinates (72 dpi) to the same pixel space so all downstream thresholds
 # (row grouping, column bands, the 42% divider) behave identically.
 _OCR_DPI = 300
+
+# Scans are read once (READ_TWICE = False): a second, enlarged reading of
+# every line proved more values but made each scan 35-45% slower. Read once,
+# a line is trusted when the OCR is at least this sure of it; below that, a
+# value on it goes to Unsupported "Poor PDF" (see proof.py).
+READ_TWICE = False
+ONE_READING_CONFIDENCE = 0.90
 _PDF_POINT_SCALE = _OCR_DPI / 72.0
 # Only trust a page's embedded text when it is clearly born-digital, so a
 # thin/garbage scanner text layer still goes through OCR.
@@ -1469,8 +1476,22 @@ class OCREngine:
         readings that agree prove the text; a disagreement means the print is
         not clear enough to trust ("second" / "proven" on each box, used by
         proof.py). The same look tells handwriting from print by its ink and
-        restores a space lost on the full page ("SENAITHALAIVAR")."""
+        restores a space lost on the full page ("SENAITHALAIVAR").
+
+        With READ_TWICE off (the default - re-reading every line made scans
+        too slow) each line is read only once: a line counts as proven when
+        the OCR read it with confidence >= ONE_READING_CONFIDENCE. Its ink
+        is still measured, so handwriting is still told from print."""
         for b in boxes:
+            if not READ_TWICE:
+                b["text"] = _fix_look_alikes(b["text"])
+                b["second"] = b["text"] if b["confidence"] >= ONE_READING_CONFIDENCE else ""
+                b["second_confidence"] = b["confidence"]
+                b["proven"] = bool(reading_key(b["second"]))
+                b["ink"] = _ink_colour(image, b)
+                if re.search(r"\d[1Il|]$", b["text"].strip()) and _ends_in_table_line(image, b):
+                    b["proven"], b["table_line"] = False, True
+                continue
             edges = (b["left"] - 5, b["top"] - 3, b["right"] + 5, b["bottom"] + 3)
             second, conf = self._ocr_crop(image, *edges, 2, det=False)
             second = second.strip()

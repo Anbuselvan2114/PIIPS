@@ -328,6 +328,7 @@ class FormatModel:
                 "sources": [os.path.basename(source)] if source else [],
                 "fields": self.field_set(ocr_result),
             })
+            self._learn_invoice_no_shape(self.formats[-1], ocr_result, source)
             if persist:
                 self.save()
 
@@ -344,6 +345,8 @@ class FormatModel:
             if src and src not in sources:
                 sources.append(src)
 
+            self._learn_invoice_no_shape(fmt, ocr_result, source)
+
             # keep a seller name if we didn't have one yet
             if not fmt.get("seller_name"):
                 fmt["seller_name"] = (
@@ -359,6 +362,38 @@ class FormatModel:
 
             if persist:
                 self.save()
+
+    @staticmethod
+    def _learn_invoice_no_shape(fmt, ocr_result, source):
+        """Every trained sample adds its invoice No.'s shape ("JIS/#-#/#" -
+        see proof.invoice_no_shape) to the format's "invoice_no_shapes",
+        the vendor's own invoice No. rule (see proof.invoice_no_off_pattern).
+        Only a number known to be right is used: printed in an original
+        PDF's own text, or read clearly on a scan."""
+        try:
+            import proof
+            from invoice_schema import build_invoice_json
+            data = build_invoice_json(ocr_result, source)
+            number = str(data.get("invoice_no") or "")
+            # A format keyed on the seller NAME still gets its rule found by
+            # the vendor's GSTIN (see proof.vendor_invoice_no_shapes).
+            gstin = str(data.get("seller_gstin") or "").strip().upper()
+            if not fmt.get("seller_gstin") and gstin and gstin_checksum_ok(gstin):
+                fmt["invoice_no_vendor_gstin"] = gstin
+            if not any(ch.isdigit() for ch in number):
+                return
+            if ocr_result.get("IsScanned"):
+                known = proof._Page(ocr_result.get("Pages")).code(number)
+            else:
+                flat = lambda t: re.sub(r"\s", "", str(t or "")).upper()  # noqa: E731
+                known = flat(number) in flat(ocr_result.get("Text"))
+            if known:
+                shapes = set(fmt.get("invoice_no_shapes") or [])
+                shapes.add(proof.invoice_no_shape(number))
+                fmt["invoice_no_shapes"] = sorted(shapes)
+        except Exception:  # noqa: BLE001 - never blocks training itself
+            import traceback
+            traceback.print_exc()
 
     def learn(self, ocr_result, source="", persist=True):
         """

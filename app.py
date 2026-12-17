@@ -812,6 +812,8 @@ def _conflict(error):
 
 class StartModel(BaseModel):
     user_id: Optional[int] = None
+    # Dashboard template dropdown: empty = every template.
+    template_keys: Optional[List[str]] = None
 
 
 @app.post("/api/process/start")
@@ -823,6 +825,14 @@ def process_start(payload: Optional[StartModel] = None):
     # Whoever clicks Start is the tracker's "started by".
     started_by = payload.user_id if payload else None
 
+    template_keys = [k.strip() for k in (payload.template_keys or []) if k and k.strip()] if payload else []
+    if template_keys:
+        import template_store
+        known = template_store.load()["Static_Values"]
+        for key in template_keys:
+            if not known.get(key) or not known[key].get("IsActive", True):
+                raise HTTPException(status_code=400, detail=f"Template {key} is not an active template.")
+
     # Matched formats are extracted; untrained formats are moved to the
     # New_Format folder (under the Folder Path), which is also the training
     # source — no separate mirror is needed now the Folder Path is local.
@@ -832,6 +842,7 @@ def process_start(payload: Optional[StartModel] = None):
         folders["new_format"],
         mode="process",
         started_by=started_by,
+        template_keys=template_keys or None,
     )
 
     if error:
@@ -840,16 +851,75 @@ def process_start(payload: Optional[StartModel] = None):
     return {"job_id": job.job_id, "status": job.status, "mode": "process"}
 
 
+@app.get("/api/templates/active")
+def active_template_keys():
+    """Keys of the active templates, for the Dashboard's template dropdown.
+    Sample: GET /api/templates/active -> {"templates": ["PT\\PART\\Chennai", ...]}"""
+    import template_store
+    data = template_store.load()["Static_Values"]
+    return {"templates": sorted(k for k, v in data.items() if v.get("IsActive", True))}
+
+
 @app.get("/api/job/active")
-def active_job(mode: Optional[str] = None, brief: bool = False):
+def active_job(mode: Optional[str] = None, brief: bool = False, user_id: Optional[int] = None):
     """Active job (optionally for a specific mode: process | train) so the
-    UI can resume progress after navigating away. Returns {"active": false}
+    UI can resume progress after navigating away. A process job is the
+    user's own (users process side by side). Returns {"active": false}
     when there is none."""
 
-    job = job_manager.active_job(mode)
+    job = job_manager.active_job(mode, user_id=user_id)
     if not job:
         return {"active": False}
     return job.status_dict(brief=brief)
+
+
+def _is_super_admin(user_id):
+    import database
+    try:
+        info = database.get_user_role(user_id) if user_id else None
+    except Exception:  # noqa: BLE001
+        return False
+    return bool(info and info["active"] and (info["role"] or "").lower() == "super admin")
+
+
+@app.get("/api/input/waiting")
+def input_waiting():
+    """Files in Input per template, for the Dashboard graph: how many are
+    waiting to be processed and how many a run is processing right now.
+    Sample: GET /api/input/waiting -> {"templates": [{"template": "PT\\PART\\Chennai", "waiting": 12, "processing": 3}]}"""
+    import template_store
+    folders = config_store.folders(create=False) or {}
+    input_dir = folders.get("input")
+    claimed = job_manager.claimed_paths()
+    # Read already - only waiting for its template's batch to be saved.
+    finished = job_manager.finished_paths()
+    counts = {}
+    if input_dir and os.path.isdir(input_dir):
+        for root, _dirs, files in os.walk(input_dir):
+            for f in files:
+                if not f.lower().endswith(ACCEPTED_EXTS):
+                    continue
+                path = os.path.join(root, f)
+                if os.path.normcase(os.path.abspath(path)) in finished:
+                    continue
+                entity, invoice_type, name = template_store._split_path(input_dir, path)
+                key = f"{entity}\\{invoice_type}\\{name}" if entity else "(no template folder)"
+                row = counts.setdefault(key, {"template": key, "waiting": 0, "processing": 0})
+                if os.path.normcase(os.path.abspath(path)) in claimed:
+                    row["processing"] += 1
+                else:
+                    row["waiting"] += 1
+    rows = sorted(counts.values(), key=lambda r: (-(r["waiting"] + r["processing"]), r["template"]))
+    return {"templates": rows}
+
+
+@app.get("/api/jobs/active")
+def active_process_jobs(user_id: Optional[int] = None):
+    """Processing runs going now, for the progress bars: a user sees only
+    their own, a Super Admin sees every user's.
+    Sample: GET /api/jobs/active?user_id=7 -> {"jobs": [{job_id, started_by_name, percent, ...}]}"""
+    jobs = job_manager.active_jobs("process", user_id=user_id, see_all=_is_super_admin(user_id))
+    return {"jobs": [j.status_dict(brief=True) for j in jobs]}
 
 
 @app.get("/api/batches")
@@ -858,7 +928,10 @@ def list_batches():
     status list so the dashboard can render one count column per status."""
     import database
     try:
-        return {"batches": database.list_batches(),
+        # A batch still being saved chunk by chunk is shown once it is complete.
+        unfinished = job_manager.unfinished_batches()
+        return {"batches": [b for b in database.list_batches()
+                            if b.get("batch") not in unfinished],
                 "statuses": [name for _id, name in database.list_statuses()]}
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=500, detail=f"Database error: {exc}")

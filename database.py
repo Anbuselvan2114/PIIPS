@@ -875,12 +875,14 @@ def get_processed_invoices():
         cur = conn.cursor()
         cur.execute("EXEC dbo.usp_GetProcessedInvoices")
         out = {}
-        for inv_no, batch, header_id, is_reprocessable, buyer_order_no, template_format, filename in cur.fetchall():
+        for (inv_no, batch, header_id, is_reprocessable, buyer_order_no, template_format,
+             filename, po_unresolved) in cur.fetchall():
             po = str(buyer_order_no or "").strip().lower()
             fmt = str(template_format or "").strip().lower()
             out[(inv_no, fmt, po)] = {
                 "batch": batch, "header_id": header_id, "filename": filename,
                 "reprocessable": bool(is_reprocessable),
+                "po_unresolved": bool(po_unresolved),
             }
         return out
     finally:
@@ -913,9 +915,30 @@ def vendor_history():
                 value = str(value or "").strip()
                 if value:
                     vendor[kind][value] = vendor[kind].get(value, 0) + 1
+        # Address + PIN of the vendor's last 100 accepted invoices: proof.py
+        # completes a misread scanned PIN only from bills with the SAME
+        # address (see proof.complete_pin).
+        addresses = {}
+        cur.execute(
+            "SELECT g, a1, a2, p, s1, s2, sp FROM ("
+            "  SELECT h.[Vendor GST Reg. No.] g, h.[Buy-from Address] a1, h.[Buy-from Address 2] a2, "
+            "         h.[Buy-from Post Code] p, h.[Ship-to Address] s1, h.[Ship-to Address 2] s2, "
+            "         h.[Ship-to Post Code] sp, "
+            "         ROW_NUMBER() OVER (PARTITION BY h.[Vendor GST Reg. No.] ORDER BY h.Id DESC) n "
+            "  FROM dbo.tbl_Purchase_Header h "
+            "  JOIN dbo.tbl_Purchase_Tracker t ON t.Purchase_Header_ID = h.Id "
+            "  JOIN dbo.tbl_Status s ON s.StatusId = t.StatusID "
+            "  WHERE s.StatusName IN ('LOADED', 'POSTED', 'COMPLETED') "
+            "    AND ISNULL(t.IsDeleted, 0) = 0 AND ISNULL(h.[Vendor GST Reg. No.], '') <> '') x "
+            "WHERE n <= 100")
+        for gstin, a1, a2, pin, s1, s2, ship_pin in cur.fetchall():
+            entry = addresses.setdefault(gstin.strip(), {"vendor_addresses": [], "ship_addresses": []})
+            entry["vendor_addresses"].append((f"{a1 or ''} {a2 or ''}", str(pin or "").strip()))
+            entry["ship_addresses"].append((f"{s1 or ''} {s2 or ''}", str(ship_pin or "").strip()))
         return {gstin: {"invoice_no": list(v["invoice_no"]),
                         "name": [n for n, count in v["name"].items() if count >= 2],
-                        "pin": [p for p, count in v["pin"].items() if count >= 2]}
+                        "pin": [p for p, count in v["pin"].items() if count >= 2],
+                        **addresses.get(gstin, {})}
                 for gstin, v in seen.items()}
     finally:
         conn.close()
@@ -963,7 +986,14 @@ def vendor_history():
 # the same reason EXCLUDED/NEW TEMPLATE/UNSUPPORTED are: its fix is a
 # corrected scan re-uploaded, not a web-form edit, so a re-upload must merge
 # into the existing header rather than being flagged a duplicate.
-_REPROCESSABLE_STATUSES = ("EXCLUDED", "NEW TEMPLATE", "UNSUPPORTED", "G/L CODE DOESN'T EXIST")
+# BUYER ORDER NO DOESN'T EXIST (PART) is included too: its fix can be the
+# same PDF re-uploaded with the PO typed at the end of its file name (see
+# buyer_order.po_from_filename), which must update this record, not add a
+# second one. Because that re-upload carries a different PO than the saved
+# (blank/doubtful) one, processor.py matches it on Invoice No. + vendor
+# alone (PoUnresolved below), never on the PO.
+_REPROCESSABLE_STATUSES = ("EXCLUDED", "NEW TEMPLATE", "UNSUPPORTED", "G/L CODE DOESN'T EXIST",
+                           "BUYER ORDER NO DOESN'T EXIST")
 
 
 def reprocess_reworkable_header(existing_header_id, new_header_id):
@@ -2583,20 +2613,20 @@ def invoices_by_statuses(status_names, active_only=False):
     return _invoice_list(where, names)
 
 
-def unsupported_file_of(header_id):
-    """File name of an UNSUPPORTED invoice that is the only one read from that
-    file, else ''. Sample: unsupported_file_of(42)"""
+def unsupported_file_of(header_id, status="UNSUPPORTED"):
+    """File name of an invoice at `status` that is the only one read from that
+    file, else ''. Sample: unsupported_file_of(42, "BUYER ORDER NO DOESN'T EXIST")"""
     conn = get_connection()
     try:
         cur = conn.cursor()
         cur.execute(
             "SELECT pt.FileName FROM dbo.tbl_Purchase_Tracker pt "
             "JOIN dbo.tbl_status s ON s.StatusId = pt.StatusID "
-            "WHERE pt.Purchase_Header_ID = ? AND s.StatusName = 'UNSUPPORTED' "
+            "WHERE pt.Purchase_Header_ID = ? AND s.StatusName = ? "
             "AND NOT EXISTS (SELECT 1 FROM dbo.tbl_Purchase_Tracker o "
             "                WHERE o.FileName = pt.FileName AND o.StatusID = pt.StatusID "
             "                  AND ISNULL(o.IsDeleted, 0) = 0 "
-            "                  AND o.Purchase_Header_ID <> pt.Purchase_Header_ID)", header_id)
+            "                  AND o.Purchase_Header_ID <> pt.Purchase_Header_ID)", header_id, status)
         row = cur.fetchone()
         return (row[0] or "") if row else ""
     finally:
@@ -3723,6 +3753,29 @@ def get_invoice_field_check(header_id):
                 f["field"] for f in result["header"] if f["missing"] and not f.get("optional")})
             if missing_names:
                 result["problems"].append("No value for: " + ", ".join(missing_names) + ".")
+        # Warnings only: never change a value or the status (a PIN is saved
+        # exactly as printed, even when the vendor printed it wrong).
+        import pin_code
+        pin_cols = _existing_cols(cur, "tbl_Purchase_Header", [
+            "Buy-from Post Code", "Pay-to Post Code", "Ship-to Post Code", "Vendor GST Reg. No."])
+        pin_values = {}
+        if pin_cols:
+            cur.execute(f"SELECT {', '.join(_q(c) for c in pin_cols)} "
+                        "FROM dbo.tbl_Purchase_Header WITH (NOLOCK) WHERE Id = ?", header_id)
+            row = cur.fetchone()
+            if row:
+                pin_values = dict(zip(pin_cols, row))
+        result["warnings"] = list(source_data.get("pin_repairs") or []) + list(source_data.get("value_repairs") or []) + pin_code.warnings(pin_values)
+        # The invoice No. of an original PDF is its own printed text: a
+        # number outside the vendor's usual shapes is only flagged (the
+        # vendor may have changed its numbering).
+        import proof
+        if proof.invoice_no_off_pattern(
+                {"seller_gstin": pin_values.get("Vendor GST Reg. No."),
+                 "invoice_no": header_values.get("InvoiceNo") or header_values.get("Vendor Invoice No.")}):
+            result["warnings"].append(
+                "Vendor Invoice No. does not look like this vendor's usual invoice numbers "
+                "- it might be wrong, please check.")
         return result
     finally:
         conn.close()
@@ -5996,11 +6049,14 @@ _MENU_PROC_DDL = [
         SELECT h.InvoiceNo, MIN(pt.BatchName) AS BatchName,
                MIN(h.Id) AS HeaderId,
                MAX(CASE WHEN s.StatusName IN (
-                       'EXCLUDED', 'NEW TEMPLATE', 'UNSUPPORTED', 'G/L CODE DOESN''T EXIST'
+                       'EXCLUDED', 'NEW TEMPLATE', 'UNSUPPORTED', 'G/L CODE DOESN''T EXIST',
+                       'BUYER ORDER NO DOESN''T EXIST'
                    ) THEN 1 ELSE 0 END) AS IsReprocessable,
                MIN(pt.BuyerOrderNo) AS BuyerOrderNo,
                pt.TemplateFormat,
-               MIN(pt.FileName) AS FileName
+               MIN(pt.FileName) AS FileName,
+               MAX(CASE WHEN s.StatusName = 'BUYER ORDER NO DOESN''T EXIST'
+                   THEN 1 ELSE 0 END) AS PoUnresolved
         FROM dbo.tbl_Purchase_Header h
         LEFT JOIN dbo.tbl_Purchase_Tracker pt ON pt.Purchase_Header_ID = h.Id
         LEFT JOIN dbo.tbl_status s ON s.StatusId = pt.StatusID
@@ -7970,7 +8026,8 @@ def _stamp_tracker(cur, action, header_id, batch, user_id, name, at, to_status, 
         cur.execute(
             "UPDATE dbo.tbl_Purchase_Tracker SET BuyerOrderByID = ?, "
             "BuyerOrderDatetime = ISNULL(?, GETDATE()), BuyerOrderSource = ? WHERE Purchase_Header_ID = ?",
-            user_id, at, "MANUAL" if action == "BUYER_ORDER_UPDATED" else "PDF", header_id)
+            user_id, at, "MANUAL" if action == "BUYER_ORDER_UPDATED"
+            else "FILE NAME" if "from the file name" in (detail or "") else "PDF", header_id)
     elif action in ("VENDOR_CODE_SET", "VENDOR_CODE_UPDATED") and header_id:
         cur.execute(
             "UPDATE dbo.tbl_Purchase_Tracker SET VendorCodeByID = ?, "
@@ -8152,8 +8209,12 @@ def log_processed_batch(batch_name, started_by, started_at):
                 log_event("PROCESSED", user_id=started_by, at=started_at, to_status=status,
                           detail=f"Processed as {itype or 'invoice'}; status {status}", **common)
                 if (po or "").strip():
+                    import buyer_order
+                    whence = ("typed from the file name"
+                              if buyer_order.po_from_filename(fname)[0] == po.strip()
+                              else "read automatically from the PDF")
                     log_event("BUYER_ORDER_SET", user_id=started_by, at=started_at,
-                              detail=f"Buyer Order No {po} read automatically from the PDF "
+                              detail=f"Buyer Order No {po} {whence} "
                                      f"(recorded against the person who started the process)", **common)
                 if (vendor or "").strip():
                     src = "the PDF" if (itype or "").upper() in ("SERVICE", "EXPENSES") else "Service First"

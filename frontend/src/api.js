@@ -223,11 +223,17 @@ export const saveDbConfig = (payload) =>
     body: JSON.stringify(payload),
   });
 
-export const startProcessing = (user_id) =>
+// template_keys [] = every template's PDFs; else only those templates'.
+export const startProcessing = (user_id, template_keys = []) =>
   request("/api/process/start", {
     method: "POST",
-    body: JSON.stringify({ user_id }),
+    body: JSON.stringify({ user_id, template_keys }),
   });
+
+export const getActiveTemplates = () => request("/api/templates/active");
+
+// Files in Input per template: waiting / being processed now.
+export const getInputWaiting = () => request("/api/input/waiting");
 
 export const startTraining = (user_id) =>
   request(`/api/train${user_id != null ? `?user_id=${user_id}` : ""}`, { method: "POST" });
@@ -239,8 +245,12 @@ export const trainFileUrl = (name) =>
 
 // `brief` leaves out the per-file result list - use it for progress polling
 // (every signed-in user's screen polls while a run is going).
-export const getActiveJob = (mode, brief = false) =>
-  request(`/api/job/active?${mode ? `mode=${mode}&` : ""}${brief ? "brief=1" : ""}`);
+// A process job is the given user's own (users process side by side).
+export const getActiveJob = (mode, brief = false, user_id = null) =>
+  request(`/api/job/active?${mode ? `mode=${mode}&` : ""}${brief ? "brief=1&" : ""}${user_id ? `user_id=${user_id}` : ""}`);
+
+// Progress bars: a user's own runs; a Super Admin gets every user's.
+export const getActiveJobs = (user_id) => request(`/api/jobs/active?user_id=${user_id || ""}`);
 
 export const getStatus = (jobId, brief = false) =>
   request(`/api/process/status/${jobId}${brief ? "?brief=1" : ""}`);

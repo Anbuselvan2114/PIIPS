@@ -26,9 +26,9 @@ import shutil
 import threading
 import traceback
 import uuid
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from concurrent.futures.process import BrokenProcessPool
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import extract_worker
 from ocr_engine import OCREngine
@@ -40,6 +40,7 @@ import template_store
 import service_api
 import proof
 import vendor_code
+import buyer_order
 
 # On a scanned/OCR'd page, a missing PDF-sourced field is normally left as
 # DATA MISMATCH (see _save_batch_to_db) - far more likely this one
@@ -67,9 +68,13 @@ class ProcessingJob:
         trained_folder="",
         mode="process",
         started_by=None,
+        template_keys=None,
     ):
 
         self.job_id = job_id
+        # Dashboard template dropdown: only these templates' PDFs are
+        # processed (empty = every template).
+        self.template_keys = set(template_keys or ())
         self.source_folder = source_folder
         self.output_folder = output_folder
         self.unknown_folder = unknown_folder
@@ -79,6 +84,14 @@ class ProcessingJob:
         self.export_file = ""            # generated Excel (process mode)
         self.db_saved = {}               # {table: rows_inserted} (process mode)
         self.batch_name = ""             # batch saved to the DB (process mode)
+        self.batches_saved = 0           # template batches saved so far in this run
+        # Batches saved in part (a template still has chunks to go): kept
+        # out of the batch list until the template is done.
+        self.unfinished_batches = set()
+        # Template of every file, for a colour per template on the bar.
+        self.file_template = {}
+        self.template_names = []
+        self.finished_batches = set()
         # Purchase-tracker attribution: who clicked Start, and when.
         self.started_by = started_by
         self.started_by_name = ""        # shown to every other user watching this run
@@ -160,6 +173,18 @@ class ProcessingJob:
                 kinds.append(-2)
         return kinds
 
+    def segment_templates(self):
+        """Template (index into template_names) of every piece, aligned with
+        _segments(). Caller holds the lock."""
+        index = {name: i for i, name in enumerate(self.template_names)}
+        out = [index.get(self.file_template.get(p)) for p in self.file_order] if self.file_order \
+            else [None] * self.file_total
+        if self.mode == "process":
+            out.insert(0, None)
+            if self.file_total or self.scanned:
+                out.append(None)
+        return out
+
     def set_prep(self, pct, stage=None):
         """Advance the leading "preparing" piece (and say what is happening).
         Sample: job.set_prep(40, "Preparing (loading processed invoices)")"""
@@ -206,6 +231,11 @@ class ProcessingJob:
                 "error": self.error,
                 "export_file": self.export_file,
                 "batch_name": self.batch_name,
+                "batches_saved": self.batches_saved,
+                # One entry per bar piece: the index into "templates" of that
+                # file's template (None for the preparing / saving pieces).
+                "templates": list(self.template_names),
+                "segment_templates": self.segment_templates(),
             }
             if brief:
                 return snapshot
@@ -275,19 +305,76 @@ class JobManager:
 
     def __init__(self):
         self._jobs = {}
-        self._active = {}          # mode -> job_id (one active job per mode)
+        # (mode, owner) -> job_id. Training: one run at a time (owner None).
+        # Processing: one run per user, and users run side by side.
+        self._active = {}
         self._lock = threading.Lock()
+
+    # Processing runs side by side, one per user. A file belongs to exactly
+    # one run: the run that found it waiting first (path -> job_id).
+    _claims = {}
+    # Invoices accepted by the runs going now, so two runs never both save
+    # the same invoice: match key -> (job_id, batch name).
+    _inflight = {}
+    _share_lock = threading.Lock()
+    # Saving to the database and the end-of-run tidy-up, one run at a time.
+    _save_lock = threading.RLock()
+    _batch_names_used = set()
+
+    def claimed_paths(self):
+        """Files the runs going now have taken (normalised paths).
+        Sample: job_manager.claimed_paths() -> {"d:\\piips\\input\\pt\\part\\chennai\\a.pdf"}"""
+        with JobManager._share_lock:
+            running = {j.job_id for j in self._running_process_jobs()}
+            return {p for p, j in JobManager._claims.items() if j in running}
+
+    def finished_paths(self):
+        """Files the runs going now have already read (they stay in Input
+        until their template's batch is saved). Normalised paths."""
+        with self._lock:
+            jobs = [j for j in self._jobs.values() if j.mode == "process" and j.status in ("pending", "running")]
+        done = set()
+        for j in jobs:
+            with j._lock:
+                done |= {os.path.normcase(os.path.abspath(p)) for p, pct in j.file_progress.items() if pct >= 100}
+        return done
+
+    def unfinished_batches(self):
+        """Batch names a run going now has saved only in part.
+        Sample: job_manager.unfinished_batches() -> {"PIIPS_Batch_..._PT_PART_Chennai"}"""
+        with self._lock:
+            jobs = [j for j in self._jobs.values() if j.status in ("pending", "running")]
+        out = set()
+        for j in jobs:
+            out |= set(getattr(j, "unfinished_batches", ()))
+        return out
+
+    def _running_process_jobs(self):
+        return [j for j in self._jobs.values()
+                if j.mode == "process" and j.status in ("pending", "running")]
+
+    def active_jobs(self, mode="process", user_id=None, see_all=False):
+        """Running jobs of `mode`: every one for a Super Admin (`see_all`),
+        else only `user_id`'s own.
+        Sample: job_manager.active_jobs("process", user_id=7)"""
+        with self._lock:
+            jobs = [j for j in self._jobs.values()
+                    if j.mode == mode and j.status in ("pending", "running")]
+        if not see_all:
+            jobs = [j for j in jobs if j.started_by == user_id]
+        return sorted(jobs, key=lambda j: j.started_at)
 
     def get(self, job_id):
         """Return the job with this id, or None. Sample: job_manager.get('a1b2c3d4e5f6')"""
         return self._jobs.get(job_id)
 
-    def active_job(self, mode=None):
-        """Active job for a given mode, or any running job if mode is None.
-        Sample: job_manager.active_job('process')"""
+    def active_job(self, mode=None, user_id=None):
+        """Active job for a given mode (a process job: `user_id`'s own), or
+        any running job if mode is None.
+        Sample: job_manager.active_job('process', user_id=7)"""
         with self._lock:
             if mode:
-                jid = self._active.get(mode)
+                jid = self._active.get((mode, user_id if mode == "process" else None))
                 return self._jobs.get(jid) if jid else None
             for jid in self._active.values():
                 job = self._jobs.get(jid)
@@ -304,9 +391,11 @@ class JobManager:
         trained_folder="",
         mode="process",
         started_by=None,
+        template_keys=None,
     ):
         """
-        Create and launch a job. A train job and a process job may run at
+        Create and launch a job. `template_keys` (["PT\\PART\\Chennai"])
+        limits a process job to the PDFs uploaded under those templates. A train job and a process job may run at
         the same time, but not two of the same mode. Returns
         (job, error_message).
 
@@ -315,9 +404,13 @@ class JobManager:
 
         with self._lock:
 
-            current = self._jobs.get(self._active.get(mode))
+            owner = started_by if mode == "process" else None
+            current = self._jobs.get(self._active.get((mode, owner)))
 
             if current and current.status in ("pending", "running"):
+                if mode == "process":
+                    return None, ("Your processing run is still going. Please wait for it to "
+                                  "finish - its progress is shown on your screen.")
                 who = f" (started by {current.started_by_name})" if current.started_by_name else ""
                 return None, (
                     f"A {mode} job is already running{who}. "
@@ -342,11 +435,12 @@ class JobManager:
                 trained_folder,
                 mode,
                 started_by=started_by,
+                template_keys=template_keys,
             )
 
             job.started_by_name = starter
             self._jobs[job_id] = job
-            self._active[mode] = job_id
+            self._active[(mode, owner)] = job_id
 
         thread = threading.Thread(
             target=self._run,
@@ -373,11 +467,31 @@ class JobManager:
             # flat New_Format folder.
             job.set_prep(3, "Preparing (scanning the Input folder)")
             source_files = []
+
+            def _key_of(path):
+                """Template key of a PDF's own folder ("trichy" and a
+                template nested under it, "trichy/service", are different)."""
+                entity, invoice_type, name = template_store._split_path(job.source_folder, path)
+                return f"{entity}\\{invoice_type}\\{name}" if entity else None
+
             if job.mode == "process":
                 for root, _dirs, files in os.walk(job.source_folder):
                     for f in files:
                         if f.lower().endswith(accepted):
                             source_files.append(os.path.join(root, f))
+                if job.template_keys:
+                    source_files = [p for p in source_files if _key_of(p) in job.template_keys]
+                # Every file waiting now that no other run has taken is this
+                # run's; a file another user's run already took is left to it.
+                with JobManager._share_lock:
+                    running = {j.job_id for j in self._running_process_jobs()}
+                    for path in list(JobManager._claims):
+                        if JobManager._claims[path] not in running:
+                            del JobManager._claims[path]
+                    key = lambda p: os.path.normcase(os.path.abspath(p))  # noqa: E731
+                    source_files = [p for p in source_files if key(p) not in JobManager._claims]
+                    for p in source_files:
+                        JobManager._claims[key(p)] = job.job_id
             else:
                 for f in os.listdir(job.source_folder):
                     if f.lower().endswith(accepted):
@@ -396,9 +510,34 @@ class JobManager:
                 # photographed ones - and, inside each group, smallest file
                 # first (processing order itself is unchanged).
                 kinds = self._classify_files(job, source_files)
+            # Process mode runs one template at a time and saves its batch
+            # the moment that template is done (not at the end of the run).
+            if job.mode == "process":
+                by_template = {}
+                for p in source_files:
+                    by_template.setdefault(_key_of(p), []).append(p)
+                template_order = sorted(by_template, key=lambda k: (k is None, k or ""))
+                file_groups = []
+                for k in template_order:
+                    # Many files of one template: worked through in chunks
+                    # (see CHUNK_SIZE), in the background only - every chunk
+                    # is saved into the template's one batch.
+                    files = by_template[k]
+                    size = self._chunk_size()
+                    for n, start in enumerate(range(0, len(files), size), start=1):
+                        file_groups.append((k, files[start:start + size], n))
+            else:
+                template_order = [None]
+                file_groups = [(None, source_files, 1)]
+            # The bar is drawn in the order the templates/chunks are processed.
+            group_of = {p: n for n, (_k, files, _c) in enumerate(file_groups) for p in files}
+            if job.mode == "process":
+                with job._lock:
+                    job.template_names = [k for k in template_order if k]
+                    job.file_template = {p: k for k, files, _c in file_groups for p in files}
             with job._lock:
                 job.file_order = sorted(
-                    source_files, key=lambda p: (kinds[p], self._file_size(p), p)
+                    source_files, key=lambda p: (group_of.get(p, 0), kinds[p], self._file_size(p), p)
                 )
                 job.file_progress = {p: 0 for p in source_files}
                 job.file_kind = kinds
@@ -434,7 +573,13 @@ class JobManager:
                 return batch_names_by_tkey[tkey]
 
             if job.mode == "process":
-                job.batch_name = "PIIPS_Batch_" + datetime.now().strftime("%Y%m%d_%H%M%S")
+                # Two users starting in the same second still get their own batches.
+                with JobManager._share_lock:
+                    stamp = datetime.now()
+                    while "PIIPS_Batch_" + stamp.strftime("%Y%m%d_%H%M%S") in JobManager._batch_names_used:
+                        stamp += timedelta(seconds=1)
+                    job.batch_name = "PIIPS_Batch_" + stamp.strftime("%Y%m%d_%H%M%S")
+                    JobManager._batch_names_used.add(job.batch_name)
                 job.set_prep(20, "Preparing (loading already-processed invoices)")
                 try:
                     import config_store
@@ -588,575 +733,665 @@ class JobManager:
                     rec["_reprocess_into_header_id"] = ctx["_reprocess_into_header_id"]
                 return rec
 
-            # Invoices whose verdict needs Service First, queued up across
-            # every file instead of looked up one at a time - see the
-            # batched fetch_sf_batch()/apply_sf_batch() call after this loop.
-            pending = []
+            last_chunk = {k: c for k, _files, c in file_groups}
+            for group_key, group_files, chunk_no in file_groups:
+                # Invoices whose verdict needs Service First, queued up across
+                # every file instead of looked up one at a time - see the
+                # batched fetch_sf_batch()/apply_sf_batch() call after this loop.
+                pending = []
 
-            for src_path, extracted in self._extract_stream(
-                job, source_files, _allow_scanned_for
-            ):
+                for src_path, extracted in self._extract_stream(
+                    job, group_files, _allow_scanned_for
+                ):
 
-                filename = os.path.basename(src_path)
+                    filename = os.path.basename(src_path)
 
-                with job._lock:
-                    job.stage = "Extracting"
+                    with job._lock:
+                        job.stage = "Extracting"
 
-                try:
+                    try:
 
-                    # `extracted` is the file's OCR result, or the exception
-                    # its extraction raised (in a worker process or here).
-                    if isinstance(extracted, BaseException):
-                        raise extracted
-                    ocr_result = extracted
-                    fmt_model.repair_gstin(ocr_result)
+                        # `extracted` is the file's OCR result, or the exception
+                        # its extraction raised (in a worker process or here).
+                        if isinstance(extracted, BaseException):
+                            raise extracted
+                        ocr_result = extracted
+                        fmt_model.repair_gstin(ocr_result)
 
-                    if job.mode == "train":
+                        if job.mode == "train":
 
-                        # Learn in memory only; the model is written once at
-                        # the end so training updates format_model.json
-                        # atomically (a failed run leaves it untouched).
-                        fmt_name, learn_status = fmt_model.learn(
-                            ocr_result,
-                            filename,
-                            persist=False,
-                        )
-
-                        records = [{
-                            "file": filename,
-                            "status": "success",
-                            "format": fmt_name,
-                            "format_status": learn_status,   # learned | exists
-                        }]
-
-                    else:
-
-                        if ocr_result.get("ScanNotClear"):
-                            raise ValueError(
-                                f"{proof.POOR_PDF} - the scan is not clear. "
-                                "Please upload a clearer PDF."
+                            # Learn in memory only; the model is written once at
+                            # the end so training updates format_model.json
+                            # atomically (a failed run leaves it untouched).
+                            fmt_name, learn_status = fmt_model.learn(
+                                ocr_result,
+                                filename,
+                                persist=False,
                             )
 
-                        # Predict against trained formats (matched once per
-                        # file, off its primary/first invoice — a PDF with
-                        # multiple invoices is assumed to be one vendor).
-                        fmt_name, score = fmt_model.match(ocr_result)
+                            records = [{
+                                "file": filename,
+                                "status": "success",
+                                "format": fmt_name,
+                                "format_status": learn_status,   # learned | exists
+                            }]
 
-                        # Most PDFs contain exactly one invoice; some (e.g. a
-                        # batch of service-call reports saved as one file)
-                        # contain several distinct ones — ocr_engine already
-                        # split those into separate groups. Process each as
-                        # its own invoice. An unrecognized format (fmt_name
-                        # is None) still goes through this same loop rather
-                        # than being parked with no DB record at all — it's
-                        # saved with its own NEW TEMPLATE status below so
-                        # it's visible/trackable, while still being copied
-                        # to New_Format for training exactly as before.
-                        invoice_groups = ocr_result.get("Invoices") or [ocr_result]
-                        multi = len(invoice_groups) > 1
-                        rel = os.path.relpath(src_path, job.source_folder).replace("\\", "/")
-                        records = []
+                        else:
 
-                        # Every invoice of the file is proven before any of
-                        # them is accepted, so a doubtful page never leaves
-                        # half a file behind.
-                        group_data = [build_invoice_json(g, src_path) for g in invoice_groups]
-                        if fmt_name is not None and ocr_result.get("IsScanned"):
-                            doubtful = self._unproven_fields(
-                                job, src_path, group_data, ocr_result, vendor_history)
-                            if doubtful:
-                                raise ValueError(proof.poor_pdf_reason(doubtful))
+                            if ocr_result.get("ScanNotClear"):
+                                raise ValueError(
+                                    f"{proof.POOR_PDF} - the scan is not clear. "
+                                    "Please upload a clearer PDF."
+                                )
 
-                        for group_idx, data in enumerate(group_data):
+                            # Predict against trained formats (matched once per
+                            # file, off its primary/first invoice — a PDF with
+                            # multiple invoices is assumed to be one vendor).
+                            fmt_name, score = fmt_model.match(ocr_result)
 
-                            data["Template_Name"] = fmt_name
-                            data["Template"] = fmt_name
+                            # Most PDFs contain exactly one invoice; some (e.g. a
+                            # batch of service-call reports saved as one file)
+                            # contain several distinct ones — ocr_engine already
+                            # split those into separate groups. Process each as
+                            # its own invoice. An unrecognized format (fmt_name
+                            # is None) still goes through this same loop rather
+                            # than being parked with no DB record at all — it's
+                            # saved with its own NEW TEMPLATE status below so
+                            # it's visible/trackable, while still being copied
+                            # to New_Format for training exactly as before.
+                            invoice_groups = ocr_result.get("Invoices") or [ocr_result]
+                            multi = len(invoice_groups) > 1
+                            rel = os.path.relpath(src_path, job.source_folder).replace("\\", "/")
+                            records = []
 
-                            # Whole-document flag from ocr_engine.read_pdf -
-                            # used below (Final data-completeness gate) so a
-                            # missing PDF-sourced field routes to NEW
-                            # TEMPLATE only for a born-digital page; on a
-                            # scanned/OCR'd one it's far more likely this
-                            # one document's own numbers were misread than
-                            # that the (already-matched) template itself
-                            # needs work.
-                            data["_is_scanned"] = bool(ocr_result.get("IsScanned"))
+                            # Every invoice of the file is proven before any of
+                            # them is accepted, so a doubtful page never leaves
+                            # half a file behind.
+                            group_data = [build_invoice_json(g, src_path) for g in invoice_groups]
+                            # The vendor rules (proof.py) are used only when the
+                            # matched template is this same vendor's.
+                            for data in group_data:
+                                data["_format_name"] = fmt_name
+                            if fmt_name is not None and ocr_result.get("IsScanned"):
+                                doubtful = self._unproven_fields(
+                                    job, src_path, group_data, ocr_result, vendor_history)
+                                if doubtful:
+                                    raise ValueError(proof.poor_pdf_reason(doubtful))
+                            # Every bill, original or scanned: an invoice No. that
+                            # is not one of its vendor's own shapes (see
+                            # proof.invoice_no_off_pattern) is not saved.
+                            if fmt_name is not None:
+                                for data in group_data:
+                                    if proof.invoice_no_off_pattern(
+                                            data, vendor_history.get(data.get("seller_gstin") or "")):
+                                        raise ValueError(proof.OFF_PATTERN_REASON.format(
+                                            number=data.get("invoice_no")))
 
-                            # GST Vendor Type is derived, not extracted:
-                            # a seller with a readable GSTIN is GST
-                            # Registered, otherwise Unregistered.
-                            data["GST_Vendor_Type"] = (
-                                "Registered" if (data.get("seller_gstin") or "").strip()
-                                else "UnRegistered"
-                            )
+                            for group_idx, data in enumerate(group_data):
 
-                            inv_no = (data.get("invoice_no") or "").strip()
-                            # A caption ("GST") picked up instead of a number.
-                            if not any(ch.isdigit() for ch in inv_no):
-                                inv_no = data["invoice_no"] = ""
+                                data["Template_Name"] = fmt_name
+                                data["Template"] = fmt_name
 
-                            # Static values from the business template chosen
-                            # by the PDF's path: <Input>/<entity>/<name>/...
-                            static, tkey = template_store.static_for_path(
-                                job.source_folder, src_path
-                            )
-                            invoice_type = template_store.invoice_type_for_path(
-                                job.source_folder, src_path
-                            )
+                                # Whole-document flag from ocr_engine.read_pdf -
+                                # used below (Final data-completeness gate) so a
+                                # missing PDF-sourced field routes to NEW
+                                # TEMPLATE only for a born-digital page; on a
+                                # scanned/OCR'd one it's far more likely this
+                                # one document's own numbers were misread than
+                                # that the (already-matched) template itself
+                                # needs work.
+                                data["_is_scanned"] = bool(ocr_result.get("IsScanned"))
 
-                            # Neither SERVICE nor EXPENSES has a genuine
-                            # Buyer's Order No. at all (see the shared
-                            # branch further down - no SF/PO-driven verdict
-                            # logic runs for either) - build_invoice_json
-                            # still reads whatever text happened to match
-                            # the "Buyer's Order No." label/SPRPUR pattern
-                            # regardless of invoice type (it has no type
-                            # awareness of its own), so a PART-style label
-                            # appearing incidentally on one of these
-                            # vendors' templates (or a stray OCR misread)
-                            # can leave a bogus value behind - always force
-                            # it blank here instead.
-                            if invoice_type in ("SERVICE", "EXPENSES"):
-                                data["buyer_order_no"] = ""
-                                data["buyer_order_doubtful"] = False
+                                # GST Vendor Type is derived, not extracted:
+                                # a seller with a readable GSTIN is GST
+                                # Registered, otherwise Unregistered.
+                                data["GST_Vendor_Type"] = (
+                                    "Registered" if (data.get("seller_gstin") or "").strip()
+                                    else "UnRegistered"
+                                )
 
-                            # ---- BC relationship key (Header/Line/Reservation) ----
-                            # PO_Number_Format is resolved live from the
-                            # template at download time now (see
-                            # database._po_number_format_for_header), not
-                            # stored here - Document No./No./Source ID stay
-                            # blank until then too (see save_grouped).
-                            doc_type = (
-                                static.get("Purchase Header", {}).get("Document Type")
-                                or static.get("Purchase Line", {}).get("Document Type")
-                                or "Order"
-                            )
-                            data["Document Type"] = doc_type
+                                inv_no = (data.get("invoice_no") or "").strip()
+                                # A caption ("GST") picked up instead of a number.
+                                if not any(ch.isdigit() for ch in inv_no):
+                                    inv_no = data["invoice_no"] = ""
 
-                            ctx = {
-                                "data": data, "filename": filename, "rel": rel,
-                                "fmt_name": fmt_name, "doc_type": doc_type,
-                                "invoice_type": invoice_type,
-                                "group_idx": group_idx, "multi": multi,
-                                "src_path": src_path, "inv_no": inv_no,
-                                "static": static, "tkey": tkey,
-                            }
+                                # Static values from the business template chosen
+                                # by the PDF's path: <Input>/<entity>/<name>/...
+                                static, tkey = template_store.static_for_path(
+                                    job.source_folder, src_path
+                                )
+                                invoice_type = template_store.invoice_type_for_path(
+                                    job.source_folder, src_path
+                                )
 
-                            # Already saved (any batch) - matched by
-                            # (Invoice No., vendor/format, Buyer's Order No.)
-                            # together, not the PDF's filename and not the
-                            # invoice number alone: the same bill/invoice
-                            # number must not repeat for the SAME vendor, but
-                            # a different vendor (or the same vendor against
-                            # a different PO) can legitimately reuse it.
-                            # fmt_name stands in for "vendor" here - format
-                            # detection is keyed on seller GSTIN, so one
-                            # format = one vendor in practice - which matters
-                            # most for SERVICE/EXPENSES, whose buyer_order_no
-                            # is always forced blank above, so without the
-                            # format component their match key would collapse
-                            # to InvoiceNo alone and wrongly collide across
-                            # vendors.
-                            # Given a real tracker row like every other
-                            # outcome (not silently skipped with none at
-                            # all) so it's visible/counted on the
-                            # Dashboard; _move_by_status below relocates the
-                            # PDF into the DUPLICATE folder the same way it
-                            # does for every other status.
-                            #
-                            # Exception: if that existing record is currently
-                            # Excluded, Pending In SF, New Template, or
-                            # Unsupported (database._REPROCESSABLE_STATUSES) -
-                            # it never reached a real final outcome - a
-                            # deliberate re-upload is treated as a retry, not
-                            # a duplicate - its Header/Tracker rows are
-                            # updated in place (same Id, not a new-looking
-                            # record) and its Line/Reservation rows are
-                            # replaced with this run's fresh data, once this
-                            # group's own save completes below (see
-                            # _save_to_db's post-save reconciliation pass,
-                            # database.reprocess_reworkable_header) - so this
-                            # run falls through to normal processing here
-                            # instead of being parked as DUPLICATE.
-                            match_key = (
-                                inv_no,
-                                str(fmt_name or "").strip().lower(),
-                                str(data.get("buyer_order_no") or "").strip().lower(),
-                            )
-                            # Saved before its template was trained, so it
-                            # has no format: re-uploading that same file
-                            # must still update it, not add a second record.
-                            untrained_key = (inv_no, "", match_key[2])
-                            lookup_key = match_key
-                            if (match_key not in invoice_map
-                                    and (invoice_map.get(untrained_key) or {}).get("reprocessable")
-                                    and (invoice_map[untrained_key].get("filename") or "").lower()
-                                    == filename.lower()):
-                                lookup_key = untrained_key
-                            if lookup_key in invoice_map:
-                                existing = invoice_map[lookup_key]
-                                if existing.get("reprocessable") and existing.get("header_id"):
-                                    ctx["_reprocess_into_header_id"] = existing["header_id"]
-                                    del invoice_map[lookup_key]
-                                else:
+                                # Neither SERVICE nor EXPENSES has a genuine
+                                # Buyer's Order No. at all (see the shared
+                                # branch further down - no SF/PO-driven verdict
+                                # logic runs for either) - build_invoice_json
+                                # still reads whatever text happened to match
+                                # the "Buyer's Order No." label/SPRPUR pattern
+                                # regardless of invoice type (it has no type
+                                # awareness of its own), so a PART-style label
+                                # appearing incidentally on one of these
+                                # vendors' templates (or a stray OCR misread)
+                                # can leave a bogus value behind - always force
+                                # it blank here instead.
+                                if invoice_type in ("SERVICE", "EXPENSES"):
+                                    data["buyer_order_no"] = ""
+                                    data["buyer_order_doubtful"] = False
+
+                                # PART only: a PO typed at the end of the file
+                                # name ("Avantika - 194_SPRPUR-2026-09-10-86617
+                                # .pdf") is how a user supplies the PO of a bill
+                                # that doesn't print a readable one, then
+                                # re-uploads it. Typed, not read, so it wins over
+                                # the printed value; a name that tries to carry a
+                                # PO but isn't valid is never replaced by the
+                                # printed one - it goes back to Buyer Order Entry
+                                # with that reason. No PO in the name: the
+                                # printed PO is used as before.
+                                if invoice_type == "PART":
+                                    typed_po, typed_problem = buyer_order.po_from_filename(filename)
+                                    if typed_po:
+                                        data["buyer_order_no"] = typed_po
+                                        data["buyer_order_doubtful"] = False
+                                        data["buyer_order_from_filename"] = True
+                                    elif typed_problem:
+                                        data["buyer_order_no"] = ""
+                                        data["buyer_order_doubtful"] = False
+                                        data["buyer_order_problem"] = typed_problem
+
+                                # ---- BC relationship key (Header/Line/Reservation) ----
+                                # PO_Number_Format is resolved live from the
+                                # template at download time now (see
+                                # database._po_number_format_for_header), not
+                                # stored here - Document No./No./Source ID stay
+                                # blank until then too (see save_grouped).
+                                doc_type = (
+                                    static.get("Purchase Header", {}).get("Document Type")
+                                    or static.get("Purchase Line", {}).get("Document Type")
+                                    or "Order"
+                                )
+                                data["Document Type"] = doc_type
+
+                                ctx = {
+                                    "data": data, "filename": filename, "rel": rel,
+                                    "fmt_name": fmt_name, "doc_type": doc_type,
+                                    "invoice_type": invoice_type,
+                                    "group_idx": group_idx, "multi": multi,
+                                    "src_path": src_path, "inv_no": inv_no,
+                                    "static": static, "tkey": tkey,
+                                }
+
+                                # Already saved (any batch) - matched by
+                                # (Invoice No., vendor/format, Buyer's Order No.)
+                                # together, not the PDF's filename and not the
+                                # invoice number alone: the same bill/invoice
+                                # number must not repeat for the SAME vendor, but
+                                # a different vendor (or the same vendor against
+                                # a different PO) can legitimately reuse it.
+                                # fmt_name stands in for "vendor" here - format
+                                # detection is keyed on seller GSTIN, so one
+                                # format = one vendor in practice - which matters
+                                # most for SERVICE/EXPENSES, whose buyer_order_no
+                                # is always forced blank above, so without the
+                                # format component their match key would collapse
+                                # to InvoiceNo alone and wrongly collide across
+                                # vendors.
+                                # Given a real tracker row like every other
+                                # outcome (not silently skipped with none at
+                                # all) so it's visible/counted on the
+                                # Dashboard; _move_by_status below relocates the
+                                # PDF into the DUPLICATE folder the same way it
+                                # does for every other status.
+                                #
+                                # Exception: if that existing record is currently
+                                # Excluded, Pending In SF, New Template, or
+                                # Unsupported (database._REPROCESSABLE_STATUSES) -
+                                # it never reached a real final outcome - a
+                                # deliberate re-upload is treated as a retry, not
+                                # a duplicate - its Header/Tracker rows are
+                                # updated in place (same Id, not a new-looking
+                                # record) and its Line/Reservation rows are
+                                # replaced with this run's fresh data, once this
+                                # group's own save completes below (see
+                                # _save_to_db's post-save reconciliation pass,
+                                # database.reprocess_reworkable_header) - so this
+                                # run falls through to normal processing here
+                                # instead of being parked as DUPLICATE.
+                                match_key = (
+                                    inv_no,
+                                    str(fmt_name or "").strip().lower(),
+                                    str(data.get("buyer_order_no") or "").strip().lower(),
+                                )
+                                # Saved before its template was trained, so it
+                                # has no format: re-uploading that same file
+                                # must still update it, not add a second record.
+                                untrained_key = (inv_no, "", match_key[2])
+                                lookup_key = match_key
+                                if (match_key not in invoice_map
+                                        and (invoice_map.get(untrained_key) or {}).get("reprocessable")
+                                        and (invoice_map[untrained_key].get("filename") or "").lower()
+                                        == filename.lower()):
+                                    lookup_key = untrained_key
+                                # A PART invoice parked at BUYER ORDER NO DOESN'T
+                                # EXIST, uploaded again (usually with the PO typed
+                                # into its file name): the saved PO is blank or
+                                # doubtful, so it can't match on the PO - match on
+                                # Invoice No. + vendor instead, and only to such
+                                # a parked record.
+                                if lookup_key not in invoice_map and inv_no and invoice_type == "PART":
+                                    for key, existing in invoice_map.items():
+                                        if (key[0] == inv_no and key[1] == match_key[1]
+                                                and existing.get("po_unresolved")
+                                                and existing.get("reprocessable")):
+                                            lookup_key = key
+                                            break
+                                # The same invoice in another user's run going now.
+                                with JobManager._share_lock:
+                                    other = JobManager._inflight.get(match_key)
+                                    if not other and inv_no:
+                                        JobManager._inflight[match_key] = (job.job_id, _batch_name_for(tkey or ""))
+                                if other and other[0] != job.job_id:
                                     verdict = {
                                         "status": "DUPLICATE", "is_active": False,
                                         "is_synced": False,
-                                        "reason": f"Invoice {inv_no} already processed "
-                                                  f"in batch {existing.get('batch')}",
+                                        "reason": f"Invoice {inv_no} already processed in batch {other[1]}",
                                     }
                                     records.append(_finish_group(ctx, verdict))
                                     continue
-
-                            # Registered as soon as this invoice_no is
-                            # accepted (not deferred to _finish_group) so a
-                            # duplicate elsewhere later in this SAME run is
-                            # still caught by the check above, even though
-                            # PART invoices don't get their final verdict
-                            # until the batched Service First call below.
-                            if inv_no:
-                                invoice_map[match_key] = {
-                                    "batch": _batch_name_for(tkey or ""), "header_id": None, "reprocessable": False,
-                                }
-
-                            # A PART invoice with no real "Item" line at all
-                            # (only Charge (Item)/freight lines, or nothing)
-                            # means the table layout wasn't actually
-                            # understood, even though the format matched by
-                            # GSTIN - the parts themselves got lost, not
-                            # just some field on them. Trusting that as a
-                            # genuine (empty) invoice would save a PART
-                            # purchase with no parts on it; treated the same
-                            # as an unrecognized format instead.
-                            # An EXPENSES invoice with no item line at all is
-                            # the same situation - per explicit instruction,
-                            # parked as NEW TEMPLATE (not UNSUPPORTED) so it
-                            # surfaces in the training queue instead of
-                            # alongside corrupt/unreadable files, even though
-                            # the GSTIN/format itself already matched one
-                            # that's already trained.
-                            no_real_items = (
-                                invoice_type == "PART"
-                                and not any(
-                                    not it.get("_charge") and not it.get("_summary_line")
-                                    for it in data.get("items", []))
-                            ) or (
-                                invoice_type == "EXPENSES"
-                                and not data.get("items")
-                            )
-                            # A scanned page whose format DID match an
-                            # already-trained one, but whose Vendor Invoice
-                            # No. still couldn't be read, isn't a training
-                            # gap - the template is already known, so
-                            # retraining it wouldn't fix anything. It's this
-                            # one scan's own poor OCR quality, the same
-                            # class of problem as a corrupt/unreadable PDF -
-                            # reject it as UNSUPPORTED (via the same
-                            # exception path every other unreadable file
-                            # already takes) instead of parking it as a
-                            # misleading "needs training".
-                            if fmt_name is not None and not inv_no and data.get("_is_scanned"):
-                                raise ValueError(proof.poor_pdf_reason(["Vendor Invoice No."]))
-                            # Newer upload convention for SERVICE/EXPENSES
-                            # only: the code is typed as the last "_"-segment
-                            # of the PDF's own filename instead of
-                            # handwritten on the page (see vendor_code.
-                            # vendor_code_from_filename). Read before the
-                            # template check, so an invoice still waiting for
-                            # training shows its code too. PART gets its code
-                            # from Service First and is untouched. Typed, not
-                            # OCR'd, so it's trusted outright.
-                            if invoice_type in ("SERVICE", "EXPENSES"):
-                                filename_vendor_code = vendor_code.vendor_code_from_filename(filename)
-                                if filename_vendor_code:
-                                    data["Nav_VendorCode"] = filename_vendor_code
-                                    data["Pay_to_Vendor_No"] = filename_vendor_code
-                                    data["vendor_code_doubtful"] = False
-
-                            if fmt_name is None or not inv_no or no_real_items:
-                                # Either the format itself is unrecognized,
-                                # no Vendor Invoice No. could be read off
-                                # this PDF at all, or (PART only) no real
-                                # item line was found - none of these leave
-                                # anything trustworthy to hand to Service
-                                # First or to generate a real Document No.
-                                # from. Park it as NEW TEMPLATE instead of
-                                # guessing; new_format=True below still
-                                # triggers the same New_Format training-copy
-                                # as the per-item "SF doesn't know this
-                                # part" case.
-                                reason = (
-                                    "Unrecognized invoice format — needs training"
-                                    if fmt_name is None else
-                                    "Vendor Invoice No. not extracted — needs training"
-                                    if not inv_no else
-                                    "No line item could be read from this Expenses invoice — needs training"
-                                    if invoice_type == "EXPENSES" else
-                                    "No item line found on a PART invoice — needs training"
-                                )
-                                verdict = {"status": "NEW TEMPLATE", "is_active": False,
-                                           "is_synced": False, "new_format": True,
-                                           "reason": reason}
-                                records.append(_finish_group(ctx, verdict))
-                            elif invoice_type in ("SERVICE", "EXPENSES"):
-                                # SERVICE/EXPENSES invoices never carry a
-                                # Buyer Order No. and have no Service First /
-                                # reservation concept — skip the SF calls and
-                                # the PO-driven verdict logic. Service First
-                                # is never called for either, so the NAV
-                                # vendor code has no automatic source either
-                                # — it's hand-written onto the scanned PDF
-                                # instead (see anchor_extract.py's "Vendor
-                                # Code" field) and parks the invoice in its
-                                # own manual-entry workflow (Vendor Code
-                                # Entry) when absent, same idea as a missing
-                                # Buyer Order No. on a PART invoice - but folded
-                                # into the ordinary DATA MISMATCH status
-                                # (no separate "NAV VENDOR CODE DOESN'T
-                                # EXIST" status) so it's counted/listed
-                                # alongside every other DATA MISMATCH
-                                # invoice rather than its own bucket. The
-                                # Vendor Code Entry menu itself still finds
-                                # it the same as before — see
-                                # database.invoices_vendor_code_missing,
-                                # which now matches on the blank vendor code
-                                # column directly instead of this status
-                                # name.
-                                # A garbled handwritten reading (see
-                                # vendor_code.py) is filled in with its best
-                                # guess but flagged doubtful - park it in the
-                                # same review queue as a genuinely missing
-                                # code so a user can confirm it, same as a
-                                # doubtful SPRPUR PO does for PART.
-
-                                # EXPENSES has no genuine separate Ship-to
-                                # party at all - a recurring account bill
-                                # (telecom, electricity, ...) is always
-                                # billed AND "shipped" to the same one
-                                # consumer, with no physical goods shipment
-                                # to a different site - unlike PART/SERVICE,
-                                # which still keep anchor_extract.py's own
-                                # read whenever a layout genuinely has one.
-                                # Overridden unconditionally (not just when
-                                # blank) because these layouts' own stray
-                                # "Consignee"-labelled text almost always
-                                # anchors onto something else entirely by
-                                # mistake (unrelated section headings/labels
-                                # elsewhere on the page - e.g. Airtel's own
-                                # "Registered, Account, Account No" and
-                                # TANGEDCO's own "Distribution Habibula
-                                # Road, rvie Connection Number" instead of a
-                                # real Ship-to Address), never a genuine
-                                # second party - trusting that misread text
-                                # over the already-correct Buyer fields
-                                # would only make it worse, not better.
-                                #
-                                # GSTIN/State are deliberately NOT included
-                                # here - both are read by their own, far more
-                                # reliable mechanisms (GSTIN by its fixed,
-                                # validated 15-character shape; State mostly
-                                # derived straight from that GSTIN, or from a
-                                # cleanly labelled "State:" row) rather than
-                                # the same fragile free-text grid-position
-                                # reading Name/Address/City are - Airtel's
-                                # own Consignee GSTIN already reads correctly
-                                # on its own (33AABCP8005C2ZZ), and blindly
-                                # mirroring Buyer GSTIN here (blank, on a
-                                # layout where only the CONSIGNEE position
-                                # happens to carry it) would silently wipe
-                                # out an already-correct value instead of
-                                # fixing a wrong one.
-                                if invoice_type == "EXPENSES":
-                                    _fill_missing_address(
-                                        data, config_store.load_config().get("company_addresses"))
-                                    data["consignee_name"] = data.get("buyer_name", "")
-                                    data["consignee_address1"] = data.get("buyer_address1", "")
-                                    data["consignee_address2"] = data.get("buyer_address2", "")
-                                    data["consignee_city"] = data.get("buyer_city", "")
-                                    data["Ship_to_Post_Code"] = data.get("buyer_pincode", "")
-                                    # "Location GST Reg. No." (the ONLY
-                                    # column mapped to buyer_gstin - see
-                                    # excel_export.load_mapping) is this
-                                    # same single consumer's own GSTIN, same
-                                    # idea as Name/Address above - but an
-                                    # EMPTY-only fallback, not an
-                                    # unconditional mirror like those: unlike
-                                    # Name/Address, buyer_gstin's own
-                                    # anchor_extract.py read is sometimes
-                                    # already correct on its own (just not on
-                                    # THIS layout, where only the CONSIGNEE
-                                    # position happens to carry it) - filling
-                                    # it only when genuinely blank can never
-                                    # wipe out an already-right value.
-                                    if not str(data.get("buyer_gstin") or "").strip():
-                                        data["buyer_gstin"] = data.get("consignee_gstin", "")
-
-                                # EXPENSES (split off SERVICE - see
-                                # database.INVOICE_TYPE_VALUES) has no fixed
-                                # template value for Purchase Line "No." at
-                                # all, unlike SERVICE: its GL Code must be
-                                # hand-written on the page instead (see
-                                # gl_code.py). One code for the whole
-                                # invoice applies to EVERY item; a code
-                                # count matching the item count (more than
-                                # one item) applies them positionally, item
-                                # 1 -> code 1 and so on; any other count
-                                # (ambiguous - can't tell which code belongs
-                                # to which item), or no code at all, parks
-                                # the invoice at its own "G/L CODE DOESN'T
-                                # EXIST" status instead of processing it -
-                                # reprocessable (see
-                                # database._REPROCESSABLE_STATUSES), since
-                                # the fix is a corrected scan re-uploaded,
-                                # same idea as a missing Buyer Order No. on
-                                # a PART invoice but its own dedicated
-                                # status rather than folded into DATA
-                                # MISMATCH, since a re-upload (not a web
-                                # form) is how this one gets fixed.
-                                gl_code_verdict = None
-                                if invoice_type == "EXPENSES":
-                                    gl_codes = data.get("_gl_codes") or []
-                                    # An empty items list already routed to
-                                    # NEW TEMPLATE via no_real_items above -
-                                    # items is never empty here.
-                                    items = data.get("items") or []
-                                    if not gl_codes:
-                                        gl_code_verdict = {
-                                            "status": "G/L CODE DOESN'T EXIST",
-                                            "is_active": False, "is_synced": False,
-                                            "reason": "No GL Code found on this Expenses "
-                                                      f"invoice — {len(items)} line "
-                                                      "item(s) each need a GL Code.",
-                                        }
-                                    elif len(gl_codes) == 1:
-                                        for it in items:
-                                            it["_gl_code"] = gl_codes[0]
-                                    elif len(gl_codes) == len(items):
-                                        for it, code in zip(items, gl_codes):
-                                            it["_gl_code"] = code
+                                if lookup_key in invoice_map:
+                                    existing = invoice_map[lookup_key]
+                                    if existing.get("reprocessable") and existing.get("header_id"):
+                                        ctx["_reprocess_into_header_id"] = existing["header_id"]
+                                        del invoice_map[lookup_key]
                                     else:
-                                        gl_code_verdict = {
-                                            "status": "G/L CODE DOESN'T EXIST",
-                                            "is_active": False, "is_synced": False,
-                                            "reason": "GL Code count doesn't match the line "
-                                                      f"items — found {len(gl_codes)} GL "
-                                                      f"Code(s) for {len(items)} line item(s).",
+                                        # Saved before this run: not this run's copy, so the
+                                        # other runs give their own copies the same reason.
+                                        if not existing.get("this_run"):
+                                            with JobManager._share_lock:
+                                                if (JobManager._inflight.get(match_key) or (None,))[0] == job.job_id:
+                                                    del JobManager._inflight[match_key]
+                                        verdict = {
+                                            "status": "DUPLICATE", "is_active": False,
+                                            "is_synced": False,
+                                            "reason": f"Invoice {inv_no} already processed "
+                                                      f"in batch {existing.get('batch')}",
                                         }
+                                        records.append(_finish_group(ctx, verdict))
+                                        continue
 
-                                # A code written by hand must be certain; a
-                                # doubtful one is not saved, so nobody takes
-                                # the guess for the real code.
-                                unclear_code = bool(data.get("Nav_VendorCode")) and not filename_vendor_code and (
-                                    data.get("vendor_code_doubtful")
-                                    or (data.get("_is_scanned") and not proof.read_twice(
-                                        data["Nav_VendorCode"], ocr_result.get("Pages"))))
-                                if unclear_code:
-                                    data["Nav_VendorCode"] = data["Pay_to_Vendor_No"] = ""
+                                # Registered as soon as this invoice_no is
+                                # accepted (not deferred to _finish_group) so a
+                                # duplicate elsewhere later in this SAME run is
+                                # still caught by the check above, even though
+                                # PART invoices don't get their final verdict
+                                # until the batched Service First call below.
+                                if inv_no:
+                                    invoice_map[match_key] = {
+                                        "batch": _batch_name_for(tkey or ""), "header_id": None, "reprocessable": False,
+                                        "this_run": True,
+                                    }
 
-                                if gl_code_verdict:
-                                    verdict = gl_code_verdict
-                                elif unclear_code:
-                                    verdict = {"status": "UNSUPPORTED",
-                                               "is_active": False, "is_synced": False,
-                                               "reason": proof.poor_pdf_reason(["Vendor Code"])}
-                                elif not str(data.get("Nav_VendorCode") or "").strip():
-                                    # Per explicit instruction: a trained
-                                    # SERVICE/EXPENSES invoice without a Nav
-                                    # Vendor Code is UNSUPPORTED, not NEW
-                                    # TEMPLATE - training cannot supply the
-                                    # code, so it is not copied into
-                                    # New_Format either. It keeps its own
-                                    # record, so Vendor Code Entry (see
-                                    # database.invoices_vendor_code_missing)
-                                    # or a re-upload with the code in the
-                                    # file name completes it.
-                                    verdict = {"status": "UNSUPPORTED",
-                                               "is_active": False, "is_synced": False,
-                                               "reason": vendor_code.MISSING_REASON}
+                                # A PART invoice with no real "Item" line at all
+                                # (only Charge (Item)/freight lines, or nothing)
+                                # means the table layout wasn't actually
+                                # understood, even though the format matched by
+                                # GSTIN - the parts themselves got lost, not
+                                # just some field on them. Trusting that as a
+                                # genuine (empty) invoice would save a PART
+                                # purchase with no parts on it; treated the same
+                                # as an unrecognized format instead.
+                                # An EXPENSES invoice with no item line at all is
+                                # the same situation - per explicit instruction,
+                                # parked as NEW TEMPLATE (not UNSUPPORTED) so it
+                                # surfaces in the training queue instead of
+                                # alongside corrupt/unreadable files, even though
+                                # the GSTIN/format itself already matched one
+                                # that's already trained.
+                                no_real_items = (
+                                    invoice_type == "PART"
+                                    and not any(
+                                        not it.get("_charge") and not it.get("_summary_line")
+                                        for it in data.get("items", []))
+                                ) or (
+                                    invoice_type == "EXPENSES"
+                                    and not data.get("items")
+                                )
+                                # A scanned page whose format DID match an
+                                # already-trained one, but whose Vendor Invoice
+                                # No. still couldn't be read, isn't a training
+                                # gap - the template is already known, so
+                                # retraining it wouldn't fix anything. It's this
+                                # one scan's own poor OCR quality, the same
+                                # class of problem as a corrupt/unreadable PDF -
+                                # reject it as UNSUPPORTED (via the same
+                                # exception path every other unreadable file
+                                # already takes) instead of parking it as a
+                                # misleading "needs training".
+                                if fmt_name is not None and not inv_no and data.get("_is_scanned"):
+                                    raise ValueError(proof.poor_pdf_reason(["Vendor Invoice No."]))
+                                # Newer upload convention for SERVICE/EXPENSES
+                                # only: the code is typed as the last "_"-segment
+                                # of the PDF's own filename instead of
+                                # handwritten on the page (see vendor_code.
+                                # vendor_code_from_filename). Read before the
+                                # template check, so an invoice still waiting for
+                                # training shows its code too. PART gets its code
+                                # from Service First and is untouched. Typed, not
+                                # OCR'd, so it's trusted outright.
+                                if invoice_type in ("SERVICE", "EXPENSES"):
+                                    filename_vendor_code = vendor_code.vendor_code_from_filename(filename)
+                                    if filename_vendor_code:
+                                        data["Nav_VendorCode"] = filename_vendor_code
+                                        data["Pay_to_Vendor_No"] = filename_vendor_code
+                                        data["vendor_code_doubtful"] = False
+
+                                if fmt_name is None or not inv_no or no_real_items:
+                                    # Either the format itself is unrecognized,
+                                    # no Vendor Invoice No. could be read off
+                                    # this PDF at all, or (PART only) no real
+                                    # item line was found - none of these leave
+                                    # anything trustworthy to hand to Service
+                                    # First or to generate a real Document No.
+                                    # from. Park it as NEW TEMPLATE instead of
+                                    # guessing; new_format=True below still
+                                    # triggers the same New_Format training-copy
+                                    # as the per-item "SF doesn't know this
+                                    # part" case.
+                                    reason = (
+                                        "Unrecognized invoice format — needs training"
+                                        if fmt_name is None else
+                                        "Vendor Invoice No. not extracted — needs training"
+                                        if not inv_no else
+                                        "No line item could be read from this Expenses invoice — needs training"
+                                        if invoice_type == "EXPENSES" else
+                                        "No item line found on a PART invoice — needs training"
+                                    )
+                                    verdict = {"status": "NEW TEMPLATE", "is_active": False,
+                                               "is_synced": False, "new_format": True,
+                                               "reason": reason}
+                                    records.append(_finish_group(ctx, verdict))
+                                elif invoice_type in ("SERVICE", "EXPENSES"):
+                                    # SERVICE/EXPENSES invoices never carry a
+                                    # Buyer Order No. and have no Service First /
+                                    # reservation concept — skip the SF calls and
+                                    # the PO-driven verdict logic. Service First
+                                    # is never called for either, so the NAV
+                                    # vendor code has no automatic source either
+                                    # — it's hand-written onto the scanned PDF
+                                    # instead (see anchor_extract.py's "Vendor
+                                    # Code" field) and parks the invoice in its
+                                    # own manual-entry workflow (Vendor Code
+                                    # Entry) when absent, same idea as a missing
+                                    # Buyer Order No. on a PART invoice - but folded
+                                    # into the ordinary DATA MISMATCH status
+                                    # (no separate "NAV VENDOR CODE DOESN'T
+                                    # EXIST" status) so it's counted/listed
+                                    # alongside every other DATA MISMATCH
+                                    # invoice rather than its own bucket. The
+                                    # Vendor Code Entry menu itself still finds
+                                    # it the same as before — see
+                                    # database.invoices_vendor_code_missing,
+                                    # which now matches on the blank vendor code
+                                    # column directly instead of this status
+                                    # name.
+                                    # A garbled handwritten reading (see
+                                    # vendor_code.py) is filled in with its best
+                                    # guess but flagged doubtful - park it in the
+                                    # same review queue as a genuinely missing
+                                    # code so a user can confirm it, same as a
+                                    # doubtful SPRPUR PO does for PART.
+
+                                    # EXPENSES has no genuine separate Ship-to
+                                    # party at all - a recurring account bill
+                                    # (telecom, electricity, ...) is always
+                                    # billed AND "shipped" to the same one
+                                    # consumer, with no physical goods shipment
+                                    # to a different site - unlike PART/SERVICE,
+                                    # which still keep anchor_extract.py's own
+                                    # read whenever a layout genuinely has one.
+                                    # Overridden unconditionally (not just when
+                                    # blank) because these layouts' own stray
+                                    # "Consignee"-labelled text almost always
+                                    # anchors onto something else entirely by
+                                    # mistake (unrelated section headings/labels
+                                    # elsewhere on the page - e.g. Airtel's own
+                                    # "Registered, Account, Account No" and
+                                    # TANGEDCO's own "Distribution Habibula
+                                    # Road, rvie Connection Number" instead of a
+                                    # real Ship-to Address), never a genuine
+                                    # second party - trusting that misread text
+                                    # over the already-correct Buyer fields
+                                    # would only make it worse, not better.
+                                    #
+                                    # GSTIN/State are deliberately NOT included
+                                    # here - both are read by their own, far more
+                                    # reliable mechanisms (GSTIN by its fixed,
+                                    # validated 15-character shape; State mostly
+                                    # derived straight from that GSTIN, or from a
+                                    # cleanly labelled "State:" row) rather than
+                                    # the same fragile free-text grid-position
+                                    # reading Name/Address/City are - Airtel's
+                                    # own Consignee GSTIN already reads correctly
+                                    # on its own (33AABCP8005C2ZZ), and blindly
+                                    # mirroring Buyer GSTIN here (blank, on a
+                                    # layout where only the CONSIGNEE position
+                                    # happens to carry it) would silently wipe
+                                    # out an already-correct value instead of
+                                    # fixing a wrong one.
+                                    if invoice_type == "EXPENSES":
+                                        _fill_missing_address(
+                                            data, config_store.load_config().get("company_addresses"))
+                                        data["consignee_name"] = data.get("buyer_name", "")
+                                        data["consignee_address1"] = data.get("buyer_address1", "")
+                                        data["consignee_address2"] = data.get("buyer_address2", "")
+                                        data["consignee_city"] = data.get("buyer_city", "")
+                                        data["Ship_to_Post_Code"] = data.get("buyer_pincode", "")
+                                        # "Location GST Reg. No." (the ONLY
+                                        # column mapped to buyer_gstin - see
+                                        # excel_export.load_mapping) is this
+                                        # same single consumer's own GSTIN, same
+                                        # idea as Name/Address above - but an
+                                        # EMPTY-only fallback, not an
+                                        # unconditional mirror like those: unlike
+                                        # Name/Address, buyer_gstin's own
+                                        # anchor_extract.py read is sometimes
+                                        # already correct on its own (just not on
+                                        # THIS layout, where only the CONSIGNEE
+                                        # position happens to carry it) - filling
+                                        # it only when genuinely blank can never
+                                        # wipe out an already-right value.
+                                        if not str(data.get("buyer_gstin") or "").strip():
+                                            data["buyer_gstin"] = data.get("consignee_gstin", "")
+
+                                    # EXPENSES (split off SERVICE - see
+                                    # database.INVOICE_TYPE_VALUES) has no fixed
+                                    # template value for Purchase Line "No." at
+                                    # all, unlike SERVICE: its GL Code must be
+                                    # hand-written on the page instead (see
+                                    # gl_code.py). One code for the whole
+                                    # invoice applies to EVERY item; a code
+                                    # count matching the item count (more than
+                                    # one item) applies them positionally, item
+                                    # 1 -> code 1 and so on; any other count
+                                    # (ambiguous - can't tell which code belongs
+                                    # to which item), or no code at all, parks
+                                    # the invoice at its own "G/L CODE DOESN'T
+                                    # EXIST" status instead of processing it -
+                                    # reprocessable (see
+                                    # database._REPROCESSABLE_STATUSES), since
+                                    # the fix is a corrected scan re-uploaded,
+                                    # same idea as a missing Buyer Order No. on
+                                    # a PART invoice but its own dedicated
+                                    # status rather than folded into DATA
+                                    # MISMATCH, since a re-upload (not a web
+                                    # form) is how this one gets fixed.
+                                    gl_code_verdict = None
+                                    if invoice_type == "EXPENSES":
+                                        gl_codes = data.get("_gl_codes") or []
+                                        # An empty items list already routed to
+                                        # NEW TEMPLATE via no_real_items above -
+                                        # items is never empty here.
+                                        items = data.get("items") or []
+                                        if not gl_codes:
+                                            gl_code_verdict = {
+                                                "status": "G/L CODE DOESN'T EXIST",
+                                                "is_active": False, "is_synced": False,
+                                                "reason": "No GL Code found on this Expenses "
+                                                          f"invoice — {len(items)} line "
+                                                          "item(s) each need a GL Code.",
+                                            }
+                                        elif len(gl_codes) == 1:
+                                            for it in items:
+                                                it["_gl_code"] = gl_codes[0]
+                                        elif len(gl_codes) == len(items):
+                                            for it, code in zip(items, gl_codes):
+                                                it["_gl_code"] = code
+                                        else:
+                                            gl_code_verdict = {
+                                                "status": "G/L CODE DOESN'T EXIST",
+                                                "is_active": False, "is_synced": False,
+                                                "reason": "GL Code count doesn't match the line "
+                                                          f"items — found {len(gl_codes)} GL "
+                                                          f"Code(s) for {len(items)} line item(s).",
+                                            }
+
+                                    # A code written by hand must be certain; a
+                                    # doubtful one is not saved, so nobody takes
+                                    # the guess for the real code.
+                                    unclear_code = bool(data.get("Nav_VendorCode")) and not filename_vendor_code and (
+                                        data.get("vendor_code_doubtful")
+                                        or (data.get("_is_scanned") and not proof.read_twice(
+                                            data["Nav_VendorCode"], ocr_result.get("Pages"))))
+                                    if unclear_code:
+                                        data["Nav_VendorCode"] = data["Pay_to_Vendor_No"] = ""
+
+                                    if gl_code_verdict:
+                                        verdict = gl_code_verdict
+                                    elif unclear_code:
+                                        verdict = {"status": "UNSUPPORTED",
+                                                   "is_active": False, "is_synced": False,
+                                                   "reason": proof.poor_pdf_reason(["Vendor Code"])}
+                                    elif not str(data.get("Nav_VendorCode") or "").strip():
+                                        # Per explicit instruction: a trained
+                                        # SERVICE/EXPENSES invoice without a Nav
+                                        # Vendor Code is UNSUPPORTED, not NEW
+                                        # TEMPLATE - training cannot supply the
+                                        # code, so it is not copied into
+                                        # New_Format either. It keeps its own
+                                        # record, so Vendor Code Entry (see
+                                        # database.invoices_vendor_code_missing)
+                                        # or a re-upload with the code in the
+                                        # file name completes it.
+                                        verdict = {"status": "UNSUPPORTED",
+                                                   "is_active": False, "is_synced": False,
+                                                   "reason": vendor_code.MISSING_REASON}
+                                    else:
+                                        verdict = {"status": "READY TO LOAD", "is_active": True, "is_synced": False}
+                                    records.append(_finish_group(ctx, verdict))
                                 else:
-                                    verdict = {"status": "READY TO LOAD", "is_active": True, "is_synced": False}
-                                records.append(_finish_group(ctx, verdict))
-                            else:
-                                # Don't call Service First per invoice -
-                                # queue it for the one batched lookup after
-                                # every file in this run has been extracted.
-                                pending.append(ctx)
+                                    # Don't call Service First per invoice -
+                                    # queue it for the one batched lookup after
+                                    # every file in this run has been extracted.
+                                    pending.append(ctx)
 
-                except Exception as exc:  # noqa: BLE001 - report, keep going
-
-                    traceback.print_exc()
-
-                    moved_to = ""
-                    if job.mode == "process":
-                        # The file couldn't even be read (corrupt/unsupported
-                        # PDF/image) — move it out of Input so it doesn't
-                        # keep clogging the INITIATED queue and get retried
-                        # forever on every future run.
-                        try:
-                            import config_store
-                            moved_to = config_store.move_pdf_to_status(
-                                filename, "UNSUPPORTED", src_path=src_path
-                            )
-                            if moved_to:
-                                config_store.save_unsupported_reason(filename, exc)
-                        except Exception:  # noqa: BLE001 - file move is best-effort
-                            traceback.print_exc()
-
-                    # No Purchase_Header ever gets created for a file that
-                    # fails this early (unlike NEW TEMPLATE/UNSUPPORTED
-                    # verdicts reached further down, which do) - "rel" is
-                    # what _reset_moved_files needs to find and reset this
-                    # file's upload-log entry, since there's no linked
-                    # tracker row for usp_GetInitiatedFiles to recognise as
-                    # reprocessable otherwise (see that method's docstring).
-                    try:
-                        rel = os.path.relpath(src_path, job.source_folder).replace("\\", "/")
-                    except Exception:  # noqa: BLE001
-                        rel = None
-
-                    records = [{
-                        "file": filename,
-                        "rel": rel,
-                        "status": "error",
-                        "error": str(exc),
-                        "moved_to": moved_to,
-                    }]
-
-                # (Progress is ticked when a file's EXTRACTION finishes - see
-                # _extract_stream - not here, so it reflects the parallel work.)
-                with job._lock:
-                    for record in records:
-                        job.results.append(record)
-
-            # ---- Batched Service First lookup ---------------------------
-            # One GetSparePurchaseItem call and one GetHSNDetails call for
-            # every PART invoice queued above, instead of that pair once
-            # per invoice - a 43-file run used to mean 80+ HTTP round trips,
-            # each blocking on Service First's own response time.
-            if job.mode == "process":
-                with job._lock:
-                    job.current_file = ""
-                    job.stage = "Syncing"
-                job.set_sync_progress(5)
-            if job.mode == "process" and pending:
-                try:
-                    spare_map, hsn_map = service_api.fetch_sf_batch(
-                        ctx["data"] for ctx in pending
-                    )
-                except Exception:  # noqa: BLE001 - best-effort, same as any single SF call failing
-                    traceback.print_exc()
-                    spare_map, hsn_map = {}, {}
-                job.set_sync_progress(35)
-                for n_done, ctx in enumerate(pending, start=1):
-                    try:
-                        verdict = service_api.apply_sf_batch(ctx["data"], spare_map, hsn_map)
-                        rec = _finish_group(ctx, verdict)
                     except Exception as exc:  # noqa: BLE001 - report, keep going
+
                         traceback.print_exc()
-                        rec = {"file": ctx["filename"], "status": "error", "error": str(exc)}
+
+                        moved_to = ""
+                        if job.mode == "process":
+                            # The file couldn't even be read (corrupt/unsupported
+                            # PDF/image) — move it out of Input so it doesn't
+                            # keep clogging the INITIATED queue and get retried
+                            # forever on every future run.
+                            try:
+                                import config_store
+                                moved_to = config_store.move_pdf_to_status(
+                                    filename, "UNSUPPORTED", src_path=src_path
+                                )
+                                if moved_to:
+                                    config_store.save_unsupported_reason(filename, exc)
+                            except Exception:  # noqa: BLE001 - file move is best-effort
+                                traceback.print_exc()
+
+                        # No Purchase_Header ever gets created for a file that
+                        # fails this early (unlike NEW TEMPLATE/UNSUPPORTED
+                        # verdicts reached further down, which do) - "rel" is
+                        # what _reset_moved_files needs to find and reset this
+                        # file's upload-log entry, since there's no linked
+                        # tracker row for usp_GetInitiatedFiles to recognise as
+                        # reprocessable otherwise (see that method's docstring).
+                        try:
+                            rel = os.path.relpath(src_path, job.source_folder).replace("\\", "/")
+                        except Exception:  # noqa: BLE001
+                            rel = None
+
+                        records = [{
+                            "file": filename,
+                            "rel": rel,
+                            "status": "error",
+                            "error": str(exc),
+                            "moved_to": moved_to,
+                        }]
+
+                    # (Progress is ticked when a file's EXTRACTION finishes - see
+                    # _extract_stream - not here, so it reflects the parallel work.)
                     with job._lock:
-                        job.results.append(rec)
-                    job.set_sync_progress(35 + 30 * n_done / len(pending))
+                        for record in records:
+                            job.results.append(record)
+
+                # ---- Batched Service First lookup ---------------------------
+                # One GetSparePurchaseItem call and one GetHSNDetails call for
+                # every PART invoice queued above, instead of that pair once
+                # per invoice - a 43-file run used to mean 80+ HTTP round trips,
+                # each blocking on Service First's own response time.
+                if job.mode == "process":
+                    with job._lock:
+                        job.current_file = ""
+                        job.stage = "Syncing"
+                    job.set_sync_progress(5)
+                if job.mode == "process" and pending:
+                    try:
+                        spare_map, hsn_map = service_api.fetch_sf_batch(
+                            ctx["data"] for ctx in pending
+                        )
+                    except Exception:  # noqa: BLE001 - best-effort, same as any single SF call failing
+                        traceback.print_exc()
+                        spare_map, hsn_map = {}, {}
+                    job.set_sync_progress(35)
+                    for n_done, ctx in enumerate(pending, start=1):
+                        try:
+                            verdict = service_api.apply_sf_batch(ctx["data"], spare_map, hsn_map)
+                            rec = _finish_group(ctx, verdict)
+                        except Exception as exc:  # noqa: BLE001 - report, keep going
+                            traceback.print_exc()
+                            rec = {"file": ctx["filename"], "status": "error", "error": str(exc)}
+                        with job._lock:
+                            job.results.append(rec)
+                        job.set_sync_progress(35 + 30 * n_done / len(pending))
+
+                # This template's batch is saved now, before the next
+                # template starts (see _save_to_db / _move_by_status).
+                if job.mode == "process":
+                    with job._lock:
+                        job.stage = "Saving batch" + (f" ({group_key})" if group_key else "")
+                    job.set_sync_progress(70)
+                    with JobManager._save_lock:
+                        self._save_to_db(job)
+                    # The batch is shown to the user only once the whole
+                    # template is done, never part of it.
+                    with job._lock:
+                        names = {r.get("batch") for r in job.results if r.get("_saved") and r.get("batch")}
+                        if chunk_no == last_chunk.get(group_key):
+                            job.unfinished_batches -= names
+                            job.batches_saved += 1
+                        else:
+                            job.unfinished_batches |= names - job.finished_batches
+                        if chunk_no == last_chunk.get(group_key):
+                            job.finished_batches |= names
+                    self._move_by_status(job)
 
             # Commit the learned model once, only after a full training run.
             if job.mode == "train":
@@ -1182,14 +1417,12 @@ class JobManager:
             if job.mode == "process":
                 with job._lock:
                     job.stage = "Processing"
-                job.set_sync_progress(70)
-                self._save_to_db(job)
                 job.set_sync_progress(88)
-                self._reset_moved_files(job)
-                self._resync_pending(job)
-                self._expire_stale_unresolved(job)
+                with JobManager._save_lock:
+                    self._reset_moved_files(job)
+                    self._resync_pending(job)
+                    self._expire_stale_unresolved(job)
                 job.set_sync_progress(95)
-                self._move_by_status(job)
 
             with job._lock:
                 # The final step (Service First sync + DB save) is done.
@@ -1207,6 +1440,22 @@ class JobManager:
             with job._lock:
                 job.status = "failed"
                 job.error = str(exc)
+
+        finally:
+            if job.mode == "process":
+                self._release(job)
+
+    def _release(self, job):
+        """A finished run gives its files back. Its invoices stay known to
+        the runs still going (they loaded the saved invoices before this run
+        saved its own) until no run is going."""
+        with JobManager._share_lock:
+            for path in [p for p, j in JobManager._claims.items() if j == job.job_id]:
+                del JobManager._claims[path]
+            for path in [p for p, j in JobManager._path_jobs.items() if j is job]:
+                del JobManager._path_jobs[path]
+            if not self._running_process_jobs():
+                JobManager._inflight.clear()
 
     # -- file ordering -----------------------------------------------------
 
@@ -1248,6 +1497,20 @@ class JobManager:
     # own PaddleOCR, a few seconds) costs more than it saves.
     PARALLEL_MIN_FILES = 2
 
+    CHUNK_SIZE = 60
+
+    @staticmethod
+    def _chunk_size():
+        """Files of one template processed and saved together: config.json's
+        "chunk_size", default 60.
+        Sample: JobManager._chunk_size() -> 60"""
+        try:
+            import config_store
+            size = int(config_store.load_config().get("chunk_size") or JobManager.CHUNK_SIZE)
+        except Exception:  # noqa: BLE001
+            size = JobManager.CHUNK_SIZE
+        return max(1, size)
+
     @staticmethod
     def _worker_count(file_count):
         """How many extraction processes to use for `file_count` files:
@@ -1256,6 +1519,14 @@ class JobManager:
         Sample: JobManager._worker_count(100) -> 8"""
         if file_count < JobManager.PARALLEL_MIN_FILES:
             return 1
+        return max(1, min(JobManager._configured_workers(), file_count))
+
+    @staticmethod
+    def _configured_workers():
+        """config.json's "parallel_workers", default one per CPU core (max 8).
+        The shared pool is always this size, whatever one run's file count:
+        users' runs share it (see _fair_share).
+        Sample: JobManager._configured_workers() -> 20"""
         try:
             import config_store
             configured = config_store.load_config().get("parallel_workers")
@@ -1267,7 +1538,7 @@ class JobManager:
             workers = None
         if workers is None:
             workers = min(8, max(1, os.cpu_count() or 2))
-        return max(1, min(workers, file_count))
+        return max(1, workers)
 
     # The worker processes are created once and kept alive between runs: each
     # one loads its own PaddleOCR + imports the whole extraction stack, which
@@ -1278,7 +1549,35 @@ class JobManager:
     _pool_workers = 0
     _pool_lock = threading.Lock()
     _progress_queue = None      # workers -> main: (path, percent) per-file progress
-    _current_job = None         # the run whose files those messages belong to
+    _path_jobs = {}             # file path -> the run it belongs to
+    _pool_users = 0             # runs extracting with the pool right now
+    _demand = {}                # job_id -> (files still needing a worker, started at)
+
+    @classmethod
+    def _fair_share(cls, job_id):
+        """Workers this run may keep busy now (caller holds _pool_lock). The
+        workers are split evenly between the runs going; what a run cannot
+        use (it has fewer files left) goes to the others. 20 workers, runs
+        of 100 and 3 files -> 17 and 3; two runs of 100 -> 10 and 10."""
+        left = cls._pool_workers or 1
+        runs = sorted(cls._demand.items(), key=lambda kv: (kv[1][0], kv[1][1]))
+        share = {}
+        while runs:
+            even = left // len(runs)
+            need, _at = runs[0][1]
+            if need <= even:
+                share[runs[0][0]] = need
+                left -= need
+                runs.pop(0)
+                continue
+            # The rest each get an even part; a remainder goes to the
+            # earliest started.
+            runs.sort(key=lambda kv: kv[1][1])
+            for n, (jid, _v) in enumerate(runs):
+                share[jid] = even + (1 if n < left - even * len(runs) else 0)
+            break
+        return max(1, share.get(job_id, 1))
+    _inproc_lock = threading.Lock()
 
     @classmethod
     def _drain_progress(cls, queue):
@@ -1288,7 +1587,7 @@ class JobManager:
                 path, pct = queue.get()
             except Exception:  # noqa: BLE001 - queue closed
                 return
-            job = cls._current_job
+            job = cls._path_jobs.get(path)
             if job is not None:
                 job.set_file_progress(path, pct)
 
@@ -1297,6 +1596,9 @@ class JobManager:
         """The shared extraction pool with `workers` processes (created on
         first use, rebuilt when the configured size changes)."""
         with cls._pool_lock:
+            # Another run is using the pool: share it as it is.
+            if cls._pool is not None and cls._pool_users > 0:
+                return cls._pool
             if cls._pool is not None and cls._pool_workers != workers:
                 cls._pool.shutdown(wait=False, cancel_futures=True)
                 cls._pool = None
@@ -1334,7 +1636,7 @@ class JobManager:
         now, in the background, so the first run doesn't pay for it.
         Sample: job_manager.warm_pool()"""
         try:
-            workers = cls._worker_count(cls.PARALLEL_MIN_FILES)
+            workers = cls._configured_workers()
             if workers <= 1:
                 return
             pool = cls._get_pool(workers)
@@ -1355,7 +1657,9 @@ class JobManager:
         remaining files are extracted sequentially in this process instead.
         Sample: for path, res in JobManager()._extract_stream(job, files, lambda p: False): ..."""
 
-        JobManager._current_job = job
+        with JobManager._share_lock:
+            for path in source_files:
+                JobManager._path_jobs[path] = job
 
         def extraction_started():
             # Preparation is over the moment files are handed to workers.
@@ -1372,21 +1676,28 @@ class JobManager:
         engine = []
 
         def extract_here(path):
-            if not engine:
-                engine.append(OCREngine())
-            return engine[0].read_pdf(
-                path, allow_scanned=allow_fn(path),
-                progress=lambda f, p=path: job.set_file_progress(p, int(f * 100)),
-            )
+            # Runs of several users side by side: one OCR reading at a time
+            # in this process.
+            with JobManager._inproc_lock:
+                if not engine:
+                    engine.append(OCREngine())
+                return engine[0].read_pdf(
+                    path, allow_scanned=allow_fn(path),
+                    progress=lambda f, p=path: job.set_file_progress(p, int(f * 100)),
+                )
 
         workers = self._worker_count(len(source_files))
         pool = None
-        if workers > 1:
+        if workers > 1 or JobManager._pool is not None:
             try:
-                pool = self._get_pool(workers)
+                # A few files use the workers already running, if there are any.
+                pool = self._get_pool(self._configured_workers()) if workers > 1 else JobManager._pool
             except Exception:  # noqa: BLE001 - fall back to one process
                 traceback.print_exc()
                 pool = None
+        if pool is not None:
+            with JobManager._pool_lock:
+                JobManager._pool_users += 1
 
         if pool is None:
             extraction_started()
@@ -1410,19 +1721,42 @@ class JobManager:
             wanted = set(source_files)
             submit_order = [p for p in job.file_order if p in wanted] or list(source_files)
             by_path = {}
-            for path in submit_order:
-                fut = pool.submit(extract_worker.extract_one, path, allow_fn(path))
-                fut.add_done_callback(lambda _f, p=path: tick(p))
-                by_path[path] = fut
-            futures = [by_path[path] for path in source_files]
+            next_up = [0]
+
+            # Users process side by side on the same workers. A run hands
+            # out only its share of them at a time (workers / runs going),
+            # so a run of 3 files started during a run of 100 gets the next
+            # free workers instead of waiting behind all 100.
+            def top_up():
+                busy = sum(1 for f in by_path.values() if not f.done())
+                with JobManager._pool_lock:
+                    # How many files this run still needs workers for.
+                    JobManager._demand[job.job_id] = (busy + len(submit_order) - next_up[0], job.started_at)
+                    share = JobManager._fair_share(job.job_id)
+                while next_up[0] < len(submit_order) and busy < share:
+                    path = submit_order[next_up[0]]
+                    next_up[0] += 1
+                    fut = pool.submit(extract_worker.extract_one, path, allow_fn(path))
+                    fut.add_done_callback(lambda _f, p=path: tick(p))
+                    by_path[path] = fut
+                    futures.append(fut)
+                    busy += 1
+
+            top_up()
             extraction_started()
 
             broken = False
-            for path, fut in zip(source_files, futures):
+            for path in source_files:
                 result = None
                 if not broken:
                     try:
-                        kind, payload = fut.result()
+                        while path not in by_path or not by_path[path].done():
+                            top_up()
+                            running = [f for f in by_path.values() if not f.done()]
+                            if running:
+                                wait(running, timeout=1, return_when=FIRST_COMPLETED)
+                        top_up()
+                        kind, payload = by_path[path].result()
                         result = payload if kind == "ok" else RuntimeError(payload)
                     except BrokenProcessPool:
                         broken = True
@@ -1432,18 +1766,23 @@ class JobManager:
                         result = exc
                 if broken:
                     # A worker died: finish the rest here rather than fail
-                    # the run (progress for these was already ticked by the
-                    # futures' own completion callbacks).
+                    # the run (a file never handed to a worker is ticked
+                    # here; the others by their futures' own callbacks).
                     try:
                         result = extract_here(path)
                     except Exception as exc:  # noqa: BLE001
                         result = exc
+                    if path not in by_path:
+                        tick(path)
                 yield path, result
         finally:
             # The pool stays alive for the next run; only work that was never
             # started (an aborted run) is dropped.
             for fut in futures:
                 fut.cancel()
+            with JobManager._pool_lock:
+                JobManager._pool_users -= 1
+                JobManager._demand.pop(job.job_id, None)
 
     @staticmethod
     def _move(src_path, dest_folder):
@@ -1500,12 +1839,16 @@ class JobManager:
             import excel_export
             import database
 
+            # A run saves one template's batch at a time: only what was not
+            # saved by an earlier call of this same run.
             matched = [
                 r for r in job.results
-                if r.get("status") == "success" and r.get("data")
+                if r.get("status") == "success" and r.get("data") and not r.get("_saved")
             ]
             if not matched:
                 return
+            for r in matched:
+                r["_saved"] = True
 
             batch_groups = {}
             for r in matched:
@@ -1723,15 +2066,20 @@ class JobManager:
                     row = cur.fetchone()
                     cur.connection.close()
                     if row:
+                        old_status = "UNSUPPORTED"
                         old_file = database.unsupported_file_of(existing_id)
+                        if not old_file:
+                            old_status = "BUYER ORDER NO DOESN'T EXIST"
+                            old_file = database.unsupported_file_of(existing_id, old_status)
                         if (database.reprocess_reworkable_header(existing_id, row[0])
                                 and old_file and old_file != r.get("file")):
                             # Uploaded again under a new name (the vendor
-                            # code added to it): the old copy is settled and
-                            # must not stay listed as Unsupported.
+                            # code or the PO added to it): the old copy is
+                            # settled and must not stay listed under its
+                            # old status.
                             import config_store
                             old_path = os.path.join(
-                                config_store.status_folder("UNSUPPORTED", create=True), old_file)
+                                config_store.status_folder(old_status, create=True), old_file)
                             if os.path.isfile(old_path):
                                 config_store.move_pdf_to_status(
                                     old_file, "MANUALLY UPDATED", src_path=old_path)
@@ -1826,8 +2174,9 @@ class JobManager:
             import database
             config_store.ensure_status_folders(database.STATUS_VALUES)
             for r in job.results:
-                if r.get("status") != "success" or not r.get("data"):
+                if r.get("status") != "success" or not r.get("data") or r.get("_moved"):
                     continue
+                r["_moved"] = True
                 status = r.get("_status") or "EXTRACTED"
                 rel = r.get("rel") or r.get("file")
                 src = os.path.join(job.source_folder, rel.replace("/", os.sep)) if rel else None

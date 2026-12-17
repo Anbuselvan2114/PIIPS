@@ -102,6 +102,46 @@ def _serial_after(text, pos):
     return None
 
 
+
+# The PO typed onto the end of a PART PDF's file name by a user, after a "_",
+# for an invoice whose printed PO is missing or unreadable. "/" can't be used
+# in a Windows file name, so the PO's own "/" are typed as "-" (or "_"):
+#     "Avantika - 194_SPRPUR-2026-09-10-86617.pdf"
+# A trailing " (pages 1-2)" (split multi-invoice PDF) or "_1" (copy number)
+# after it is allowed. The serial has 5 digits today and may grow to 6
+# (99999 -> 100000).
+_FILENAME_PO_RE = re.compile(
+    r"_\s*([S5]PRPUR\S*?)\s*(?:_\d{1,2})?\s*(?:\([^()]*\))?\s*$", re.IGNORECASE)
+_FILENAME_PO_PARTS_RE = re.compile(
+    r"[S5]PRPUR[-_. ]+(\d{4})[-_. ]+(\d{2})[-_. ]+(\d{2})[-_. ]+(\d{5,6})", re.IGNORECASE)
+
+
+def po_from_filename(filename):
+    """(PO, problem) typed at the end of a PDF's file name. ("", "") when the
+    name carries no PO; ("", reason) when it tries to but the PO is not a
+    valid SPRPUR/YYYY/MM/DD-NNNNN, so the caller never falls back to a guess.
+    Sample: po_from_filename("Avantika - 194_SPRPUR-2026-09-10-86617.pdf")
+            -> ("SPRPUR/2026/09/10-86617", "")
+    Sample: po_from_filename("Avantika - 194.pdf") -> ("", "")
+    Sample: po_from_filename("Avantika - 194_SPRPUR-2026-13-10-86617.pdf")
+            -> ("", "PO in the file name is not valid: SPRPUR-2026-13-10-86617")"""
+    import os
+    stem = os.path.splitext(os.path.basename(filename or ""))[0]
+    m = _FILENAME_PO_RE.search(stem)
+    if not m:
+        return "", ""
+    typed = m.group(1)
+    parts = _FILENAME_PO_PARTS_RE.fullmatch(typed)
+    if parts:
+        year, month, day, serial = parts.groups()
+        try:
+            raised = date(int(year), int(month), int(day))
+        except ValueError:
+            raised = None
+        if raised and raised <= date.today():
+            return f"SPRPUR/{year}/{month}/{day}-{serial}", ""
+    return "", f"PO in the file name is not valid: {typed}"
+
 def _normalise(token):
     """Strip internal whitespace and upper-case a matched PO token.
     Sample: _normalise('sprpur/ 2026 /04/27- 83650') -> 'SPRPUR/2026/04/27-83650'

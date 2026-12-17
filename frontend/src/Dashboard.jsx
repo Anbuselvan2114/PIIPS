@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  startProcessing, getStatus, getResult, getActiveJob,
+  startProcessing, getStatus, getResult, getActiveJob, getActiveTemplates, getInputWaiting,
   getBatches, downloadBatchFile, exportBatchFile, getBatchHistory, getStatusCounts,
   getInvoicesByStatus, getInvoicesByBatch, setInvoiceExcluded,
   getInvoiceFieldCheck, markAsNewTemplate, revertNewTemplate,
@@ -118,9 +118,120 @@ function StatusBars({ data, onSlice }) {
   );
 }
 
+// Files in Input per template, as a donut like the Status graph: one slice
+// per template (waiting + being processed now), the total in the middle.
+// A template keeps its colour however the counts change (colour follows the
+// template's name, not its size).
+function WaitingByTemplate({ fast = false, children }) {
+  const [rows, setRows] = useState(null);
+  const load = () => getInputWaiting().then((r) => setRows(r.templates || [])).catch(() => {});
+  useEffect(() => {
+    let stop = false;
+    let timer = null;
+    const tick = async () => {
+      try { const r = await getInputWaiting(); if (!stop) setRows(r.templates || []); }
+      catch { /* server busy - keep the last view */ }
+      // While a run goes, the donut follows the progress bar.
+      if (!stop) timer = setTimeout(tick, fast ? 1500 : 5000);
+    };
+    tick();
+    return () => { stop = true; clearTimeout(timer); };
+  }, [fast]);
+  const name = (k) => k.replace(/\\/g, " / ");
+  const data = (rows || []).map((r) => ({ ...r, count: r.waiting + r.processing })).filter((r) => r.count > 0);
+  const total = data.reduce((t, r) => t + r.count, 0);
+  const byName = [...data].map((r) => r.template).sort();
+  const colour = (r) => STATUS_COLORS[byName.indexOf(r.template) % STATUS_COLORS.length];
+
+  // Outer edge 92 = the Status pie's radius, so both graphs are the same size.
+  const cx = 100, cy = 100, r = 75, width = 34, circ = 2 * Math.PI * r;
+  const gap = data.length > 1 ? 2 : 0;
+  let offset = 0;
+  const arcs = data.map((d) => {
+    const len = (d.count / Math.max(1, total)) * circ;
+    const arc = { d, len: Math.max(0, len - gap), offset };
+    offset += len;
+    return arc;
+  });
+
+  return (
+    <div className="card" style={{ margin: 0, height: "100%", boxSizing: "border-box" }}>
+      <div className="card-title-row">
+        <h3>Files waiting by template</h3>
+        <span className="badge badge-success" style={{ marginLeft: 8 }}>{total} total</span>
+        <div style={{ flex: 1 }} />
+        <button className="btn btn-subtle btn-sm" onClick={load}>Refresh</button>
+      </div>
+      {rows === null ? <div className="empty">Loading…</div>
+        : !total ? <div className="empty">No files waiting in the Input folder.</div>
+        : (
+          <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
+            <svg width="200" height="200" viewBox="0 0 200 200" role="img"
+                 aria-label="Files waiting by template" style={{ display: "block", flex: "0 0 auto" }}>
+              <g transform={`rotate(-90 ${cx} ${cy})`}>
+                {arcs.map((a) => (
+                  <circle key={a.d.template} cx={cx} cy={cy} r={r} fill="none"
+                          stroke={colour(a.d)} strokeWidth={width}
+                          strokeDasharray={`${a.len} ${circ - a.len}`} strokeDashoffset={-a.offset}>
+                    <title>{name(a.d.template)}: {a.d.waiting} waiting
+                      {a.d.processing ? `, ${a.d.processing} being processed` : ""}</title>
+                  </circle>
+                ))}
+              </g>
+              <text x={cx} y={cy - 2} textAnchor="middle" fontSize="30" fontWeight="600"
+                    fill="currentColor">{total}</text>
+              <text x={cx} y={cy + 20} textAnchor="middle" fontSize="12" fill="currentColor"
+                    opacity=".7">files</text>
+            </svg>
+            {/* Only the key scrolls when there are many templates; the donut stays put. */}
+            <div style={{ flex: 1, minWidth: 0, maxHeight: 200, overflowY: "auto", paddingRight: 4 }}>
+              {data.map((d) => (
+                <div key={d.template} style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
+                  <span style={{ width: 12, height: 12, borderRadius: 3, background: colour(d),
+                                 display: "inline-block", flex: "0 0 auto" }} />
+                  <span style={{ flex: 1, minWidth: 0 }}>
+                    {name(d.template)}
+                    {d.processing > 0 && (
+                      <span className="muted" style={{ display: "block", fontSize: 12 }}>
+                        {d.waiting} waiting · {d.processing} being processed
+                      </span>
+                    )}
+                  </span>
+                  <span style={{ fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>{d.count}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      {children && (
+        <div style={{ borderTop: "1px solid var(--border)", marginTop: 14, paddingTop: 14 }}>{children}</div>
+      )}
+    </div>
+  );
+}
+
 export default function Dashboard({ user }) {
   const [job, setJob] = useState(null);
   const [running, setRunning] = useState(false);
+  // Template multi-check dropdown next to Start: none ticked = all templates.
+  const [templateKeys, setTemplateKeys] = useState([]);
+  // Kept per user in this browser, so a refresh keeps the choice.
+  const choiceKey = `piips.dashboard.templates.${user?.user_id || ""}`;
+  const [chosenTemplates, setChosenTemplatesState] = useState(() => {
+    try { return JSON.parse(localStorage.getItem(choiceKey) || "[]"); } catch { return []; }
+  });
+  const setChosenTemplates = (keys) => {
+    setChosenTemplatesState(keys);
+    try { localStorage.setItem(choiceKey, JSON.stringify(keys)); } catch { /* storage off */ }
+  };
+  useEffect(() => {
+    getActiveTemplates().then((r) => {
+      const active = r.templates || [];
+      setTemplateKeys(active);
+      // A template since switched off is dropped from the saved choice.
+      setChosenTemplatesState((keys) => keys.filter((k) => active.includes(k)));
+    }).catch(() => setTemplateKeys([]));
+  }, []);
   const [error, setError] = useState(null);
   const [results, setResults] = useState([]);
   const [batches, setBatches] = useState([]);
@@ -188,7 +299,7 @@ export default function Dashboard({ user }) {
   useEffect(() => {
     (async () => {
       try {
-        const j = await getActiveJob("process");
+        const j = await getActiveJob("process", false, user?.user_id);
         if (j && (j.status === "running" || j.status === "pending")) {
           setJob(j); setRunning(true); poll(j.job_id);
         }
@@ -196,12 +307,11 @@ export default function Dashboard({ user }) {
       loadBatches();
       loadStatusCounts();
     })();
-    // Only one process run can exist at a time, and it may have been started
-    // by ANY signed-in user: keep looking for one so everybody sees the same
-    // live bar (and a disabled Start) without reloading the page.
+    // Each user has their own run (users process side by side): keep
+    // looking for this user's own, e.g. started from another tab.
     const watch = setInterval(async () => {
       try {
-        const j = await getActiveJob("process", true);
+        const j = await getActiveJob("process", true, user?.user_id);
         if (j && (j.status === "running" || j.status === "pending") && polledRef.current !== j.job_id) {
           setJob(j); setRunning(true); setError(null); poll(j.job_id);
         }
@@ -213,10 +323,17 @@ export default function Dashboard({ user }) {
   const poll = (jobId) => {
     clearInterval(pollRef.current);
     polledRef.current = jobId;
+    let batchesSeen = 0;
     pollRef.current = setInterval(async () => {
       try {
         const s = await getStatus(jobId, true);
         setJob(s);
+        // Each template's batch is saved as soon as that template is done:
+        // show it straight away instead of at the end of the run.
+        if ((s.batches_saved || 0) > batchesSeen) {
+          batchesSeen = s.batches_saved;
+          loadBatches(); loadStatusCounts();
+        }
         if (s.status === "completed" || s.status === "failed") {
           clearInterval(pollRef.current);
           polledRef.current = null;
@@ -239,7 +356,7 @@ export default function Dashboard({ user }) {
     setRunning(true);
     setJob({ status: "running", stage: "Preparing (starting)", total: 1, processed: 0, file_total: 0,
              percent: 0, segments: [0], started_by_name: user?.username, started_by: user?.user_id });
-    try { const { job_id } = await startProcessing(user?.user_id); poll(job_id); }
+    try { const { job_id } = await startProcessing(user?.user_id, chosenTemplates); poll(job_id); }
     catch (e) { setError(e.message); }
   };
 
@@ -760,39 +877,24 @@ export default function Dashboard({ user }) {
   ];
 
   return (
-    <div className="page">
-      <div style={{ display: "flex", gap: 16, alignItems: "flex-start", flexWrap: "wrap" }}>
+    <div className="page dash">
+      <div style={{ display: "flex", gap: 10, alignItems: "flex-start", flexWrap: "wrap" }}>
 
-        <div style={{ flex: "1 1 560px", minWidth: 0, display: "flex", flexDirection: "column", gap: 16 }}>
-          <div className="card">
-            <div className="card-title-row">
-              <h3>Process invoices</h3>
-              <div style={{ flex: 1 }} />
-              <button className="btn btn-primary btn-lg" onClick={onStart} disabled={running}>
-                {running
-                  ? (job?.started_by_name && job.started_by !== user?.user_id
-                      ? `Processing… (started by ${job.started_by_name})` : "Processing…")
-                  : "▶  Start"}
-              </button>
-            </div>
-            <p className="hint" style={{ margin: 0 }}>
-              Reads PDFs from the Input folder, extracts each invoice, and saves a batch.
-            </p>
-            {running && job && (
-              <div style={{ marginTop: 18 }}>
-                <div className="progress-meta">
-                  <span>
-                    {job.started_by_name ? `Started by ${job.started_by_name} · ` : ""}{stageLabel}
-                  </span>
-                  <span>
-                    {job.file_total && !isPreparing(job) ? `${Math.min(job.processed, job.file_total)}/${job.file_total} files · ` : ""}
-                    {percent}%
-                  </span>
-                </div>
-                <RunBar job={job} />
+        <div style={{ flex: "1 1 560px", minWidth: 0, display: "flex", flexDirection: "column", gap: 10 }}>
+          {/* The two graphs side by side, same height, graphs level. */}
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, alignItems: "stretch" }}>
+            <WaitingByTemplate fast={running} />
+            <div className="card" style={{ margin: 0, height: "100%", boxSizing: "border-box" }}>
+              <div className="card-title-row">
+                <h3>Invoices by status</h3>
+                <span className="badge badge-success" style={{ marginLeft: 8 }}>
+                  {statusTotal} total
+                </span>
+                <div style={{ flex: 1 }} />
+                <button className="btn btn-subtle btn-sm" onClick={loadStatusCounts}>Refresh</button>
               </div>
-            )}
-            {error && <div className="alert alert-danger" style={{ marginTop: 12 }}>{error}</div>}
+              <StatusPie data={statusCounts} onSlice={openStatusModal} />
+            </div>
           </div>
 
           <div className="card">
@@ -842,19 +944,20 @@ export default function Dashboard({ user }) {
           </div>
         </div>
 
-        <div style={{ flex: "0 0 300px", maxWidth: 340, display: "flex", flexDirection: "column", gap: 16 }}>
+        <div style={{ flex: "0 0 300px", maxWidth: 340, display: "flex", flexDirection: "column", gap: 10 }}>
           <div className="card">
-            <div className="card-title-row">
-              <h3>Invoices by status</h3>
-              <span className="badge badge-success" style={{ marginLeft: 8 }}>
-                {statusTotal} total
-              </span>
-              <div style={{ flex: 1 }} />
-              <button className="btn btn-subtle btn-sm" onClick={loadStatusCounts}>Refresh</button>
+            {/* Start processing. Its progress shows in the top bar (every screen). */}
+            <div style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 14 }}>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <TemplatePicker options={templateKeys} chosen={chosenTemplates}
+                                onChange={setChosenTemplates} disabled={running} />
+              </div>
+              <button className="btn btn-primary" onClick={onStart} disabled={running}
+                      title="Reads PDFs from the Input folder (all templates, or only the ticked ones), extracts each invoice, and saves a batch per template.">
+                {running ? "Processing…" : "▶  Start"}
+              </button>
             </div>
-            <StatusPie data={statusCounts} onSlice={openStatusModal} />
-          </div>
-          <div className="card">
+            {error && <div className="alert alert-danger" style={{ marginBottom: 12 }}>{error}</div>}
             <div className="card-title-row">
               <h3>Status breakdown</h3>
               <span className="badge badge-success" style={{ marginLeft: 8 }}>
@@ -897,6 +1000,16 @@ export default function Dashboard({ user }) {
                   <b>Why this invoice is in Data Mismatch</b>
                   <ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>
                     {fieldModal.data.problems.map((p, i) => <li key={i}>{p}</li>)}
+                  </ul>
+                </div>
+              )}
+              {/* Warnings only - the values are saved exactly as printed and
+                  the status is not changed (see pin_code.warnings). */}
+              {!!fieldModal.data.warnings?.length && (
+                <div className="alert alert-warning" style={{ marginBottom: 12 }}>
+                  <b>Please check</b>
+                  <ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>
+                    {fieldModal.data.warnings.map((w, i) => <li key={i}>{w}</li>)}
                   </ul>
                 </div>
               )}
@@ -981,6 +1094,46 @@ export default function Dashboard({ user }) {
             </div>
           )}
         </Modal>
+      )}
+    </div>
+  );
+}
+
+// Multi-check template dropdown: "All templates" when nothing is ticked.
+function TemplatePicker({ options, chosen, onChange, disabled }) {
+  const [open, setOpen] = useState(false);
+  const boxRef = useRef(null);
+  useEffect(() => {
+    const close = (e) => { if (boxRef.current && !boxRef.current.contains(e.target)) setOpen(false); };
+    document.addEventListener("mousedown", close);
+    return () => document.removeEventListener("mousedown", close);
+  }, []);
+  const label = (k) => k.replace(/\\/g, " / ");
+  const toggle = (k) => onChange(chosen.includes(k) ? chosen.filter((x) => x !== k) : [...chosen, k]);
+  const text = chosen.length === 0 ? "All templates"
+    : chosen.length === 1 ? label(chosen[0]) : `${chosen.length} templates`;
+  return (
+    <div ref={boxRef} style={{ position: "relative" }}>
+      <button type="button" className="btn btn-subtle" disabled={disabled}
+              title="Process every template's PDFs, or only the ticked templates'"
+              onClick={() => setOpen((o) => !o)}
+              style={{ width: "100%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+        {text} ▾
+      </button>
+      {open && !disabled && (
+        <div className="card" style={{ position: "absolute", left: 0, top: "100%", zIndex: 50, marginTop: 4,
+                                       minWidth: 260, maxHeight: 340, overflowY: "auto", padding: 8 }}>
+          <label style={{ display: "flex", gap: 8, alignItems: "center", padding: "4px 2px", fontWeight: 600 }}>
+            <input type="checkbox" checked={chosen.length === 0} onChange={() => onChange([])} />
+            All templates
+          </label>
+          {options.map((k) => (
+            <label key={k} style={{ display: "flex", gap: 8, alignItems: "center", padding: "4px 2px" }}>
+              <input type="checkbox" checked={chosen.includes(k)} onChange={() => toggle(k)} />
+              {label(k)}
+            </label>
+          ))}
+        </div>
       )}
     </div>
   );

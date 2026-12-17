@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { invoicePdfUrl, getActiveAnnouncements, announcementImageUrl, getActiveJob } from "./api";
+import { invoicePdfUrl, getActiveAnnouncements, announcementImageUrl, getActiveJobs } from "./api";
 
 // PIIPS logo — a monogram "P" (source: logo/PIIPS-logo.svg) on an indigo-to-
 // magenta gradient badge; the P's counter doubles as a precision-target dot,
@@ -361,6 +361,19 @@ export function runPercent(job) {
   return job?.status === "completed" ? 100 : Math.min(pct, 99);
 }
 
+// Soft, natural tones along one smooth path (blue -> teal -> sage -> olive
+// -> ochre -> clay): the templates of a run are spread evenly along it, so
+// each colour flows gently into the next instead of contrasting with it.
+const TEMPLATE_PATH = [[91, 141, 184], [94, 158, 158], [110, 159, 134], [142, 154, 98], [194, 155, 95], [176, 128, 112]];
+export function templateColour(i, count) {
+  if (!count || count < 2) return undefined;
+  const t = (i / (count - 1)) * (TEMPLATE_PATH.length - 1) * Math.min(1, (count - 1) / 5);
+  const k = Math.min(Math.floor(t), TEMPLATE_PATH.length - 2);
+  const f = t - k;
+  const [a, b] = [TEMPLATE_PATH[k], TEMPLATE_PATH[k + 1]];
+  return `rgb(${a.map((v, j) => Math.round(v + (b[j] - v) * f)).join(",")})`;
+}
+
 export function RunBar({ job }) {
   const segs = job?.segments || [];
   const n = segs.length;
@@ -368,15 +381,27 @@ export function RunBar({ job }) {
     <div className="run-bars">
       {n >= 3
         ? <SegmentedProgress total={n} done={job.processed} segments={segs}
-                             kinds={job.segment_kinds} syncStep />
+                             kinds={job.segment_kinds} syncStep
+                             templates={job.templates} segmentTemplates={job.segment_templates} />
         : <SegmentedProgress total={1} done={0} segments={[segs[0] ?? 0]} syncStep={false} />}
+      {n >= 3 && (job.templates || []).length > 1 && (
+        <div className="hint" style={{ display: "flex", flexWrap: "wrap", gap: "4px 14px", marginTop: 6 }}>
+          {job.templates.map((t, i) => (
+            <span key={t} style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+              <span style={{ width: 10, height: 10, borderRadius: 2, background: templateColour(i, job.templates.length) }} />
+              {t.replace(/\\/g, " / ")}
+            </span>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
 
 // One small bar per piece: 0..100% each. Files extracted in parallel fill side
 // by side; the whole bar fills left to right. Pieces all look identical.
-export function SegmentedProgress({ total, done, segments, kinds, syncStep = false, failed = false }) {
+export function SegmentedProgress({ total, done, segments, kinds, syncStep = false, failed = false,
+                                   templates, segmentTemplates }) {
   const n = Math.max(0, total || 0);
   if (!n) return <div className="progress"><div className="progress-bar" style={{ width: "0%" }} /></div>;
   const pct = (i) => (segments && segments.length === n ? segments[i] : 0);
@@ -384,13 +409,18 @@ export function SegmentedProgress({ total, done, segments, kinds, syncStep = fal
   for (let i = 0; i < n; i++) {
     const p = Math.max(0, Math.min(100, pct(i)));
     const kindName = kinds && kinds.length === n ? ["original PDF", "scanned", "photographed"][kinds[i]] : "";
+    const tIndex = segmentTemplates && segmentTemplates.length === n ? segmentTemplates[i] : null;
+    const tName = tIndex != null && templates ? (templates[tIndex] || "").replace(/\\/g, " / ") : "";
+    // A colour per template only when the run has more than one.
+    const colour = !failed && tIndex != null && templates ? templateColour(tIndex, templates.length) : undefined;
     const what = !syncStep ? "Sorting & preparing files"
       : i === 0 ? "Sorting & preparing files"
       : i === n - 1 ? "Service First sync & save"
-      : `File ${i} of ${n - 2}${kindName ? ` (${kindName})` : ""}`;
+      : `File ${i} of ${n - 2}${kindName ? ` (${kindName})` : ""}${tName ? ` · ${tName}` : ""}`;
     cells.push(
       <span key={i} className="seg" title={`${what} — ${p}%`}>
-        <span className={`seg-fill${failed ? " seg-failed" : ""}`} style={{ width: `${p}%` }} />
+        <span className={`seg-fill${failed ? " seg-failed" : ""}`}
+              style={{ width: `${p}%`, ...(colour ? { background: colour } : {}) }} />
       </span>
     );
   }
@@ -409,44 +439,65 @@ export function SegmentedProgress({ total, done, segments, kinds, syncStep = fal
 }
 
 
-// Slim, app-wide progress strip for the invoice-processing run that is
-// currently going - whoever started it. Only one process run can exist at a
-// time, so every signed-in user (on any screen) sees the same live bar, who
-// started it, and knows Start is unavailable until it finishes. Hidden when
-// nothing is running (and on the Dashboard, which shows the full card).
-export function JobBanner({ hidden = false }) {
-  const [job, setJob] = useState(null);
+// Processing progress in the top bar, on every screen - no panel of its
+// own. A slim light strip along the bottom edge of the bar fills as the run
+// goes (each template in its own soft colour, with a gentle moving glow),
+// and a small label says how far it is. Each user sees their own run; a
+// Super Admin sees every user's (one strip each).
+export function HeaderProgress({ user }) {
+  const [jobs, setJobs] = useState([]);
   useEffect(() => {
     let stop = false;
     let timer = null;
     const tick = async () => {
       let next = null;
       try {
-        const j = await getActiveJob("process", true);
-        if (j && (j.status === "running" || j.status === "pending")) next = j;
+        const r = await getActiveJobs(user?.user_id);
+        next = (r.jobs || []).filter((j) => j.status === "running" || j.status === "pending");
       } catch { /* server briefly unreachable - keep the last view */ next = undefined; }
       if (stop) return;
-      if (next !== undefined) setJob(next);
-      timer = setTimeout(tick, next ? 1000 : 3000);
+      if (next !== undefined) setJobs(next);
+      timer = setTimeout(tick, next && next.length ? 1000 : 3000);
     };
     tick();
     return () => { stop = true; clearTimeout(timer); };
-  }, []);
-  if (!job || hidden) return null;
-  const files = job.file_total ?? job.total;
-  const phase = job.stage ? job.stage.toLowerCase() : "working";
+  }, [user?.user_id]);
+  if (!jobs.length) return null;
+  const label = (job) => {
+    const files = job.file_total ?? job.total;
+    const mine = job.started_by === user?.user_id;
+    const who = mine ? "Processing" : (job.started_by_name || "Processing");
+    const count = files && !isPreparing(job) ? ` ${Math.min(job.processed, files)}/${files}` : "";
+    return `${who}${count} · ${runPercent(job)}%`;
+  };
   return (
-    <div className="job-banner">
-      <div className="progress-meta" style={{ marginBottom: 6 }}>
-        <span>
-          <strong>Invoice processing in progress</strong>
-          {job.started_by_name ? ` — started by ${job.started_by_name}` : ""}
-          {" · "}{phase}
-        </span>
-        <span>{files && !isPreparing(job) ? `${Math.min(job.processed, files)}/${files} files · ` : ""}{runPercent(job)}%</span>
+    <>
+      <div className="header-progress-labels">
+        {jobs.map((job) => (
+          <span key={job.job_id} className="header-progress-label"
+                title={`${job.started_by_name ? `Started by ${job.started_by_name} · ` : ""}${job.stage || "working"}`}>
+            <span className="header-progress-dot" />{label(job)}
+          </span>
+        ))}
       </div>
-      <RunBar job={job} />
-    </div>
+      <div className="header-progress-strips">
+        {jobs.map((job) => {
+          // One continuous strip: the run's overall progress, shading
+          // smoothly through its templates' colours.
+          const count = (job.templates || []).length;
+          const colours = count > 1 ? job.templates.map((_t, i) => templateColour(i, count)) : [];
+          const pct = Math.max(0, Math.min(100, runPercent(job)));
+          return (
+            <div key={job.job_id} className="header-progress-strip">
+              <span className="header-progress-fill"
+                    style={{ width: `${pct}%`,
+                             ...(colours.length ? { "--glow": colours[0],
+                                                     "--strip": `linear-gradient(90deg, ${colours.join(", ")})` } : {}) }} />
+            </div>
+          );
+        })}
+      </div>
+    </>
   );
 }
 

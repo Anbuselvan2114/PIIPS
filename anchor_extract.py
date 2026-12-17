@@ -1378,7 +1378,10 @@ def extract(header_rows, footer_rows, page_width):
         for row in detail_rows:
             text = _row_text(row)
             m = re.match(r"^invoice\s+(\S.*)$", text, re.IGNORECASE)
-            if m and not DATE_RE.fullmatch(m.group(1).strip()):
+            # An invoice number always has a digit: the column's own
+            # "Invoice Details:" heading is not one.
+            if (m and not DATE_RE.fullmatch(m.group(1).strip())
+                    and any(ch.isdigit() for ch in m.group(1))):
                 fields["Invoice No."] = _clean_value(m.group(1))
                 break
 

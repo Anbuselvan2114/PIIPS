@@ -822,7 +822,8 @@ def evaluate_invoice(data):
     # vendor also has no readable GSTIN, instead of being parked under a
     # provisional status the final completeness gate turns into DATA MISMATCH.
     if not order_no:
-        return fail("Buyer order no is empty in pdf", status="BUYER ORDER NO DOESN'T EXIST")
+        return fail(data.get("buyer_order_problem") or "Buyer order no is empty in pdf",
+                    status="BUYER ORDER NO DOESN'T EXIST")
 
     # 8b — a SPRPUR PO was found but OCR left it garbled (e.g. a handwritten
     # note). Park it in the same review queue so a user can confirm the value
