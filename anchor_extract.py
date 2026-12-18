@@ -822,6 +822,7 @@ def _anchor_glued_value(anchor_word, offset):
 _BARE_DATE_RE = re.compile(
     r"^\s*(\d{1,2})\s*[-/. ]\s*(\d{1,2}|[A-Za-z]{3,9})\s*[-/. ]\s*(\d{4}|\d{2})\s*$"
 )
+_MONTH_FIRST_DATE_RE = re.compile(r"^\s*([A-Za-z]{3,9})\.?\s+(\d{1,2}),?\s+((?:19|20)\d{2})\s*$")
 _MONTH_ABBRS = {"jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"}
 
 
@@ -831,7 +832,10 @@ def _is_bare_date(text):
     shape ("26/27/195", "69/26-27") is never mistaken for one."""
     m = _BARE_DATE_RE.match(text or "")
     if not m:
-        return False
+        # Month first ("December 8, 2026", "Dec 8 2026"): only with a real
+        # month name, a day of 1-31 and a four-digit year.
+        m = _MONTH_FIRST_DATE_RE.match(text or "")
+        return bool(m) and m.group(1)[:3].lower() in _MONTH_ABBRS and 1 <= int(m.group(2)) <= 31
     day, mon = m.group(1), m.group(2)
     if mon.isdigit():
         return 1 <= int(day) <= 31 and 1 <= int(mon) <= 12

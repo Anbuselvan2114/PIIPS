@@ -1837,6 +1837,23 @@ def build_invoice_json(result, pdf_path=""):
         seller_gstin_raw = telecom_statement.find_statement_seller_gstin(
             result.get("Text", "")
         )
+    # A GST No. with a look-alike character in a position that cannot hold it
+    # (the vendor's "06AAMCD0910DIZ6" - letter I as the registration number):
+    # corrected position by position, only when that makes it a valid GST
+    # No., and shown to the user (see proof.fix_gstin_shape).
+    import proof
+    gstin_notes = []
+    def _fix_gst(value, who):
+        fixed = proof.fix_gstin_shape(value)
+        if fixed:
+            gstin_notes.append(f"{who} GST No. printed as \"{value}\" is not a valid GST No.; "
+                               f"read as {fixed} (look-alike character corrected) - please check.")
+        return fixed or value
+    seller_gstin_raw = _fix_gst(seller_gstin_raw, "Vendor")
+    for _key, _who in (("Buyer GSTIN/UIN", "Location"), ("Consignee GSTIN/UIN", "Ship-to")):
+        if fields.get(_key):
+            fields = dict(fields)
+            fields[_key] = _fix_gst(fields[_key], _who)
 
     # ---- parties ---------------------------------------------------------
 
@@ -2700,4 +2717,6 @@ def build_invoice_json(result, pdf_path=""):
         "_page_end": result.get("PageEnd") or 1,
     }
 
+    if gstin_notes:
+        data.setdefault("value_repairs", []).extend(gstin_notes)
     return data

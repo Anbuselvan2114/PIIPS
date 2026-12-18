@@ -186,8 +186,11 @@ class FormatModel:
     def seller_gstin(ocr_result):
         """Normalized seller GSTIN — the format key."""
         fields = ocr_result.get("Fields", {}) or {}
-        g = (fields.get("Seller GSTIN/UIN") or "").upper()
-        return re.sub(r"[^A-Z0-9]", "", g)
+        g = re.sub(r"[^A-Z0-9]", "", (fields.get("Seller GSTIN/UIN") or "").upper())
+        # A look-alike in a position that cannot hold it ("...DIZ6" for
+        # "...D1Z6"), corrected only when that makes it a valid GST No.
+        import proof
+        return proof.fix_gstin_shape(g) or g
 
     @staticmethod
     def _norm(text):

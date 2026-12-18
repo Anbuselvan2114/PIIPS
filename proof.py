@@ -232,6 +232,47 @@ def vendor_registered_signs(data, pages):
     return signs
 
 
+# What a look-alike character really is, by the kind of position it sits in.
+_AS_DIGIT = {"O": "0", "D": "0", "Q": "0", "I": "1", "L": "1", "|": "1", "S": "5", "B": "8", "Z": "2", "G": "6"}
+_AS_LETTER = {"0": "O", "1": "I", "5": "S", "8": "B", "2": "Z", "6": "G"}
+# GST No. layout (user rules 2026-12-18): 1-2 state code - digits; 3-7 PAN
+# letters; 8-11 PAN digits; 12 PAN letter; 13 registration number for the
+# same PAN in the state - a digit; 14 always "Z"; 15 check character.
+_GSTIN_KINDS = "DDLLLLLDDDDLDZ"
+
+
+def fix_gstin_shape(code):
+    """A GST No. printed or read with a look-alike character in a position
+    that cannot hold it ("06AAMCD0910DIZ6": letter I as the registration
+    number) put right, position by position - but only when the number as
+    printed fails its check and the corrected one passes it; "" otherwise.
+    The check character (15th) is never changed.
+    Sample: fix_gstin_shape("06AAMCD0910DIZ6") -> "06AAMCD0910D1Z6"
+            fix_gstin_shape("33AABCP8005C2ZZ") -> "" (already right)"""
+    raw = re.sub(r"[^A-Z0-9|]", "", str(code or "").upper())
+    if len(raw) != 15 or gstin_valid(raw):
+        return ""
+    out = []
+    for ch, kind in zip(raw, _GSTIN_KINDS):
+        if kind == "D" and not ch.isdigit():
+            ch = _AS_DIGIT.get(ch, ch)
+        elif kind == "L" and not ch.isalpha():
+            ch = _AS_LETTER.get(ch, ch)
+        elif kind == "Z" and ch != "Z":
+            ch = "Z" if ch in "2" else ch
+        out.append(ch)
+    fixed = "".join(out) + raw[14]
+    # PAN 4th character (GST 6th) is the holder type: C company, P person,
+    # F firm/LLP, H HUF, T trust, A AOP, B BOI, G government, J artificial
+    # juridical person, L local authority (E, K also issued).
+    if fixed[5] not in _PAN_HOLDER_TYPES:
+        return ""
+    return fixed if fixed != raw and gstin_valid(fixed) else ""
+
+
+_PAN_HOLDER_TYPES = set("ABCEFGHJKLPT")
+
+
 def complete_gstin(read, known):
     """The party's own known GST No. (a vendor's from its template, a
     customer location's from its template's Location GST Reg. No. - never one
