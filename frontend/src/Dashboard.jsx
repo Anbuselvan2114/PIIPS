@@ -18,6 +18,42 @@ const STATUS_COLORS = [
   "#8a8f98", "#4aa3c7", "#b07acc", "#c2b21a",
 ];
 
+// One fixed colour per status, never shared by two statuses: problems in
+// reds/oranges, progress in blues, done in greens, set-aside in greys.
+const STATUS_COLOR_BY_NAME = {
+  "INITIATED": "#8a8f98",
+  "EXTRACTED": "#4aa3c7",
+  "SF PROCESSED": "#3987e5",
+  "PENDING IN SF": "#9085e9",
+  "READY TO LOAD": "#008300",
+  "LOADED": "#5bb450",
+  "POSTED": "#199e70",
+  "COMPLETED": "#2f4b7c",
+  "EXCLUDED": "#5f6368",
+  "DATA MISMATCH": "#e66767",
+  "UNSUPPORTED": "#a32020",
+  "DUPLICATE": "#b07acc",
+  "NEW TEMPLATE": "#d55181",
+  "REJECTED BY ACCOUNTS": "#d95926",
+  "MANUALLY UPDATED": "#c2b21a",
+  "BUYER ORDER NO DOESN'T EXIST": "#c98500",
+  "NAV VENDOR CODE DOESN'T EXIST": "#7a5c00",
+  "G/L CODE DOESN'T EXIST": "#8c564b",
+};
+
+// The n-th of `count` colours, spread evenly round the colour wheel so no
+// two are the same however many there are (statuses not listed above, and
+// templates).
+function spreadColour(n, count) {
+  const hue = Math.round((n * 360) / Math.max(1, count) + 210) % 360;
+  return `hsl(${hue}, 55%, ${n % 2 ? 42 : 52}%)`;
+}
+
+function statusColour(d) {
+  const name = String(d.status || "").toUpperCase();
+  return STATUS_COLOR_BY_NAME[name] || spreadColour(d.status_id || 0, 24);
+}
+
 // Document No. is the full minted string (e.g. "PIIPSPO-2627-000001") -
 // only its trailing digit run is ever shown/edited (leading zeros
 // stripped), same convention as the Document No. override box itself.
@@ -77,7 +113,7 @@ function StatusPie({ data, onSlice }) {
     const [x0, y0] = _polar(cx, cy, r, a0);
     const [x1, y1] = _polar(cx, cy, r, a1);
     const large = a1 - a0 > Math.PI ? 1 : 0;
-    const color = STATUS_COLORS[((d.status_id || 1) - 1) % STATUS_COLORS.length] || "#888";
+    const color = statusColour(d);
     const path = `M ${cx} ${cy} L ${x0} ${y0} A ${r} ${r} 0 ${large} 1 ${x1} ${y1} Z`;
     return { d, color, path, frac };
   });
@@ -124,7 +160,7 @@ function StatusBars({ data, onSlice }) {
   return (
     <div>
       {data.map((d, i) => {
-        const color = STATUS_COLORS[((d.status_id || 1) - 1) % STATUS_COLORS.length] || "#888";
+        const color = statusColour(d);
         const pct = Math.round(((d.count || 0) / max) * 100);
         return (
           <div key={i} onClick={() => onSlice(d)} style={{ cursor: "pointer", marginBottom: 10 }}>
@@ -170,7 +206,9 @@ function WaitingByTemplate({ fast = false, only = [], userId, children }) {
   const total = data.reduce((t, r) => t + r.count, 0);
   // Colour by the template itself (all templates), so a filter never repaints the rest.
   const byName = (rows || []).map((r) => r.template).sort();
-  const colour = (r) => STATUS_COLORS[byName.indexOf(r.template) % STATUS_COLORS.length];
+  const colour = (r) => (byName.length <= STATUS_COLORS.length
+    ? STATUS_COLORS[byName.indexOf(r.template)]
+    : spreadColour(byName.indexOf(r.template), byName.length));
 
   // Outer edge 92 = the Status pie's radius, so both graphs are the same size.
   const cx = 100, cy = 100, r = 75, width = 34, circ = 2 * Math.PI * r;
