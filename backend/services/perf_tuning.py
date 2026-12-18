@@ -97,8 +97,10 @@ def plan(readers, threads, memory_gb):
         warnings.append(f"RAM budget {budget:.1f} GB is over half of this machine's {total:.1f} GB RAM: "
                         f"other programs on this machine may run short of memory.")
     if free is not None and peak > max(0.0, free - 1):
-        warnings.append(f"Peak {peak} GB is more than this machine can spare now ({free:.1f} GB free, "
-                        f"keeping 1 GB for other programs): scans may fail for lack of memory.")
+        who = "A reader" if eff_readers == 1 else f"{eff_readers} readers"
+        warnings.append(f"{who} can use up to {peak} GB; this machine has {free:.1f} GB free, which would "
+                        f"leave only {max(0.0, free - peak):.1f} GB for other programs (1 GB needed): "
+                        f"large scans may fail.")
     return {"readers": eff_readers, "threads": eff_threads, "asked_readers": asked,
             "memory_budget_gb": round(budget, 1), "memory_auto": auto_memory,
             "peak_ram_gb": peak, "threads_total": used_threads, "cores": cores,
