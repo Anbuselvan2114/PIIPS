@@ -212,7 +212,11 @@ class FormatModel:
         UDYAM line); then the only GSTIN on the page is the buyer's, which must
         never be used as the seller's key."""
         g = cls.seller_gstin(ocr_result)
-        return g if (g and g not in cls._party_gstins(ocr_result)) else ""
+        # Only a GST No. right in every part (state code, PAN, "Z", check
+        # character - proof.gstin_valid): a misread one is never learned,
+        # since proof.complete_gstin later trusts this value.
+        import proof
+        return g if (g and g not in cls._party_gstins(ocr_result) and proof.gstin_valid(g)) else ""
 
     @classmethod
     def seller_name_key(cls, ocr_result):
@@ -378,7 +382,7 @@ class FormatModel:
             # A format keyed on the seller NAME still gets its rule found by
             # the vendor's GSTIN (see proof.vendor_invoice_no_shapes).
             gstin = str(data.get("seller_gstin") or "").strip().upper()
-            if not fmt.get("seller_gstin") and gstin and gstin_checksum_ok(gstin):
+            if not fmt.get("seller_gstin") and gstin and proof.gstin_valid(gstin):
                 fmt["invoice_no_vendor_gstin"] = gstin
             if not any(ch.isdigit() for ch in number):
                 return

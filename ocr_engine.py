@@ -40,6 +40,10 @@ _OCR_DPI = 300
 # value on it goes to Unsupported "Poor PDF" (see proof.py).
 READ_TWICE = False
 ONE_READING_CONFIDENCE = 0.90
+# A printed line read with confidence from here up to ONE_READING_CONFIDENCE
+# gets one enlarged second reading (proven only if both agree). Below this
+# floor a line is too poor to agree - it is not re-read, to save time.
+SECOND_LOOK_FLOOR = 0.50
 _PDF_POINT_SCALE = _OCR_DPI / 72.0
 # Only trust a page's embedded text when it is clearly born-digital, so a
 # thin/garbage scanner text layer still goes through OCR.
@@ -882,6 +886,25 @@ def _digits_belong_to_text(words, idx, value_cols):
     return nxt is not None and 0 <= nxt["x"] - w.get("right", w["x"]) <= 30
 
 
+_CODE_WORD_RE = re.compile(r"\w{6,40}")
+
+
+def _handwritten_codes(text):
+    """Digit codes (6-40 long) in one handwritten line, look-alike letters
+    read as digits. Sample: _handwritten_codes("Gcode8-A0301012") -> {"40301012"}"""
+    import gl_code
+    out = set()
+    for w in _CODE_WORD_RE.findall(str(text or "")):
+        # "8A0301012": the caption's last stroke stuck on - dropped only when
+        # the whole word is not a code, so a code's tail never counts alone.
+        for part in (w, w[1:]):
+            d = gl_code._normalize_digits(part)
+            if d and 6 <= len(d) <= 40 and d.isdigit():
+                out.add(d)
+                break
+    return out
+
+
 class OCREngine:
 
     _ocr = None
@@ -1535,6 +1558,49 @@ class OCREngine:
                 or (b["confidence"] < 0.96 and b["height"] > 1.4 * tall))
             # A printed amount with a code written right beside it is print.
             b["handwritten"] = bool(pen or scrawl) and not b.get("code_beside")
+        # A printed line not surely read on its own (confidence between
+        # SECOND_LOOK_FLOOR and ONE_READING_CONFIDENCE): read once more,
+        # enlarged and on its own. Proven only when both readings agree
+        # exactly ("2" of a two-line HSN, an invoice No. line at 86%). Lines
+        # read surely are never re-read, so this costs time only where the
+        # print is doubtful. Done after handwriting is told apart above, so
+        # that is not changed.
+        if not READ_TWICE:
+            for b in boxes:
+                if (b["handwritten"] or b.get("proven") or b.get("table_line")
+                        or not (SECOND_LOOK_FLOOR <= b["confidence"] < ONE_READING_CONFIDENCE)
+                        or not reading_key(b["text"])):
+                    continue
+                edges = (b["left"] - 5, b["top"] - 3, b["right"] + 5, b["bottom"] + 3)
+                first_again = ""
+                for scale in (2, 3):
+                    again = _fix_look_alikes(self._ocr_crop(image, *edges, scale, det=False)[0].strip())
+                    first_again = first_again or again
+                    if reading_key(again) == reading_key(b["text"]):
+                        b["second"], b["proven"] = again, True
+                        break
+                else:
+                    # The lines differ (a faint caption beside the value):
+                    # the enlarged reading is kept, so a value that shows
+                    # identically in both readings is still proven by
+                    # proof.py ("L402261142845463" in both), the rest not.
+                    b["second"] = first_again
+        # A handwritten code (G/L Code, vendor code) read only once, its line
+        # not surely read as a whole (a scrawled caption beside the digits):
+        # read that line again, enlarged and on its own. The code counts as
+        # read twice only when both readings give the very same digits.
+        for b in boxes:
+            if not b["handwritten"] or reading_key(b.get("second")):
+                continue
+            first = _handwritten_codes(b["text"])
+            if not first:
+                continue
+            edges = (b["left"] - 5, b["top"] - 3, b["right"] + 5, b["bottom"] + 3)
+            for scale in (2, 3):
+                again = self._ocr_crop(image, *edges, scale, det=False)[0].strip()
+                if first & _handwritten_codes(again):
+                    b["second"] = again
+                    break
 
     def _reread_letterhead(self, image, boxes):
         """A second, enlarged look at the seller's printed block of a scan
@@ -1657,6 +1723,158 @@ class OCREngine:
     _ZOOM_RETRY_FIELD_NAMES = (
         "Invoice No.", "Seller Name", "Buyer Name", "Consignee Name",
     )
+
+    # A GST No.: state code, PAN (5 letters, 4 digits, 1 letter), entity
+    # number, "Z", check character.
+    _GSTIN_RE = re.compile(r"\d{2}[A-Z]{5}\d{4}[A-Z][A-Z0-9]Z[A-Z0-9]")
+    # What each look-alike really is where the GST No. layout wants a digit
+    # or a letter (checked by the GST check character before use).
+    _AS_DIGIT = str.maketrans("OQDILSBZG", "001115826")
+    _AS_LETTER = str.maketrans("01582", "OISBZ")
+
+    @classmethod
+    def _gstins_in(cls, text, fix_look_alikes=False):
+        """Valid GST Nos. (check character right) in `text`. With
+        fix_look_alikes, a look-alike in a digit place is read as the digit
+        and in a letter place as the letter ("33AABFl4973R1ZT")."""
+        raw = re.sub(r"[^A-Z0-9]", "", str(text or "").upper()).replace("GSTIN", "").replace("UIN", "")
+        found = set()
+        for i in range(0, max(0, len(raw) - 14)):
+            piece = raw[i:i + 15]
+            if fix_look_alikes:
+                chars = list(piece)
+                for j in (0, 1, 7, 8, 9, 10):
+                    chars[j] = chars[j].translate(cls._AS_DIGIT)
+                for j in (2, 3, 4, 5, 6, 11):
+                    chars[j] = chars[j].translate(cls._AS_LETTER)
+                if chars[13] == "2":
+                    chars[13] = "Z"
+                piece = "".join(chars)
+            if cls._GSTIN_RE.fullmatch(piece) and anchor_extract._gstin_checksum_ok(piece):
+                found.add(piece)
+        return found
+
+    def _reread_vendor_gstin(self, image, boxes, fields):
+        """Scanned page whose vendor GST No. was not read, or read wrong (its
+        check character fails): re-read the vendor's address block - the
+        vendor name and the lines under it - enlarged. A faint GST line can
+        be missed entirely by the page read (Ideal Systems 253: the line
+        between "COIMBATORE - 641045." and "State Name" was never found).
+        Taken only when exactly one GST No. with a right check character
+        turns up there that is not one printed elsewhere on the page (our
+        own, in the Ship-to / Bill-to blocks). Otherwise the field is left
+        as it was, and the bill goes to Unsupported (see proof.unproven).
+        Never copies a value from anywhere else."""
+        if image is None or not boxes:
+            return fields
+        current = re.sub(r"[^A-Z0-9]", "", str(fields.get("Seller GSTIN/UIN") or "").upper())
+        if current and anchor_extract._gstin_checksum_ok(current):
+            return fields
+        name = str(fields.get("Seller Name") or "").strip()
+        anchor = next((b for b in boxes if b["text"].strip() == name), None) if name else None
+        if anchor is None:
+            return fields
+        line_h = max(10.0, anchor["bottom"] - anchor["top"])
+        block, last = [anchor], anchor
+        for b in sorted(boxes, key=lambda b: b["top"]):
+            if b["top"] <= last["top"] or abs(b["left"] - anchor["left"]) > 2 * line_h:
+                continue
+            if b["top"] - last["bottom"] > 2.5 * line_h:
+                break
+            block.append(b)
+            last = b
+        left = anchor["left"] - line_h
+        right = max(b["right"] for b in block) + 4 * line_h
+        top = anchor["top"] - 0.3 * line_h
+        bottom = last["bottom"] + 2 * line_h
+        inside = lambda b: left <= b["left"] and b["right"] <= right and top <= b["top"] and b["bottom"] <= bottom  # noqa: E731
+        elsewhere = set()
+        for b in boxes:
+            if not inside(b):
+                elsewhere |= self._gstins_in(b["text"])
+        # Several looks at the same block: enlarged 2x and 3x, as printed and
+        # with the ink thickened (a faint loop of a 9 read as 0 - Ideal
+        # Systems 480). A GST No. is taken only when every look that yields
+        # one with a right check character yields the same one.
+        dark = cv2.erode(image, np.ones((2, 2), np.uint8))
+        found = set()
+        for picture, scale in ((image, 2), (image, 3), (dark, 2), (dark, 3)):
+            reread = " ".join(b["text"] for b in self._ocr_crop(picture, left, top, right, bottom, scale, det=True) or [])
+            found |= (self._gstins_in(reread) or self._gstins_in(reread, fix_look_alikes=True)) - elsewhere
+            if len(found) > 1:
+                return fields
+        if len(found) == 1:
+            fields["Seller GSTIN/UIN"] = found.pop()
+        return fields
+
+    # Mandatory header fields and the printed caption each is found by
+    # (None: found by its place on the page - the letterhead - not a caption).
+    # The vendor GST has its own zoomed look (_reread_vendor_gstin).
+    _MANDATORY_CAPTIONS = (
+        (("Invoice No.",), re.compile(r"(?i)\b(invoice|inv|bill|tax\s*invoice)\s*\.?\s*(no|num|number|#)")),
+        (("Dated",), re.compile(r"(?i)\bdate")),
+        (("Seller Name",), None),
+        (("Seller Address",), None),
+        (("Consignee Name", "Buyer Name"),
+         re.compile(r"(?i)consignee|ship\s*to|shipped\s*to|deliver|buyer|bill\s*to|billed\s*to")),
+    )
+
+    @classmethod
+    def _blank_mandatory(cls, fields, header_rows=()):
+        """Mandatory header fields left blank because their line was never
+        read: the caption is missing from the page read (or, for the
+        letterhead, the value itself is). A caption that WAS read with a
+        blank or misread value is left to the other checks (vendor rules,
+        checksum, PIN completion, Poor PDF) - re-reading would not help.
+        Sample: {"Invoice No.": ""} with no "Invoice No." caption read -> ["Invoice No."]"""
+        text = " ".join(str(b.get("text") or "") for row in header_rows for b in row)
+        blank = []
+        for names, caption in cls._MANDATORY_CAPTIONS:
+            if any(str(fields.get(n) or "").strip() for n in names):
+                continue
+            if caption is None or not caption.search(text):
+                blank.append(names[0])
+        return blank
+
+    def _missed_header_boxes(self, image, boxes, header_bottom):
+        """Text in the header area (page top down to `header_bottom`) that
+        the page read missed: the area is read again enlarged, in two
+        overlapping halves, and only text where the page read found nothing
+        is kept. A box counts as proven only when read with high confidence,
+        the same rule as every other box of a single reading."""
+        h, w = image.shape[:2]
+        bottom = min(h, header_bottom + 20)
+        found = []
+        for left, right in ((0, int(w * 0.58)), (int(w * 0.42), w)):
+            found += self._ocr_crop(image, left, 0, right, bottom, 1.6, det=True) or []
+
+        def overlaps(a, b):
+            ix = min(a["right"], b["right"]) - max(a["left"], b["left"])
+            iy = min(a["bottom"], b["bottom"]) - max(a["top"], b["top"])
+            if ix <= 0 or iy <= 0:
+                return False
+            return ix * iy > 0.3 * min((a["right"] - a["left"]) * (a["bottom"] - a["top"]),
+                                       (b["right"] - b["left"]) * (b["bottom"] - b["top"]))
+
+        print_ink = sorted(o["ink"] for o in boxes if o.get("ink") is not None and o.get("confidence", 0) >= 0.95)
+        usual = print_ink[len(print_ink) // 2] if print_ink else 0
+        missed = []
+        for b in found:
+            if not str(b.get("text") or "").strip():
+                continue
+            if any(overlaps(b, o) for o in boxes) or any(overlaps(b, m) for m in missed):
+                continue
+            b["text"] = _fix_look_alikes(b["text"])
+            b["second"] = b["text"] if float(b.get("confidence") or 0) >= ONE_READING_CONFIDENCE else ""
+            b["second_confidence"] = b.get("confidence")
+            b["proven"] = bool(reading_key(b["second"]))
+            # Pen ink, by the same rule as the page read (see _second_look):
+            # a handwritten note found now is never taken as print.
+            b["ink"] = _ink_colour(image, b)
+            b["handwritten"] = b["ink"] >= max(45, usual + 25) and (
+                not b["proven"] or float(b.get("confidence") or 0) < 0.93)
+            missed.append(b)
+        return missed
 
     def _zoom_retry_single_value_fields(self, image, boxes, fields):
         """For each of _ZOOM_RETRY_FIELD_NAMES present in `fields`, find the
@@ -1937,6 +2155,33 @@ class OCREngine:
             header_fields = self._zoom_retry_single_value_fields(
                 image, boxes, header_fields
             )
+            header_fields = self._reread_vendor_gstin(image, boxes, header_fields)
+
+            # A mandatory header field blank because its caption was never
+            # read: the page read missed that line altogether (a faint line
+            # squeezed between two others). Re-read the header area enlarged,
+            # add only what the first read missed, and read the fields again.
+            if image is not None and header_rows and self._blank_mandatory(header_fields, header_rows):
+                header_bottom = max(b["bottom"] for row in header_rows for b in row)
+                missed = self._missed_header_boxes(image, boxes, header_bottom)
+                if missed:
+                    boxes = boxes + missed
+                    boxes.sort(key=lambda b: (round(b["center_y"] / 15), b["x"]))
+                    rows = self.group_rows(boxes)
+                    rows = self.merge_table_header_rows(rows)
+                    rows = _without_handwriting(rows)
+                    table_start, table_end = self.find_table(rows)
+                    if table_start == -1:
+                        header_rows, table_rows, footer_rows = rows, [], []
+                    else:
+                        header_rows = rows[:table_start]
+                        table_rows = self.split_serial_description(rows[table_start:table_end])
+                        footer_rows = rows[table_end:]
+                    columns = self.detect_table_columns(table_rows) if table_rows else {}
+                    page_width = max((b["right"] for b in boxes), default=0)
+                    header_fields = anchor_extract.extract(header_rows, footer_rows, page_width)
+                    header_fields = self._zoom_retry_single_value_fields(image, boxes, header_fields)
+                    header_fields = self._reread_vendor_gstin(image, boxes, header_fields)
             self._report(0.85)      # header fields read
 
 
@@ -2469,9 +2714,7 @@ class OCREngine:
         if rasterised:
             if not allow_scanned:
                 raise ValueError(
-                    "Scanned PDF is not allowed for this template. Turn on "
-                    "\"Allow scanned/photocopied PDFs\" in the Template screen, "
-                    "or upload the original PDF."
+                    "Scanned PDF not allowed - upload the original PDF."
                 )
             photo_count = sum(1 for image in rasterised if _looks_like_photo_page(image))
             if photo_count * 2 > len(rasterised):

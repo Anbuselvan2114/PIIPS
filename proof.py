@@ -145,20 +145,165 @@ def vendor_invoice_no_shapes(gstin, format_name=None):
         stamp = os.path.getmtime(MODEL_FILE)
         if _VENDOR_SHAPES is None or _VENDOR_SHAPES[0] != stamp:
             with open(MODEL_FILE, encoding="utf-8") as fp:
-                shapes, owners = {}, {}
+                shapes, owners, addresses = {}, {}, {}
                 for fmt in json.load(fp).get("formats", []):
                     owner = str(fmt.get("seller_gstin") or fmt.get("invoice_no_vendor_gstin")
                                 or "").strip().upper()
                     owners[fmt.get("name")] = owner
                     if owner and fmt.get("invoice_no_shapes"):
                         shapes.setdefault(owner, set()).update(fmt["invoice_no_shapes"])
-            _VENDOR_SHAPES = (stamp, shapes, owners)
+                    if isinstance(fmt.get("vendor_address"), dict):
+                        addresses[fmt.get("name")] = fmt["vendor_address"]
+            _VENDOR_SHAPES = (stamp, shapes, owners, addresses)
     except (OSError, ValueError):
         return set()
     gstin = str(gstin or "").strip().upper()
     if format_name and _VENDOR_SHAPES[2].get(format_name) != gstin:
         return set()
     return _VENDOR_SHAPES[1].get(gstin, set())
+
+
+_GSTIN_SHAPE_RE = re.compile(r"^(\d{2})[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$")
+# State codes of GST Nos.: 01-38, 97 (other territory), 99 (centre).
+_GSTIN_STATES = {f"{n:02d}" for n in range(1, 39)} | {"97", "99"}
+
+
+def gstin_valid(code):
+    """A GST No. that is right in every part: 15 characters, a real state
+    code (1-2), a PAN (3-12: 5 letters, 4 digits, 1 letter), an entity
+    number (13), "Z" (14) and the right check character (15).
+    Sample: gstin_valid("33AABFI4973R1ZT") -> True; gstin_valid("33AABFI4073R1ZT") -> False"""
+    import anchor_extract
+    code = str(code or "").strip().upper()
+    m = _GSTIN_SHAPE_RE.match(code)
+    return bool(m) and m.group(1) in _GSTIN_STATES and anchor_extract._gstin_checksum_ok(code)
+
+
+# Characters a scan mixes up with each other (both ways).
+_GSTIN_LOOK_ALIKES = {frozenset(p) for p in (
+    "09", "08", "06", "0O", "0D", "0Q", "1I", "1L", "17", "2Z", "38", "35", "56", "58", "5S",
+    "68", "6G", "8B", "89", "OQ", "OD", "CG", "EF", "MN", "UV")}
+
+
+_GST_TAX_RE = re.compile(r"(?i)\b(?:C|S|I|UT)\s?GST\b")
+_TAX_INVOICE_RE = re.compile(r"(?i)\btax\s*invoice\b")
+# "GSTIN", "GST No.", "GST Reg" - and the same misread ("OSTIN", "GST1N").
+_GST_LABEL_RE = re.compile(r"(?i)(?:\b[GOCQ0]S[T7][I1lL!|][NM]\b|\bGST\s*(?:IN|NO|N0|REG|NUMBER|#))")
+_PARTY_CAPTION_RE = re.compile(
+    r"(?i)(?:buyer|consignee|bill(?:ed)?\s*to|ship(?:ped)?\s*to|billing|shipping|delivery\s*address|"
+    r"customer|sold\s*to|party|m/s)")
+
+
+def vendor_registered_signs(data, pages):
+    """Why the vendor of a bill whose GST No. was read blank is in fact
+    GST-registered ([] = nothing says so: an unregistered vendor).
+      1. GST tax charged (CGST/SGST/IGST/UTGST, or a GST % on a line) -
+         an unregistered vendor cannot charge GST;
+      2. the vendor's template was trained with a GST No.;
+      3. a GST label printed in the vendor's block (above the Buyer /
+         Consignee captions) - the number after it was not read;
+      4. this vendor's earlier bills carried a GST No.;
+      5. the bill is titled "Tax Invoice".
+    Sample: vendor_registered_signs({"items": [{"TaxPercentage": 18}]}, []) -> ["GST tax charged"]"""
+    boxes = [b for p in pages or [] for b in (p.get("Boxes") or [])]
+    text = " ".join(str(b.get("text") or "") for b in boxes)
+    signs = []
+    rates = []
+    for item in data.get("items") or []:
+        try:
+            rates.append(float(item.get("TaxPercentage") or 0))
+        except (TypeError, ValueError):
+            pass
+    if any(r > 0 for r in rates) or _GST_TAX_RE.search(text):
+        signs.append("GST tax charged")
+    if format_vendor_gstin(data.get("_format_name")):
+        signs.append("vendor's template has a GST No.")
+    first_page = (pages or [{}])[0].get("Boxes") or []
+    captions = [b["top"] for b in first_page if _PARTY_CAPTION_RE.search(str(b.get("text") or ""))]
+    vendor_block_end = min(captions) if captions else None
+    if vendor_block_end is not None and any(
+            b["top"] < vendor_block_end and _GST_LABEL_RE.search(str(b.get("text") or ""))
+            for b in first_page):
+        signs.append("GST label printed in the vendor's block")
+    if data.get("_registered_before"):
+        signs.append("vendor's earlier bills have a GST No.")
+    if _TAX_INVOICE_RE.search(text):
+        signs.append("titled Tax Invoice")
+    return signs
+
+
+def complete_gstin(read, known):
+    """The party's own known GST No. (a vendor's from its template, a
+    customer location's from its template's Location GST Reg. No. - never one
+    party's for another) when `read` is that number misread in
+    exactly one look-alike character and `read` itself fails the check
+    character; "" otherwise. Never used for a blank, a number that passes
+    its check, two or more differences, or a difference in the state code
+    (first two digits).
+    Sample: complete_gstin("33AABFI4073R1ZT", "33AABFI4973R1ZT") -> "33AABFI4973R1ZT"
+            complete_gstin("33AABFI4071R1ZT", "33AABFI4973R1ZT") -> "" """
+    import anchor_extract
+    read = re.sub(r"[^A-Z0-9]", "", str(read or "").upper())
+    known = str(known or "").upper()
+    if len(read) != 15 or len(known) != 15 or read == known:
+        return ""
+    if gstin_valid(read) or not gstin_valid(known):
+        return ""
+    diff = [i for i in range(15) if read[i] != known[i]]
+    if len(diff) != 1 or diff[0] < 2 or frozenset(read[diff[0]] + known[diff[0]]) not in _GSTIN_LOOK_ALIKES:
+        return ""
+    return known
+
+
+def format_vendor_gstin(format_name):
+    """GST No. of the vendor whose template `format_name` is ("" if the
+    template has none). Only ever used to refuse, never to fill a value in.
+    Sample: format_vendor_gstin("format32") -> 27BITPS2801M1ZM"""
+    if not format_name:
+        return ""
+    vendor_invoice_no_shapes("")          # loads the template cache
+    return (_VENDOR_SHAPES or (None, {}, {}))[2].get(format_name) or ""
+
+
+def format_vendor_address(format_name):
+    """The vendor address confirmed by the user on template `format_name`
+    ({"address1", "address2", "city", "pincode"} kept as "vendor_address" in
+    format_model.json), or {} when none was confirmed.
+    Sample: format_vendor_address("format99") -> {"address1": "No. 144, ...", ...}"""
+    if not format_name:
+        return {}
+    vendor_invoice_no_shapes("")          # loads the template cache
+    cache = _VENDOR_SHAPES or (None, {}, {}, {})
+    return dict(cache[3].get(format_name) or {}) if len(cache) > 3 else {}
+
+
+def _house_numbers(text):
+    """Numbers of 1-5 digits in an address (house / door numbers), leaving
+    out a PIN and a run of zeros read from an unclear PIN ("Chen-000")."""
+    return {n for n in re.findall(r"\d+", str(text or "")) if len(n) <= 5 and set(n) != {"0"}}
+
+
+def known_address_matches(read_lines, known):
+    """True when an unclear vendor address reading is the user-confirmed
+    address of the same vendor: every house number of the confirmed address
+    is read, no other house number is, and the reading is still alike
+    (similarity >= 0.5 on letters and digits). Used only on a scan, only
+    with the template of this same vendor (see unproven).
+    Sample: known_address_matches(["Rozotered Ofica No 144.kRrMaig.AmsSehi.Chean"],
+                                  {"address1": "No. 144, N.P.K.R.R. Maaligai, Anna Salai"}) -> True
+            known_address_matches(["No 145, NPKRR Maaligai"], ...same...) -> False"""
+    stored = " ".join(str(known.get(k) or "") for k in ("address1", "address2"))
+    target = _flat(stored + " " + str(known.get("city") or ""))
+    numbers = _house_numbers(stored)
+    if not target or not numbers:
+        return False
+    for line in read_lines:
+        line = str(line or "")
+        if not line.strip() or _house_numbers(line) != numbers:
+            continue
+        if difflib.SequenceMatcher(None, _flat(line), target, autojunk=False).ratio() >= 0.5:
+            return True
+    return False
 
 
 def invoice_no_off_pattern(data, history=None):
@@ -238,6 +383,30 @@ def complete_invoice_no(number, shapes):
     if len(fixes) != 1:
         return ""
     return "".join(text for _, text in fixes[0])
+
+
+def join_split_invoice_no(number, pages, shapes):
+    """An invoice No. printed with a space inside it ("GST 25-26/4119") whose
+    first part alone was read ("GST"): when the word right after it on the
+    same PDF completes one of the vendor's shapes, the whole number as
+    printed - else "". Only this PDF's own text is used, and only when
+    exactly one join fits.
+    Sample: join_split_invoice_no("GST", pages, {"GST#-#/#"}) -> "GST 25-26/4119" """
+    number = str(number or "").strip()
+    if not number or not shapes:
+        return ""
+    texts = []
+    for page in pages or []:
+        texts.append(page.get("Text") or "")
+        texts.append(" ".join(b.get("text", "") for b in page.get("Boxes") or []))
+    found = set()
+    pattern = re.compile(r"(?<![A-Za-z0-9])" + re.escape(number) + r"[ \t]+(\S+)")
+    for text in texts:
+        for m in pattern.finditer(text):
+            joined = f"{number} {m.group(1)}"
+            if invoice_no_shape(joined) in shapes:
+                found.add(joined)
+    return found.pop() if len(found) == 1 else ""
 
 
 def contradictions(data, history):
@@ -348,14 +517,46 @@ def unproven(data, pages, invoice_type="", history=None):
             data.setdefault("value_repairs", []).append(
                 f"Vendor Invoice No. read as \"{number}\" on this scan, completed to {fixed} "
                 f"from this vendor's invoice numbers - please check.")
-    check("Vendor Invoice No.", page.code(number))
+    # Mandatory fields are never blank: a scan that still has one empty
+    # after the zoomed re-read (ocr_engine._missed_header_boxes) goes to
+    # Poor PDF, never on with the field left out.
+    check("Vendor Invoice No.", bool(number.strip()) and page.code(number))
     date = str(data.get("invoice_date") or "")
-    check("Invoice Date", not date or date in page.dates)
+    check("Invoice Date", bool(date.strip()) and date in page.dates)
+    # A vendor GST No. misread in one look-alike character ("4073" for
+    # "4973"): its check character fails, and it is the matched vendor's own
+    # GST No. but for that one character - completed from the vendor's
+    # template, with a note (user-approved 2026-12-17, like the PIN).
+    read_gstin = str(data.get("seller_gstin") or "")
+    fixed_gstin = complete_gstin(read_gstin, format_vendor_gstin(data.get("_format_name")))
+    if fixed_gstin:
+        data["seller_gstin"] = fixed_gstin
+        data.setdefault("value_repairs", []).append(
+            f"Vendor GST No. read as \"{read_gstin}\" on this scan, completed to {fixed_gstin} "
+            f"from this vendor's template - please check.")
+    # The same for the customer (our receiving location): compared only
+    # with that location's own GST No. configured on the template.
+    for field in ("buyer_gstin", "consignee_gstin"):
+        read_gstin = str(data.get(field) or "")
+        fixed_gstin = complete_gstin(read_gstin, data.get("_location_gstin"))
+        if fixed_gstin:
+            data[field] = fixed_gstin
+            data.setdefault("value_repairs", []).append(
+                f"Location GST No. read as \"{read_gstin}\" on this scan, completed to "
+                f"{fixed_gstin} from this location's template - please check.")
     for label, field in (("Vendor GST No.", "seller_gstin"), ("Location GST No.", "buyer_gstin"),
                          ("Location GST No.", "consignee_gstin")):
-        code = str(data.get(field) or "")
-        check(label, not code or anchor_extract._gstin_checksum_ok(code))
-    check("Vendor Name", page.text(data.get("seller_name")))
+        # Printed but misread, mis-spelt, wrong shape or wrong length: not
+        # clear (user rule 2026-12-17).
+        code = str(data.get(field) or "").strip()
+        check(label, not code or gstin_valid(code))
+    # A blank vendor GST No. means an unregistered vendor only when nothing
+    # says the vendor is registered; otherwise its GST No. was printed and
+    # not read - not clear.
+    if not str(data.get("seller_gstin") or "").strip() and vendor_registered_signs(data, pages):
+        check("Vendor GST No.", False)
+    check("Vendor Name", bool(str(data.get("seller_name") or "").strip())
+          and page.text(data.get("seller_name")))
     # An EXPENSES bill is shipped to whoever it is billed to (see processor.py).
     ship, ship_city, ship_pin = (
         ("buyer", "buyer_city", "buyer_pincode") if invoice_type == "EXPENSES"
@@ -364,10 +565,38 @@ def unproven(data, pages, invoice_type="", history=None):
             ("Vendor Address", "seller", "Pay_to_City", "seller_pincode", "vendor"),
             ("Ship-to Address", ship, ship_city, ship_pin, "ship")):
         address = " ".join(str(data.get(f"{side}_address{i}") or "") for i in (1, 2)).strip()
+        if kind == "ship" and invoice_type == "EXPENSES" and not address:
+            # An EXPENSES bill that prints no Ship-to address at all: it is
+            # filled after this check by the user-approved rule (configured
+            # office by GST No. + PIN, else the Ship-to name - see
+            # processor._fill_missing_address), so nothing here is unclear.
+            # A printed address that is not clear still fails below.
+            continue
         town = str(data.get(city) or "")
         # The city is a name from the list of known cities, not raw text.
         printed = re.sub(re.escape(town) + r"\W*$", "", address, flags=re.I) if town else address
         address_ok, pin_ok = page.text(printed), page.code(data.get(pin))
+        if kind == "vendor" and not (address_ok and pin_ok):
+            # A vendor address too faint to read on this scan, when the user
+            # has confirmed this vendor's address on its template: used only
+            # if what was read is clearly that address (same house number,
+            # alike - see known_address_matches), with a note to check.
+            known = format_vendor_address(data.get("_format_name"))
+            if (known and format_vendor_gstin(data.get("_format_name"))
+                    == str(data.get("seller_gstin") or "").strip().upper()
+                    and known_address_matches([data.get("seller_address1"), data.get("seller_address2"),
+                                               address], known)):
+                data["seller_address1"] = data["Pay_to_Address1"] = known.get("address1", "")
+                data["seller_address2"] = data["Pay_to_Address2"] = known.get("address2", "")
+                if known.get("city"):
+                    data[city] = known["city"]
+                for key in ("seller_pincode", "Pay_to_Post_Code", "pincode"):
+                    data[key] = known.get("pincode", "")
+                data.setdefault("value_repairs", []).append(
+                    "Vendor address was not clear on this scan; it is taken from this vendor's "
+                    "template (confirmed address) - please check.")
+                address = " ".join(str(data.get(f"seller_address{i}") or "") for i in (1, 2)).strip()
+                address_ok = pin_ok = bool(address) and bool(known.get("pincode"))
         if address_ok and not pin_ok:
             # A misread PIN at an address this vendor has billed from
             # before: complete it from those bills (see complete_pin), and
@@ -384,7 +613,7 @@ def unproven(data, pages, invoice_type="", history=None):
                     f"this scan (read as \"{read}\"); {fixed} is taken from this vendor's "
                     f"earlier bills with the same address - please check.")
                 pin_ok = True
-        check(label, address_ok)
+        check(label, bool(address) and address_ok)
         check(label.replace("Address", "PIN Code"), pin_ok)
     # An English word of an address read with a look-alike digit ("FLO0R"):
     # spelled right after the check above, which compares the scan as read.
@@ -393,7 +622,8 @@ def unproven(data, pages, invoice_type="", history=None):
                 "buyer_address1", "buyer_address2", "consignee_address1", "consignee_address2"):
         if data.get(key):
             data[key] = english_words.fix(data[key])
-    check("Ship-to Name", page.text(data.get(f"{ship}_name")))
+    check("Ship-to Name", bool(str(data.get(f"{ship}_name") or "").strip())
+          and page.text(data.get(f"{ship}_name")))
     # Page totals added up to lines (see ocr_engine._extract_repeated_total_item):
     # their wording is configured and their amounts are sums, proven together
     # by the printed total they add up to.
@@ -420,6 +650,21 @@ def unproven(data, pages, invoice_type="", history=None):
     for label in contradictions(data, history):
         check(label, False)
     return bad
+
+
+INCOMPLETE_INVOICE = ("Incomplete invoice - the Vendor Invoice No., Vendor GST No. and Vendor "
+                      "Address are not in this PDF. Please upload the full invoice (all pages).")
+
+
+def vendor_part_missing(data):
+    """True when none of the vendor's own details was found: no Vendor
+    Invoice No., no Vendor GST No. and no Vendor Address. The file holds
+    only part of the bill (a summary/statement page without the tax invoice
+    pages), not a misread one.
+    Sample: vendor_part_missing({"invoice_no": "", "seller_gstin": "",
+    "seller_address1": ""}) -> True"""
+    return not any(str(data.get(k) or "").strip() for k in (
+        "invoice_no", "seller_gstin", "seller_address1", "seller_address2"))
 
 
 def poor_pdf_reason(fields):

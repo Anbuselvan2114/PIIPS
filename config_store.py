@@ -9,6 +9,7 @@ connection string.
 import json
 import os
 import re
+import threading
 import shutil
 import time
 import traceback
@@ -302,18 +303,18 @@ def folders(create=True):
 
     result = {
         "base": base,
-        "input": os.path.join(base, "Input"),
-        "new_format": os.path.join(base, "New_Format"),
+        "input": os.path.join(base, INPUT_DIR),
+        "new_format": os.path.join(base, NEW_FORMAT_DIR),
         # Server-local New_Format (next to the model file). This is the
         # training source; Start also mirrors unrecognized PDFs here.
         "server_new_format": os.path.join(BASE_DIR, "New_Format"),
         # Dedicated Output folder; extracted JSON is written under here
         # mirroring the Input template structure (<entity>/<name>).
-        "output": os.path.join(base, "Output"),
+        "output": os.path.join(base, OUTPUT_DIR),
     }
 
     # Trained PDFs are archived here after a successful training run.
-    result["trained_format"] = os.path.join(base, "Trained_format")
+    result["trained_format"] = os.path.join(base, TRAINED_FORMAT_DIR)
 
     if create:
         # Server New_Format lives with the app; create it regardless.
@@ -333,11 +334,25 @@ def folders(create=True):
 
 # Reserved subfolders under the Folder Path that are NOT invoice-status folders
 # and must never be searched/overwritten when relocating a processed PDF.
-_RESERVED_SUBDIRS = {"Input", "New_Format", "Output", "Trained_format", "ALL_INVOICES"}
+_RESERVED_SUBDIRS = {"INPUT", "NEW_FORMAT", "OUTPUT", "TRAINED_FORMAT", "ALL_INVOICES"}
+
+# Fixed folder names under the Folder Path, all in capitals (the Folder Path
+# itself is named by the user). Older installs used "Input"/"New_Format"/
+# "Output"/"Trained_format" - ensure_structure renames them at startup.
+INPUT_DIR = "INPUT"
+OUTPUT_DIR = "OUTPUT"
+NEW_FORMAT_DIR = "NEW_FORMAT"
+TRAINED_FORMAT_DIR = "TRAINED_FORMAT"
 
 # Renamed archive copies of every Posted/Completed invoice live here -
 # see copy_pdf_to_all_invoices().
 ALL_INVOICES_DIR = "ALL_INVOICES"
+
+
+def _skip_dir(name):
+    """Folders under the Folder Path never searched for an invoice PDF
+    (case-insensitive: older installs have "Output", newer "OUTPUT")."""
+    return str(name).upper() in {NEW_FORMAT_DIR, OUTPUT_DIR, TRAINED_FORMAT_DIR, ALL_INVOICES_DIR}
 
 
 def _safe_folder(name):
@@ -360,6 +375,90 @@ def status_folder(status_name, create=False):
     return path
 
 
+def _capitalise_folder(parent, name):
+    """Make <parent>/<name> carry exactly the name `name` (capitals) when a
+    folder of the same name in another case exists ("Input" -> "INPUT").
+    The folder is renamed as a whole, so every file inside moves with it.
+    On a case-sensitive disk where both exist, the files are moved across
+    one by one and a file already in the target is never overwritten (it
+    stays in the old folder). Returns a note of what was done, or ""."""
+    import shutil
+    try:
+        entries = os.listdir(parent)
+    except OSError:
+        return ""
+    if name in entries:
+        others = [e for e in entries if e != name and e.upper() == name.upper()
+                  and os.path.isdir(os.path.join(parent, e))]
+        moved = 0
+        for old in others:          # case-sensitive disk: merge, never overwrite
+            for root, _dirs, files in os.walk(os.path.join(parent, old)):
+                rel = os.path.relpath(root, os.path.join(parent, old))
+                dest_root = os.path.normpath(os.path.join(parent, name, rel))
+                os.makedirs(dest_root, exist_ok=True)
+                for fn in files:
+                    dest = os.path.join(dest_root, fn)
+                    if not os.path.exists(dest):
+                        shutil.move(os.path.join(root, fn), dest)
+                        moved += 1
+        return f"merged {moved} file(s) into {name}" if moved else ""
+    old = next((e for e in entries if e.upper() == name.upper()
+                and os.path.isdir(os.path.join(parent, e))), None)
+    if not old:
+        return ""
+    src, tmp, dest = (os.path.join(parent, old), os.path.join(parent, name + ".__renaming"),
+                      os.path.join(parent, name))
+    try:
+        os.rename(src, tmp)        # two steps: a case-only rename in one step
+        os.rename(tmp, dest)       # is not reliable on every Windows share
+        return f"renamed {old} -> {name}"
+    except OSError:
+        if os.path.isdir(tmp) and not os.path.exists(src):
+            try:
+                os.rename(tmp, src)    # put it back exactly as it was
+            except OSError:
+                pass
+        return ""
+
+
+def ensure_structure(template_keys=(), status_names=()):
+    """Re-create the whole working-folder structure under the Folder Path
+    when any of it is missing (e.g. deleted by hand) - run at every service
+    start. Creates only what is missing; never deletes or moves anything.
+    The Folder Path itself is created too, as long as its drive exists.
+    Returns the list of folders it had to create.
+    Sample: ensure_structure(["PT\\PART\\Services_Chennai"], ["READY TO LOAD"])"""
+    base = (load_config().get("folder_path") or "").strip()
+    if not base:
+        return []
+    drive = os.path.splitdrive(os.path.abspath(base))[0]
+    if drive and not os.path.isdir(drive + os.sep):
+        return []          # drive not there (unplugged/renamed): never guess another
+    wanted = [base]
+    # Older installs made these in mixed case ("Input", "New_Format"):
+    # rename them to capitals, files and all, before anything else.
+    for name in (INPUT_DIR, OUTPUT_DIR, NEW_FORMAT_DIR, TRAINED_FORMAT_DIR, ALL_INVOICES_DIR):
+        _capitalise_folder(base, name)
+    f = {"input": os.path.join(base, INPUT_DIR), "output": os.path.join(base, OUTPUT_DIR)}
+    wanted += [f["input"], f["output"], os.path.join(base, NEW_FORMAT_DIR),
+               os.path.join(base, TRAINED_FORMAT_DIR), os.path.join(base, ALL_INVOICES_DIR)]
+    for key in template_keys or ():
+        parts = [p for p in str(key).replace("\\", "/").split("/") if p]
+        if len(parts) >= 3:
+            wanted += [os.path.join(f["input"], *parts), os.path.join(f["output"], *parts)]
+    wanted += [os.path.join(base, _safe_folder(s)) for s in status_names or ()]
+    created = []
+    for path in wanted:
+        if not os.path.isdir(path):
+            try:
+                os.makedirs(path, exist_ok=True)
+                created.append(path)
+            except OSError:
+                pass
+    folders(create=True)
+    return created
+
+
 def ensure_status_folders(status_names):
     """Create a folder for each status value; returns {status: path}."""
     return {s: status_folder(s, create=True) for s in (status_names or [])}
@@ -377,10 +476,9 @@ def find_pdf(filename):
     if not base or not filename:
         return ""
     filename = os.path.basename(filename)
-    skip = {"New_Format", "Output", "Trained_format", ALL_INVOICES_DIR}
     for root, dirs, files in os.walk(base):
         if root == base:
-            dirs[:] = [d for d in dirs if d not in skip]
+            dirs[:] = [d for d in dirs if not _skip_dir(d)]
         if filename in files:
             return os.path.join(root, filename)
     all_invoices = os.path.join(base, ALL_INVOICES_DIR)
@@ -405,17 +503,21 @@ def unsupported_reasons():
         return {}
 
 
+_REASONS_LOCK = threading.Lock()   # runs side by side write the same file
+
+
 def save_unsupported_reason(filename, reason):
     """Record why `filename` was moved to UNSUPPORTED, dropping entries whose
     file has since left the folder."""
     folder = status_folder("UNSUPPORTED", create=True)
     if not folder:
         return
-    reasons = {f: r for f, r in unsupported_reasons().items()
-               if os.path.isfile(os.path.join(folder, f))}
-    reasons[filename] = str(reason)
-    with open(os.path.join(folder, _REASONS_FILE), "w", encoding="utf-8") as fh:
-        json.dump(reasons, fh, ensure_ascii=False, indent=1)
+    with _REASONS_LOCK:
+        reasons = {f: r for f, r in unsupported_reasons().items()
+                   if os.path.isfile(os.path.join(folder, f))}
+        reasons[filename] = str(reason)
+        with open(os.path.join(folder, _REASONS_FILE), "w", encoding="utf-8") as fh:
+            json.dump(reasons, fh, ensure_ascii=False, indent=1)
 
 
 def move_pdf_to_status(filename, status_name, src_path=None):
@@ -436,10 +538,9 @@ def move_pdf_to_status(filename, status_name, src_path=None):
 
     src = src_path if (src_path and os.path.isfile(src_path)) else None
     if not src:
-        skip = {"New_Format", "Output", "Trained_format", ALL_INVOICES_DIR}
         for root, dirs, files in os.walk(base):
             if root == base:  # don't descend into extraction/training folders
-                dirs[:] = [d for d in dirs if d not in skip]
+                dirs[:] = [d for d in dirs if not _skip_dir(d)]
             if os.path.abspath(root) == os.path.abspath(target):
                 continue
             if filename in files:
@@ -457,7 +558,38 @@ def move_pdf_to_status(filename, status_name, src_path=None):
         shutil.move(src, dest)
     except OSError:
         return ""
+    if str(status_name or "").strip().upper() != "UNSUPPORTED":
+        drop_stale_unsupported(filename, dest)
     return dest
+
+
+def drop_stale_unsupported(filename, dest):
+    """A re-uploaded Unsupported PDF that has now reached another status: its
+    old copy in UNSUPPORTED (and the reason kept for it) is removed, so it
+    is no longer counted there. Only when the old copy is the very same PDF
+    byte for byte - another bill with the same file name is left alone.
+    Sample: drop_stale_unsupported("x.pdf", "D:/Up/READY TO LOAD/x.pdf") -> True"""
+    import filecmp
+    folder = status_folder("UNSUPPORTED", create=False)
+    if not folder or not filename or not dest:
+        return False
+    stale = os.path.join(folder, filename)
+    try:
+        if (os.path.abspath(stale) == os.path.abspath(dest) or not os.path.isfile(stale)
+                or not filecmp.cmp(stale, dest, shallow=False)):
+            return False
+        os.remove(stale)
+    except OSError:
+        return False
+    with _REASONS_LOCK:
+        reasons = unsupported_reasons()
+        if reasons.pop(filename, None) is not None:
+            try:
+                with open(os.path.join(folder, _REASONS_FILE), "w", encoding="utf-8") as fh:
+                    json.dump(reasons, fh, ensure_ascii=False, indent=1)
+            except OSError:
+                pass
+    return True
 
 
 def move_pdf_to_input(filename, status_name, relpath):
@@ -485,7 +617,7 @@ def move_pdf_to_input(filename, status_name, relpath):
     rel_dir = "/".join(
         p for p in os.path.dirname(relpath.replace("\\", "/")).split("/") if p
     )
-    dest_dir = os.path.join(base, "Input", *rel_dir.split("/")) if rel_dir else os.path.join(base, "Input")
+    dest_dir = os.path.join(base, INPUT_DIR, *rel_dir.split("/")) if rel_dir else os.path.join(base, INPUT_DIR)
     dest = os.path.join(dest_dir, filename)
 
     if os.path.isfile(dest):

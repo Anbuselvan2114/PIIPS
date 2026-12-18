@@ -7,9 +7,9 @@ import { DataTable, PdfModal, Modal } from "./components";
 // invoices — individually or a whole batch via the batch filter — and advances
 // them to the stage's target status in one action.
 const STAGES = {
-  load:     { title: "Load",     action: "Mark as Loaded",    to: "LOADED" },
-  post:     { title: "Post",     action: "Mark as Posted",    to: "POSTED" },
-  complete: { title: "Complete", action: "Mark as Completed", to: "COMPLETED" },
+  load:     { title: "Load to NAV",     action: "Mark as Loaded",    to: "LOADED" },
+  post:     { title: "Post in NAV",     action: "Mark as Posted",    to: "POSTED" },
+  complete: { title: "Complete in NAV", action: "Mark as Completed", to: "COMPLETED" },
 };
 
 export default function Lifecycle({ user, stage }) {
@@ -208,7 +208,7 @@ export default function Lifecycle({ user, stage }) {
         <Modal title={`Reject ${rejectTarget.invoice_no || rejectTarget.file_name}`}
                onClose={() => (!rejecting && setRejectTarget(null))} width={480}>
           <p className="hint" style={{ marginTop: 0 }}>
-            This invoice moves back to REJECTED BY ACCOUNTS and reappears on the Load page.
+            This invoice moves back to REJECTED BY ACCOUNTS and reappears on the Load to NAV page.
           </p>
           <div className="field">
             <label className="label">Remark</label>

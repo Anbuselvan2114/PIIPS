@@ -8,11 +8,12 @@ export const MENU = [
   ["input", "File Explorer", "🗂", "Main"],
   ["manual", "Manual", "📖", "Main"],
   ["invoicesearch", "Invoice Search", "🔎", "Main"],
+  ["scheduler", "Scheduler", "⏰", "Main"],
   ["buyerorder", "Buyer Order Entry", "✎", "Review & Update"],
   ["partdescupdate", "Part Description Mapping", "📝", "Review & Update"],
-  ["load", "Load", "📥", "Review & Update"],
-  ["post", "Post", "📮", "Accounts"],
-  ["complete", "Complete", "✅", "Accounts"],
+  ["load", "Mark As Loaded", "📥", "Review & Update"],
+  ["post", "Mark As Posted", "📮", "Accounts"],
+  ["complete", "Mark As Completed", "✅", "Accounts"],
   ["vendorcode", "Vendor Code Entry", "🏷", "Super Admin"],
   ["completedinvoices", "Completed Invoices", "🗄", "Super Admin"],
   ["reports", "Reports", "📊", "Super Admin"],
@@ -44,7 +45,8 @@ export const MENU = [
 // restriction doesn't already cover server-side). "vendorcode" (NAV Vendor
 // Code Entry) also stays invisible for every role regardless, Viewer
 // included - see HIDDEN_MENU_KEYS below.
-export const ROLE_MENU_EXCLUDED_KEYS = ["rolemenus", "reports", "vendorcode", "completedinvoices"];
+// "scheduler" is fixed to Super Admin + Admin (App.jsx/app.py), never grantable.
+export const ROLE_MENU_EXCLUDED_KEYS = ["rolemenus", "reports", "vendorcode", "completedinvoices", "scheduler"];
 
 // Menu keys hidden from the sidebar via CSS (App.jsx applies "nav-item-
 // hidden" to these) without touching anything else - the menu still

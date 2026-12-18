@@ -112,10 +112,15 @@ export const saveApiConfig = (sfApiUrl, userId) =>
 export const getConfigHistory = (kind, userId) =>
   request(`/api/config/history?kind=${encodeURIComponent(kind)}&user_id=${encodeURIComponent(userId)}`);
 
-export const getStatusCounts = () => request("/api/stats/status-counts");
+// `templates`: the Dashboard's chosen templates (empty = all).
+const templatesQuery = (templates) =>
+  templates && templates.length ? `templates=${encodeURIComponent(JSON.stringify(templates))}` : "";
 
-export const getInvoicesByStatus = (statusId) =>
-  request(`/api/invoices/by-status?status_id=${encodeURIComponent(statusId)}`);
+export const getStatusCounts = (templates, userId) =>
+  request(`/api/stats/status-counts?${templatesQuery(templates)}&user_id=${encodeURIComponent(userId || "")}`);
+
+export const getInvoicesByStatus = (statusId, templates, userId) =>
+  request(`/api/invoices/by-status?status_id=${encodeURIComponent(statusId)}&${templatesQuery(templates)}&user_id=${encodeURIComponent(userId || "")}`);
 
 export const getInvoicesByBatch = (batch) =>
   request(`/api/invoices/by-batch?batch=${encodeURIComponent(batch)}`);
@@ -233,7 +238,19 @@ export const startProcessing = (user_id, template_keys = []) =>
 export const getActiveTemplates = () => request("/api/templates/active");
 
 // Files in Input per template: waiting / being processed now.
-export const getInputWaiting = () => request("/api/input/waiting");
+export const getInputWaiting = (userId) =>
+  request(`/api/input/waiting${userId ? `?user_id=${encodeURIComponent(userId)}` : ""}`);
+
+// Scheduler menu (Super Admin / Admin).
+export const getSchedules = (userId) => request(`/api/schedules?user_id=${encodeURIComponent(userId)}`);
+export const saveSchedule = (schedule) =>
+  request("/api/schedules", { method: "POST", body: JSON.stringify(schedule) });
+export const setScheduleActive = (id, userId, active) =>
+  request(`/api/schedules/${id}/active`, { method: "POST", body: JSON.stringify({ user_id: userId, active }) });
+export const deleteSchedule = (id, userId) =>
+  request(`/api/schedules/${id}/delete`, { method: "POST", body: JSON.stringify({ user_id: userId }) });
+export const runScheduleNow = (id, userId) =>
+  request(`/api/schedules/${id}/run-now`, { method: "POST", body: JSON.stringify({ user_id: userId }) });
 
 export const startTraining = (user_id) =>
   request(`/api/train${user_id != null ? `?user_id=${user_id}` : ""}`, { method: "POST" });
@@ -258,7 +275,7 @@ export const getStatus = (jobId, brief = false) =>
 export const getResult = (jobId) =>
   request(`/api/process/result/${jobId}`);
 
-export const getBatches = () => request("/api/batches");
+export const getBatches = (templates) => request(`/api/batches?${templatesQuery(templates)}`);
 
 export const manualDownloadUrl = (userId, kind = "user") =>
   withToken(`${API_BASE}/api/manual/download?user_id=${encodeURIComponent(userId)}&kind=${kind}`);

@@ -95,6 +95,50 @@ def _bootstrap_menu_storage():
 
 
 @app.on_event("startup")
+def _ensure_database_schema():
+    """Every service start: check the database structure and add whatever is
+    missing (tables, columns, procedures, types, status rows) - never
+    deleting or changing saved data. See database.ensure_full_schema."""
+    import traceback
+    try:
+        if not (config_store.load_config().get("db_connection") or "").strip():
+            return
+        import database
+        added = database.ensure_full_schema()
+        parts = [f"{len(v)} {k}" for k, v in added.items() if v]
+        if parts:
+            print(f"[startup] database: added missing {', '.join(parts)}: "
+                  f"{[x for v in added.values() for x in v][:30]}", flush=True)
+    except Exception:  # noqa: BLE001 - never block startup on a DB problem
+        traceback.print_exc()
+
+
+@app.on_event("startup")
+def _ensure_folder_structure():
+    """Every service start: re-create any part of the working-folder
+    structure (Folder Path, Input/Output with every template's subfolders,
+    New_Format, Trained_format, ALL_INVOICES and the status folders) that is
+    missing - e.g. deleted by hand on local, UAT or live."""
+    import traceback
+    try:
+        keys, statuses = [], []
+        try:
+            import database
+            import template_store
+            keys = list(template_store.load().get("Static_Values") or {})
+            statuses = list(database.STATUS_VALUES)
+        except Exception:  # noqa: BLE001 - no DB yet: still create the basics
+            pass
+        # status folders used outside STATUS_VALUES (vendor-code check, batch delete)
+        statuses += ["NAV VENDOR CODE DOESN'T EXIST", "DELETED"]
+        created = config_store.ensure_structure(keys, statuses)
+        if created:
+            print(f"[startup] re-created {len(created)} missing folder(s) under the Folder Path", flush=True)
+    except Exception:  # noqa: BLE001 - never block startup on a folder problem
+        traceback.print_exc()
+
+
+@app.on_event("startup")
 def _warm_extraction_pool():
     """Start the parallel-extraction worker processes in the background so
     the first Start click isn't slowed by their ~30 s OCR-engine load."""
@@ -882,17 +926,140 @@ def _is_super_admin(user_id):
     return bool(info and info["active"] and (info["role"] or "").lower() == "super admin")
 
 
+_SCHEDULER_ROLES = {"super admin", "developer", "admin"}
+
+
+def _is_scheduler_role(user_id):
+    """Super Admin, Developer or Admin: may use the Scheduler menu and watch
+    its runs. Sample: _is_scheduler_role(11) -> True"""
+    import database
+    try:
+        info = database.get_user_role(user_id) if user_id else None
+    except Exception:  # noqa: BLE001
+        return False
+    return bool(info and info["active"] and (info["role"] or "").lower() in _SCHEDULER_ROLES)
+
+
+def _require_scheduler_role(user_id):
+    if not _is_scheduler_role(user_id):
+        raise HTTPException(status_code=403, detail="Only Super Admin and Admin can use the Scheduler.")
+
+
+class ScheduleModel(BaseModel):
+    user_id: int
+    id: Optional[int] = None
+    name: str
+    kind: Literal["daily", "interval"]
+    template_keys: List[str] = []
+    times: List[str] = []
+    interval_minutes: Optional[int] = None
+    window_from: Optional[str] = ""
+    window_to: Optional[str] = ""
+    weekdays: List[int] = []
+    active: bool = True
+
+
+def _schedule_view(s):
+    """A schedule for the Scheduler screen, with its next run time."""
+    import scheduler
+    out = dict(s)
+    nxt = scheduler.due_time(s) if s["active"] else None
+    out["next_run_at"] = nxt.isoformat(timespec="minutes") if nxt else None
+    for k in ("last_run_at", "created_at", "modified_at"):
+        out[k] = out[k].isoformat(timespec="minutes") if out.get(k) else None
+    return out
+
+
+@app.get("/api/schedules")
+def schedules_list(user_id: int):
+    """Scheduler menu: every schedule with its next/last run.
+    Sample: GET /api/schedules?user_id=11"""
+    import database
+    _require_scheduler_role(user_id)
+    return {"schedules": [_schedule_view(x) for x in database.list_schedules()]}
+
+
+@app.post("/api/schedules")
+def schedules_save(payload: ScheduleModel):
+    """Create or update a schedule. Sample: POST /api/schedules {user_id, name, kind: "daily", times: ["13:00"]}"""
+    import database
+    import scheduler
+    import template_store
+    _require_scheduler_role(payload.user_id)
+    data = payload.dict()
+    data["name"] = data["name"].strip()
+    data["times"] = sorted({t.strip() for t in data["times"] if t.strip()})
+    problem = scheduler.validate(data)
+    if problem:
+        raise HTTPException(status_code=400, detail=problem)
+    known = template_store.load()["Static_Values"]
+    for key in data["template_keys"]:
+        if key not in known:
+            raise HTTPException(status_code=400, detail=f"Template {key} does not exist.")
+    return {"id": database.save_schedule(data, payload.user_id)}
+
+
+class ScheduleActionModel(BaseModel):
+    user_id: int
+    active: Optional[bool] = None
+
+
+@app.post("/api/schedules/{schedule_id}/active")
+def schedules_active(schedule_id: int, payload: ScheduleActionModel):
+    """Switch a schedule on or off."""
+    import database
+    _require_scheduler_role(payload.user_id)
+    database.set_schedule_active(schedule_id, bool(payload.active), payload.user_id)
+    return {"ok": True}
+
+
+@app.post("/api/schedules/{schedule_id}/delete")
+def schedules_delete(schedule_id: int, payload: ScheduleActionModel):
+    """Delete a schedule (kept in the table as deleted)."""
+    import database
+    _require_scheduler_role(payload.user_id)
+    database.delete_schedule(schedule_id, payload.user_id)
+    return {"ok": True}
+
+
+@app.post("/api/schedules/{schedule_id}/run-now")
+def schedules_run_now(schedule_id: int, payload: ScheduleActionModel):
+    """Run a schedule once now, outside its timetable (its timetable then
+    continues from now)."""
+    import database
+    import scheduler
+    _require_scheduler_role(payload.user_id)
+    match = [x for x in database.list_schedules() if x["id"] == schedule_id]
+    if not match:
+        raise HTTPException(status_code=404, detail="Schedule not found.")
+    return {"result": scheduler.run_schedule(match[0], job_manager, _require_folders())}
+
+
+@app.on_event("startup")
+def _start_scheduler():
+    """The Scheduler menu's timetable runs in the background from startup."""
+    import scheduler
+
+    def folders():
+        f = config_store.folders(create=False) or {}
+        return f if f.get("input") and f.get("output") else None
+    scheduler.start(job_manager, folders)
+
+
 @app.get("/api/input/waiting")
-def input_waiting():
+def input_waiting(user_id: Optional[int] = None):
     """Files in Input per template, for the Dashboard graph: how many are
     waiting to be processed and how many a run is processing right now.
     Sample: GET /api/input/waiting -> {"templates": [{"template": "PT\\PART\\Chennai", "waiting": 12, "processing": 3}]}"""
     import template_store
     folders = config_store.folders(create=False) or {}
     input_dir = folders.get("input")
-    claimed = job_manager.claimed_paths()
+    # A scheduled run's files show as being processed only to Super Admin/
+    # Admin; everyone else sees them as still waiting until its batch is saved.
+    see = _is_scheduler_role(user_id)
+    claimed = job_manager.claimed_paths(include_scheduled=see)
     # Read already - only waiting for its template's batch to be saved.
-    finished = job_manager.finished_paths()
+    finished = job_manager.finished_paths(include_scheduled=see)
     counts = {}
     if input_dir and os.path.isdir(input_dir):
         for root, _dirs, files in os.walk(input_dir):
@@ -918,20 +1085,24 @@ def active_process_jobs(user_id: Optional[int] = None):
     """Processing runs going now, for the progress bars: a user sees only
     their own, a Super Admin sees every user's.
     Sample: GET /api/jobs/active?user_id=7 -> {"jobs": [{job_id, started_by_name, percent, ...}]}"""
-    jobs = job_manager.active_jobs("process", user_id=user_id, see_all=_is_super_admin(user_id))
+    jobs = job_manager.active_jobs("process", user_id=user_id, see_all=_is_super_admin(user_id),
+                                   see_scheduled=_is_scheduler_role(user_id))
     return {"jobs": [j.status_dict(brief=True) for j in jobs]}
 
 
 @app.get("/api/batches")
-def list_batches():
+def list_batches(templates: str = ""):
     """List saved batches (newest first) from the database, plus the ordered
     status list so the dashboard can render one count column per status."""
     import database
     try:
         # A batch still being saved chunk by chunk is shown once it is complete.
         unfinished = job_manager.unfinished_batches()
+        chosen = _templates_param(templates)
+        keep = database.batches_of_templates(chosen) if chosen else None
         return {"batches": [b for b in database.list_batches()
-                            if b.get("batch") not in unfinished],
+                            if b.get("batch") not in unfinished
+                            and (keep is None or b.get("batch") in keep)],
                 "statuses": [name for _id, name in database.list_statuses()]}
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=500, detail=f"Database error: {exc}")
@@ -983,8 +1154,88 @@ def _unsupported_rows():
     return rows
 
 
+def _templates_param(templates):
+    """The Dashboard's chosen templates from a ?templates= JSON list (empty /
+    missing = all). Sample: _templates_param('["PT\\\\EXPENSES\\\\Services_Chennai"]')"""
+    if not templates:
+        return []
+    import json
+    try:
+        value = json.loads(templates)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="templates must be a JSON list")
+    return [str(t) for t in value] if isinstance(value, list) else []
+
+
+def _only_templates(rows, templates):
+    """Rows of the chosen templates only: an invoice by its own template, a
+    file with no invoice (Unsupported / waiting) by its upload record.
+    Sample: _only_templates([{"header_id": 12, "file_name": "a.pdf"}], ["PT\\\\EXPENSES\\\\X"])"""
+    if not templates:
+        return rows
+    import database
+    by_header = database.header_template_keys([r.get("header_id") for r in rows if r.get("header_id")])
+    by_file = database.file_template_keys() if any(not r.get("header_id") for r in rows) else {}
+    wanted = set(templates)
+    return [r for r in rows
+            if (by_header.get(r.get("header_id")) if r.get("header_id") else by_file.get(r.get("file_name"))) in wanted]
+
+
+def _with_types(rows):
+    """Fill a blank Invoice Type from the template the file was uploaded into
+    (PT\\EXPENSES\\Services_Chennai -> EXPENSES): files with no invoice
+    record (Unsupported / waiting / being processed) have no type of their own.
+    Sample: _with_types([{"file_name": "a.pdf", "invoice_type": ""}])"""
+    import database
+    blank = [r for r in rows if not r.get("invoice_type")]
+    if not blank:
+        return rows
+    try:
+        by_header = database.header_template_keys([r["header_id"] for r in blank if r.get("header_id")])
+        by_file = database.file_template_keys() if any(not r.get("header_id") for r in blank) else {}
+    except Exception:  # noqa: BLE001 - a missing type must never break the list
+        return rows
+    for r in blank:
+        key = r.pop("_template_key", None) or (
+            by_header.get(r["header_id"]) if r.get("header_id") else by_file.get(r.get("file_name"))) or ""
+        parts = key.split("\\")
+        if len(parts) >= 2:
+            r["invoice_type"] = parts[1].upper()
+    for r in rows:
+        r.pop("_template_key", None)
+    return rows
+
+
+# Live, Dashboard-only status for files a run has taken but whose batch is
+# not saved yet - never stored, never in tbl_status.
+PROCESSING_STATUS_ID = -2
+
+
+def _input_split(templates, user_id=None):
+    """(waiting, processing) files in Input of the chosen templates (all when
+    none): `processing` = taken by a run going now - being read, or read and
+    waiting for its template's batch to be saved; `waiting` = the rest.
+    Sample: _input_split([]) -> ([{name, rel}], [{name, rel}])"""
+    import database
+    input_dir = (config_store.folders(create=False) or {}).get("input") or ""
+    see = _is_scheduler_role(user_id)
+    taken = job_manager.claimed_paths(include_scheduled=see) | job_manager.finished_paths(include_scheduled=see)
+    waiting, processing = [], []
+    for f in _input_files_list():
+        if templates and database.template_key_from_rel(f["rel"]) not in set(templates):
+            continue
+        path = os.path.normcase(os.path.abspath(os.path.join(input_dir, f["rel"])))
+        (processing if path in taken else waiting).append(f)
+    return waiting, processing
+
+
+def _input_files_of(templates, user_id=None):
+    """Files waiting in Input (not taken by a run), of the chosen templates."""
+    return _input_split(templates, user_id)[0]
+
+
 @app.get("/api/stats/status-counts")
-def status_counts():
+def status_counts(templates: str = "", user_id: Optional[int] = None):
     """Purchase-header counts grouped by tracker status, PLUS an INITIATED
     bucket for files still waiting in the Input folder and an UNSUPPORTED
     bucket for files Start couldn't read (dashboard pie). COMPLETED is
@@ -995,12 +1246,13 @@ def status_counts():
     with no surviving database row at all and no genuine COMPLETED audit
     trail, is counted the same way in both places."""
     import database
+    chosen = _templates_param(templates)
     try:
-        counts = database.status_counts()
+        counts = database.status_counts(chosen)
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=500, detail=f"Database error: {exc}")
-    for name, files in (("INITIATED", _input_files_list),
-                         ("UNSUPPORTED", _unsupported_rows)):
+    for name, files in (("INITIATED", lambda: _input_files_of(chosen, user_id)),
+                         ("UNSUPPORTED", lambda: _only_templates(_unsupported_rows(), chosen))):
         try:
             n = len(files())
             if n:
@@ -1020,10 +1272,19 @@ def status_counts():
             import traceback
             traceback.print_exc()
     try:
+        busy = len(_input_split(chosen, user_id)[1])
+        if busy:
+            idx = next((i + 1 for i, c in enumerate(counts)
+                        if (c.get("status") or "").upper() == "INITIATED"), 0)
+            counts.insert(idx, {"status_id": PROCESSING_STATUS_ID, "status": "PROCESSING", "count": busy})
+    except Exception:  # noqa: BLE001 - live count is best-effort
+        import traceback
+        traceback.print_exc()
+    try:
         # Unlike INITIATED/UNSUPPORTED above, COMPLETED already has a real
         # (and usually nonzero) tracker-based count, so this always
         # overrides it - even down to 0 - rather than only when nonzero.
-        n = len(database.completed_invoices())
+        n = len(_only_templates(database.completed_invoices(), chosen))
         sid = database.status_id("COMPLETED") or 0
         idx = next((i for i, c in enumerate(counts)
                     if (c.get("status") or "").upper() == "COMPLETED"), len(counts))
@@ -1036,7 +1297,7 @@ def status_counts():
 
 
 @app.get("/api/invoices/by-status")
-def invoices_by_status(status_id: int):
+def invoices_by_status(status_id: int, templates: str = "", user_id: Optional[int] = None):
     """Invoices with a given tracker status (pie-slice pop-up). For the
     INITIATED/UNSUPPORTED statuses the tracker has no rows, so the
     corresponding folder is listed instead. For COMPLETED, uses the same
@@ -1045,23 +1306,31 @@ def invoices_by_status(status_id: int):
     tracker-row query, so this pop-up's count/list always matches that
     menu's - and the pie's own synthetic COMPLETED count above."""
     import database
+    chosen = _templates_param(templates)
     try:
         if status_id == (database.status_id("COMPLETED") or -1):
-            return {"invoices": database.completed_invoices()}
+            return {"invoices": _only_templates(database.completed_invoices(), chosen)}
         if status_id == (database.status_id("UNSUPPORTED") or -1):
-            return {"invoices": _unsupported_rows()}
-        for name, files in (("INITIATED", _input_files_list),):
+            return {"invoices": _with_types(_only_templates(_unsupported_rows(), chosen))}
+        if status_id == PROCESSING_STATUS_ID:
+            return {"invoices": _with_types([
+                {"header_id": None, "invoice_no": "—", "file_name": f["name"],
+                 "vendor": "", "format": "", "status": "PROCESSING", "batch": "",
+                 "is_active": None, "is_synced": None, "is_excluded": False, "invoice_type": "",
+                 "_template_key": database.template_key_from_rel(f["rel"])}
+                for f in _input_split(chosen, user_id)[1]])}
+        for name, files in (("INITIATED", lambda: _input_files_of(chosen, user_id)),):
             if status_id == (database.status_id(name) or -1):
                 rows = [
                     {"header_id": None, "invoice_no": "—", "file_name": f["name"],
                      "vendor": "", "format": "", "status": name, "batch": "",
                      "is_active": None, "is_synced": None, "is_excluded": False,
-                     "invoice_type": ""}
+                     "invoice_type": "", "_template_key": database.template_key_from_rel(f["rel"])}
                     for f in files()
                 ]
                 if rows:
-                    return {"invoices": rows}
-        return {"invoices": database.invoices_by_status(status_id)}
+                    return {"invoices": _with_types(rows)}
+        return {"invoices": _only_templates(database.invoices_by_status(status_id), chosen)}
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=500, detail=f"Database error: {exc}")
 
@@ -1166,7 +1435,7 @@ def invoice_pdf(file: str, page: Optional[int] = None, page_end: Optional[int] =
     save only that invoice's own pages."""
     path = config_store.find_pdf(file)
     if not path or not os.path.isfile(path):
-        raise HTTPException(status_code=404, detail="File not found")
+        return _missing_file_page(file)
     media = _VIEW_MEDIA.get(os.path.splitext(path)[1].lower(), "application/octet-stream")
     name = os.path.basename(path)
 
@@ -2515,6 +2784,36 @@ def train_files():
     return {"folder": folder, "files": items}
 
 
+def _missing_file_page(name):
+    """What the PDF viewer shows when the file is no longer on disk (deleted
+    or moved by hand): a readable message instead of raw {"detail": ...}."""
+    import html
+    from fastapi.responses import HTMLResponse
+    safe = html.escape(os.path.basename(str(name or "")))
+    return HTMLResponse(status_code=404, content=f"""<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>PDF not available</title>
+<style>
+  html,body{{height:100%;margin:0}}
+  body{{display:flex;align-items:center;justify-content:center;background:#f4f6f9;
+        font-family:"Segoe UI",system-ui,sans-serif;color:#1f2937}}
+  .box{{max-width:460px;text-align:center;padding:28px 32px;background:#fff;border:1px solid #e2e8f0;
+        border-radius:12px;box-shadow:0 4px 18px rgba(15,23,42,.06)}}
+  .ico{{font-size:34px;margin-bottom:6px}}
+  h1{{font-size:17px;margin:0 0 8px}}
+  p{{font-size:13.5px;line-height:1.5;color:#4b5563;margin:6px 0}}
+  .file{{font-family:Consolas,monospace;font-size:12.5px;background:#f1f5f9;padding:3px 8px;border-radius:6px;
+         display:inline-block;margin:4px 0 8px;word-break:break-all}}
+</style></head>
+<body><div class="box">
+  <div class="ico">📄</div>
+  <h1>This PDF is no longer available</h1>
+  <div class="file">{safe}</div>
+  <p>The file has been deleted or moved out of the PIIPS folders, so it cannot be shown.
+     The invoice details saved in PIIPS are not affected.</p>
+  <p>To view it again, ask your administrator to put the file back, or upload the PDF again.</p>
+</div></body></html>""")
+
+
 @app.get("/api/train/file")
 def train_file(name: str):
     """Serve a New_Format file inline so it can be viewed in the browser."""
@@ -2523,11 +2822,11 @@ def train_file(name: str):
     if not safe:
         raise HTTPException(status_code=400, detail="name is required")
     if not folder:
-        raise HTTPException(status_code=404, detail="File not found")
+        return _missing_file_page(safe)
     path = os.path.abspath(os.path.join(folder, safe))
     # Only serve files directly inside the New_Format folder (no traversal).
     if os.path.dirname(path) != os.path.abspath(folder) or not os.path.isfile(path):
-        raise HTTPException(status_code=404, detail="File not found")
+        return _missing_file_page(safe)
     media = _VIEW_MEDIA.get(os.path.splitext(safe)[1].lower(), "application/octet-stream")
     return FileResponse(path, media_type=media, content_disposition_type="inline")
 

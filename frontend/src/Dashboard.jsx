@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { downloadXlsx } from "./xlsx";
 import {
   startProcessing, getStatus, getResult, getActiveJob, getActiveTemplates, getInputWaiting,
   getBatches, downloadBatchFile, exportBatchFile, getBatchHistory, getStatusCounts,
@@ -38,6 +39,29 @@ function numberRange(first, last) {
 function _polar(cx, cy, r, a) {
   return [cx + r * Math.cos(a), cy + r * Math.sin(a)];
 }
+
+// Statuses whose invoices are processed again when the PDF is re-uploaded
+// (database.usp_GetInitiatedFiles / _REPROCESSABLE_STATUSES): marked with a red *.
+const REUPLOAD_STATUSES = ["UNSUPPORTED", "NEW TEMPLATE", "EXCLUDED", "G/L CODE DOESN'T EXIST",
+                           "PENDING IN SF", "BUYER ORDER NO DOESN'T EXIST"];
+const reuploadTip = (status) => (status === "BUYER ORDER NO DOESN'T EXIST"
+  ? "Can be re-uploaded with the PO No. at the end of the file name"
+  : "Can be processed again by re-uploading the PDF");
+// Screen-only names; the database status stays LOADED / POSTED.
+const STATUS_SCREEN_NAME = { EXCLUDED: "EXCLUDED IN PIIPS", LOADED: "LOADED IN NAV", POSTED: "POSTED IN NAV", COMPLETED: "COMPLETED IN NAV" };
+function StatusName({ status }) {
+  const mark = REUPLOAD_STATUSES.includes(String(status || "").toUpperCase());
+  return (
+    <span title={mark ? reuploadTip(String(status).toUpperCase()) : undefined}>
+      {STATUS_SCREEN_NAME[String(status || "").toUpperCase()] || status}{mark && <span style={{ color: "#ef4444", fontWeight: 700, marginLeft: 2 }}>*</span>}
+    </span>
+  );
+}
+const ReuploadNote = () => (
+  <p className="hint" style={{ margin: "6px 0 0" }}>
+    <span style={{ color: "#ef4444", fontWeight: 700 }}>*</span> can be processed again by re-uploading the PDF
+  </p>
+);
 
 function StatusPie({ data, onSlice }) {
   data = data.filter((d) => (d.count || 0) > 0);   // pie shows only non-empty slices
@@ -105,7 +129,7 @@ function StatusBars({ data, onSlice }) {
         return (
           <div key={i} onClick={() => onSlice(d)} style={{ cursor: "pointer", marginBottom: 10 }}>
             <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13, marginBottom: 3 }}>
-              <span>{d.status}</span>
+              <StatusName status={d.status} />
               <span style={{ fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>{d.count}</span>
             </div>
             <div style={{ height: 10, background: "rgba(128,128,128,.2)", borderRadius: 999 }}>
@@ -114,6 +138,7 @@ function StatusBars({ data, onSlice }) {
           </div>
         );
       })}
+      <ReuploadNote />
     </div>
   );
 }
@@ -122,25 +147,29 @@ function StatusBars({ data, onSlice }) {
 // per template (waiting + being processed now), the total in the middle.
 // A template keeps its colour however the counts change (colour follows the
 // template's name, not its size).
-function WaitingByTemplate({ fast = false, children }) {
+// `only`: the templates ticked in the Dashboard's template dropdown (none = all).
+function WaitingByTemplate({ fast = false, only = [], userId, children }) {
   const [rows, setRows] = useState(null);
-  const load = () => getInputWaiting().then((r) => setRows(r.templates || [])).catch(() => {});
+  const load = () => getInputWaiting(userId).then((r) => setRows(r.templates || [])).catch(() => {});
   useEffect(() => {
     let stop = false;
     let timer = null;
     const tick = async () => {
-      try { const r = await getInputWaiting(); if (!stop) setRows(r.templates || []); }
+      try { const r = await getInputWaiting(userId); if (!stop) setRows(r.templates || []); }
       catch { /* server busy - keep the last view */ }
-      // While a run goes, the donut follows the progress bar.
-      if (!stop) timer = setTimeout(tick, fast ? 1500 : 5000);
+      // While a run goes the donut refreshes every 30 s; with no run it is
+      // read once and the user refreshes the page by hand.
+      if (!stop && fast) timer = setTimeout(tick, 30000);
     };
     tick();
     return () => { stop = true; clearTimeout(timer); };
   }, [fast]);
   const name = (k) => k.replace(/\\/g, " / ");
-  const data = (rows || []).map((r) => ({ ...r, count: r.waiting + r.processing })).filter((r) => r.count > 0);
+  const data = (rows || []).map((r) => ({ ...r, count: r.waiting + r.processing }))
+    .filter((r) => r.count > 0 && (!only.length || only.includes(r.template)));
   const total = data.reduce((t, r) => t + r.count, 0);
-  const byName = [...data].map((r) => r.template).sort();
+  // Colour by the template itself (all templates), so a filter never repaints the rest.
+  const byName = (rows || []).map((r) => r.template).sort();
   const colour = (r) => STATUS_COLORS[byName.indexOf(r.template) % STATUS_COLORS.length];
 
   // Outer edge 92 = the Status pie's radius, so both graphs are the same size.
@@ -156,18 +185,18 @@ function WaitingByTemplate({ fast = false, children }) {
 
   return (
     <div className="card" style={{ margin: 0, height: "100%", boxSizing: "border-box" }}>
-      <div className="card-title-row">
-        <h3>Files waiting by template</h3>
+      <div className="card-title-row" style={{ marginTop: 6 }}>
+        <h3>Pending Files{only.length ? " · selected templates" : ""}</h3>
         <span className="badge badge-success" style={{ marginLeft: 8 }}>{total} total</span>
         <div style={{ flex: 1 }} />
         <button className="btn btn-subtle btn-sm" onClick={load}>Refresh</button>
       </div>
       {rows === null ? <div className="empty">Loading…</div>
-        : !total ? <div className="empty">No files waiting in the Input folder.</div>
+        : !total ? <div className="empty">{only.length ? "No files waiting for the selected templates." : "No files waiting in the Input folder."}</div>
         : (
           <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
             <svg width="200" height="200" viewBox="0 0 200 200" role="img"
-                 aria-label="Files waiting by template" style={{ display: "block", flex: "0 0 auto" }}>
+                 aria-label="Pending files by template" style={{ display: "block", flex: "0 0 auto" }}>
               <g transform={`rotate(-90 ${cx} ${cy})`}>
                 {arcs.map((a) => (
                   <circle key={a.d.template} cx={cx} cy={cy} r={r} fill="none"
@@ -268,8 +297,12 @@ export default function Dashboard({ user }) {
   const pollRef = useRef(null);
   const polledRef = useRef(null);   // job id whose progress this screen is following
 
+  // The template choice filters every graph; read through a ref so the
+  // reloads fired from timers always use the latest choice.
+  const chosenRef = useRef(chosenTemplates);
+  chosenRef.current = chosenTemplates;
   const loadBatches = () =>
-    getBatches().then((r) => {
+    getBatches(chosenRef.current).then((r) => {
       const list = r.batches || [];
       setBatches(list);
       // Pre-fill each batch's Document No./Entry No. boxes with what was
@@ -293,7 +326,17 @@ export default function Dashboard({ user }) {
       });
     }).catch(() => {});
   const loadStatusCounts = () =>
-    getStatusCounts().then((r) => setStatusCounts(r.counts || [])).catch(() => {});
+    getStatusCounts(chosenRef.current, user?.user_id).then((r) => setStatusCounts(r.counts || [])).catch(() => {});
+  // A new template choice redraws every graph at once.
+  useEffect(() => { loadStatusCounts(); loadBatches(); }, [JSON.stringify(chosenTemplates)]); // eslint-disable-line react-hooks/exhaustive-deps
+  // While a run goes, the status graphs refresh every 30 s; with no run
+  // nothing refreshes by itself. The Batches and Run results cards stay as
+  // they are until the run has finished.
+  useEffect(() => {
+    if (!running) return undefined;
+    const t = setInterval(() => { loadStatusCounts(); }, 30000);
+    return () => clearInterval(t);
+  }, [running]); // eslint-disable-line react-hooks/exhaustive-deps
   const statusTotal = statusCounts.reduce((s, d) => s + (d.count || 0), 0);
 
   useEffect(() => {
@@ -323,17 +366,10 @@ export default function Dashboard({ user }) {
   const poll = (jobId) => {
     clearInterval(pollRef.current);
     polledRef.current = jobId;
-    let batchesSeen = 0;
     pollRef.current = setInterval(async () => {
       try {
         const s = await getStatus(jobId, true);
         setJob(s);
-        // Each template's batch is saved as soon as that template is done:
-        // show it straight away instead of at the end of the run.
-        if ((s.batches_saved || 0) > batchesSeen) {
-          batchesSeen = s.batches_saved;
-          loadBatches(); loadStatusCounts();
-        }
         if (s.status === "completed" || s.status === "failed") {
           clearInterval(pollRef.current);
           polledRef.current = null;
@@ -350,7 +386,7 @@ export default function Dashboard({ user }) {
   };
 
   const onStart = async () => {
-    setError(null); setResults([]); setJob(null);
+    setError(null); setJob(null);   // last run's results stay until this one ends
     // Show the bar at once (a "preparing" piece) instead of after the first
     // poll comes back.
     setRunning(true);
@@ -370,7 +406,7 @@ export default function Dashboard({ user }) {
   const openStatusModal = async (slice) => {
     setModal({ kind: "status", title: `Invoices — ${slice.status}`, rows: [], loading: true, status: slice.status });
     try {
-      const r = await getInvoicesByStatus(slice.status_id);
+      const r = await getInvoicesByStatus(slice.status_id, chosenRef.current, user?.user_id);
       setModal({ kind: "status", title: `Invoices — ${slice.status} (${(r.invoices || []).length})`,
                  rows: r.invoices || [], loading: false, status: slice.status });
     } catch (e) { setModal({ kind: "status", title: "Invoices", rows: [], loading: false, error: e.message, status: slice.status }); }
@@ -661,14 +697,14 @@ export default function Dashboard({ user }) {
     { status: "NEW TEMPLATE", label: "New Template" },
     { status: "DUPLICATE", label: "Duplicate" },
     { status: "BUYER ORDER NO DOESN'T EXIST", label: "Buyer Order No Doesn't Exist" },
-    { status: "EXCLUDED", label: "Excluded" },
+    { status: "EXCLUDED", label: "Excluded in PIIPS" },
     { status: "PENDING IN SF", label: "Pending in SF" },
     { status: "DATA MISMATCH", label: "Data Mismatch" },
     { status: "READY TO LOAD", label: "Ready to Load" },
-    { status: "LOADED", label: "Loaded" },
+    { status: "LOADED", label: "Loaded in NAV" },
     { status: "REJECTED BY ACCOUNTS", label: "Rejected by Accounts" },
-    { status: "POSTED", label: "Posted" },
-    { status: "COMPLETED", label: "Completed" },
+    { status: "POSTED", label: "Posted in NAV" },
+    { status: "COMPLETED", label: "Completed in NAV" },
     { status: "MANUALLY UPDATED", label: "Manually Updated" },
   ];
 
@@ -792,6 +828,7 @@ export default function Dashboard({ user }) {
       key: "_export", label: "", sortable: false,
       render: (row) => (
         <button className="btn btn-subtle btn-sm" disabled={exportingBatch === row.batch}
+                style={{ color: "#107c41", fontWeight: 700 }}
                 title="Download this batch's Ready to Load invoices as-is (no changes made)"
                 onClick={() => doExport(row.batch)}>
           {exportingBatch === row.batch ? "…" : "⬇"}
@@ -883,10 +920,10 @@ export default function Dashboard({ user }) {
         <div style={{ flex: "1 1 560px", minWidth: 0, display: "flex", flexDirection: "column", gap: 10 }}>
           {/* The two graphs side by side, same height, graphs level. */}
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, alignItems: "stretch" }}>
-            <WaitingByTemplate fast={running} />
+            <WaitingByTemplate fast={running} only={chosenTemplates} userId={user?.user_id} />
             <div className="card" style={{ margin: 0, height: "100%", boxSizing: "border-box" }}>
               <div className="card-title-row">
-                <h3>Invoices by status</h3>
+                <h3>Invoices by status{chosenTemplates.length ? " · selected templates" : ""}</h3>
                 <span className="badge badge-success" style={{ marginLeft: 8 }}>
                   {statusTotal} total
                 </span>
@@ -899,7 +936,7 @@ export default function Dashboard({ user }) {
 
           <div className="card">
             <div className="card-title-row">
-              <h3>Batches</h3><div style={{ flex: 1 }} />
+              <h3>Batches{chosenTemplates.length ? " · selected templates" : ""}</h3><div style={{ flex: 1 }} />
               {canDeleteBatches && (
                 <button className="btn btn-danger btn-sm" disabled={deletingAll || !batches.length}
                         onClick={doDeleteAllBatches}>
@@ -936,6 +973,23 @@ export default function Dashboard({ user }) {
             <div className="card-title-row">
               <h3>Run results</h3><div style={{ flex: 1 }} />
               <button className="btn btn-subtle btn-sm" disabled={!results.length}
+                      style={{ marginRight: 6, padding: "3px 7px", lineHeight: 0 }}
+                      title="Download Excel" aria-label="Download Excel"
+                      onClick={() => {
+                        const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, "").replace(/^(\d{8})/, "$1_");
+                        downloadXlsx(`PIIPS_Run_Results_${stamp}.xlsx`, "Run results",
+                                     ["File Name", "Result", "Reason", "Batch"],
+                                     resultRows.map((r) => [r.file, r.outcome, r.reason || "", r.batch || ""]));
+                      }}>
+                <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
+                  <rect x="7" y="3" width="14" height="18" rx="2" fill="#21a366" />
+                  <rect x="14" y="3" width="7" height="18" rx="2" fill="#33c481" />
+                  <path d="M14 8h7M14 12h7M14 16h7" stroke="#185c37" strokeWidth="1" opacity=".55" />
+                  <rect x="2" y="6.5" width="11" height="11" rx="1.6" fill="#107c41" />
+                  <path d="M4.6 9.2l2.1 2.8-2.1 2.8h1.7l1.25-1.8 1.25 1.8h1.7l-2.1-2.8 2.1-2.8H8.8L7.55 11 6.3 9.2z" fill="#fff" />
+                </svg>
+              </button>
+              <button className="btn btn-subtle btn-sm" disabled={!results.length}
                       onClick={() => setResults([])}>Clear</button>
             </div>
             <DataTable columns={resultColumns} rows={resultRows}
@@ -959,7 +1013,7 @@ export default function Dashboard({ user }) {
             </div>
             {error && <div className="alert alert-danger" style={{ marginBottom: 12 }}>{error}</div>}
             <div className="card-title-row">
-              <h3>Status breakdown</h3>
+              <h3>Status breakdown{chosenTemplates.length ? " · selected templates" : ""}</h3>
               <span className="badge badge-success" style={{ marginLeft: 8 }}>
                 {statusTotal} total
               </span>
@@ -985,6 +1039,7 @@ export default function Dashboard({ user }) {
               columns={modal.kind === "batch" ? batchModalColumns : invoiceColumns}
               rows={modal.rows.map((r) => ({ ...r, _key: r.header_id ?? r.file_name }))}
               searchKeys={["invoice_no", "file_name", "vendor", "invoice_type", "status"]}
+              pageSize={5} pageSizeOptions={[5, 10, 20, 30, "all"]}
               empty="No invoices." />
           )}
         </Modal>

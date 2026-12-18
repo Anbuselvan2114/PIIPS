@@ -292,6 +292,7 @@ def save_grouped(data, batch_name=None, tracker=None):
         header["_SourceJson"] = jsons[gid] if gid < len(jsons) else None
         header["_FileName"] = filenames[gid] if gid < len(filenames) else None
         header["_Format"] = formats[gid] if gid < len(formats) else None
+        header["_TemplateKey"] = template_key_from_rel(header["_rel"])
         header["_InvoiceType"] = invoice_types[gid] if gid < len(invoice_types) else None
         header["_PageStart"] = page_starts[gid] if gid < len(page_starts) else None
         header["_PageEnd"] = page_ends[gid] if gid < len(page_ends) else None
@@ -651,15 +652,25 @@ def status_id(name):
         conn.close()
 
 
-def status_counts():
+def template_key_from_rel(rel):
+    """The upload template of a file from its path under Input: its first
+    three folders. Sample: template_key_from_rel("PT/EXPENSES/Services_Chennai/a.pdf")
+    -> "PT\\EXPENSES\\Services_Chennai"; "" when the path has no template folders."""
+    parts = [p for p in str(rel or "").replace("\\", "/").split("/") if p]
+    return "\\".join(parts[:3]) if len(parts) >= 4 else ""
+
+
+def status_counts(templates=None):
     """[{"status_id", "status", "count"}] — count of purchase headers grouped
-    by their tracker status (for the dashboard pie chart).
-    Sample: status_counts()"""
+    by their tracker status (for the dashboard pie chart), only those of the
+    upload templates in `templates` when given.
+    Sample: status_counts(); status_counts(["PT\\EXPENSES\\Services_Chennai"])"""
     ensure_menu_schema()
     conn = get_connection()
     try:
         cur = conn.cursor()
-        cur.execute("EXEC dbo.usp_StatusCounts")
+        cur.execute("EXEC dbo.usp_StatusCounts @Templates = ?",
+                    json.dumps(list(templates)) if templates else None)
         return [{"status_id": r[0], "status": r[1], "count": r[2]} for r in cur.fetchall()]
     finally:
         conn.close()
@@ -2247,8 +2258,10 @@ def _invoice_type_from_source_json(path):
     if not path:
         return ""
     parts = re.split(r"[\\/]+", path)
+    # "Output" on older installs, "OUTPUT" now
+    upper = [p.upper() for p in parts]
     try:
-        i = parts.index("Output")
+        i = upper.index("OUTPUT")
     except ValueError:
         return ""
     return parts[i + 2] if len(parts) > i + 2 else ""
@@ -2576,6 +2589,193 @@ def completed_invoices(limit=None):
         })
 
     return rows[:limit] if limit else rows
+
+
+_SCHEDULE_COLS = ("Id", "Name", "TemplateKeys", "Kind", "TimesOfDay", "IntervalMinutes", "WindowFrom",
+                  "WindowTo", "Weekdays", "IsActive", "LastRunAt", "LastJobId", "LastResult",
+                  "CreatedById", "CreatedDatetime", "ModifiedById", "ModifiedDatetime")
+
+
+def list_schedules():
+    """Every schedule not deleted (Scheduler menu), oldest first, JSON
+    columns decoded. Sample: list_schedules() -> [{"id": 1, "name": "Daily 1 PM", "kind": "daily", ...}]"""
+    ensure_menu_schema()
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT s." + ", s.".join(_SCHEDULE_COLS) + ", u.UserName FROM dbo.tbl_Schedule s "
+                    "LEFT JOIN dbo.tbl_User u ON u.UserId = s.CreatedById "
+                    "WHERE ISNULL(s.IsDeleted, 0) = 0 ORDER BY s.Id")
+        out = []
+        for r in cur.fetchall():
+            d = dict(zip(_SCHEDULE_COLS, r))
+            out.append({
+                "id": d["Id"], "name": d["Name"], "kind": d["Kind"],
+                "template_keys": json.loads(d["TemplateKeys"] or "[]"),
+                "times": json.loads(d["TimesOfDay"] or "[]"),
+                "interval_minutes": d["IntervalMinutes"],
+                "window_from": d["WindowFrom"] or "", "window_to": d["WindowTo"] or "",
+                "weekdays": json.loads(d["Weekdays"] or "[]"),
+                "active": bool(d["IsActive"]),
+                "last_run_at": d["LastRunAt"], "last_job_id": d["LastJobId"] or "",
+                "last_result": d["LastResult"] or "",
+                "created_by": d["CreatedById"], "created_by_name": r[-1] or "",
+                "created_at": d["CreatedDatetime"], "modified_at": d["ModifiedDatetime"],
+            })
+        return out
+    finally:
+        conn.close()
+
+
+def save_schedule(schedule, user_id):
+    """Create (no "id") or update a schedule; returns its id. Editing resets
+    the timetable from now (ModifiedDatetime), so an edit never triggers a
+    catch-up run of times before it.
+    Sample: save_schedule({"name": "Daily 1 PM", "kind": "daily", "times": ["13:00"],
+                           "template_keys": [], "weekdays": []}, 11) -> 3"""
+    ensure_menu_schema()
+    vals = (schedule["name"], json.dumps(schedule.get("template_keys") or []), schedule["kind"],
+            json.dumps(schedule.get("times") or []), schedule.get("interval_minutes"),
+            schedule.get("window_from") or None, schedule.get("window_to") or None,
+            json.dumps(schedule.get("weekdays") or []), 1 if schedule.get("active", True) else 0)
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        if schedule.get("id"):
+            cur.execute("UPDATE dbo.tbl_Schedule SET Name=?, TemplateKeys=?, Kind=?, TimesOfDay=?, "
+                        "IntervalMinutes=?, WindowFrom=?, WindowTo=?, Weekdays=?, IsActive=?, "
+                        "ModifiedById=?, ModifiedDatetime=GETDATE() WHERE Id=? AND ISNULL(IsDeleted,0)=0",
+                        *vals, user_id, int(schedule["id"]))
+            new_id = int(schedule["id"])
+        else:
+            cur.execute("INSERT INTO dbo.tbl_Schedule (Name, TemplateKeys, Kind, TimesOfDay, IntervalMinutes, "
+                        "WindowFrom, WindowTo, Weekdays, IsActive, CreatedById) "
+                        "OUTPUT inserted.Id VALUES (?,?,?,?,?,?,?,?,?,?)", *vals, user_id)
+            new_id = int(cur.fetchone()[0])
+        conn.commit()
+        return new_id
+    finally:
+        conn.close()
+
+
+def set_schedule_active(schedule_id, active, user_id):
+    """Switch a schedule on/off. Switching on restarts its timetable from now.
+    Sample: set_schedule_active(3, False, 11)"""
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute("UPDATE dbo.tbl_Schedule SET IsActive=?, ModifiedById=?, ModifiedDatetime=GETDATE() "
+                    "WHERE Id=?", 1 if active else 0, user_id, int(schedule_id))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def delete_schedule(schedule_id, user_id):
+    """Soft-delete a schedule. Sample: delete_schedule(3, 11)"""
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute("UPDATE dbo.tbl_Schedule SET IsDeleted=1, IsActive=0, ModifiedById=?, "
+                    "ModifiedDatetime=GETDATE() WHERE Id=?", user_id, int(schedule_id))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def mark_schedule_run(schedule_id, job_id=None, result=None, ran_at=None):
+    """Record a schedule's run: when (ran_at; None = leave), its job, a
+    short result line. Sample: mark_schedule_run(3, "a1b2c3", "Started: 12 files", datetime.now())"""
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        if ran_at is not None:
+            cur.execute("UPDATE dbo.tbl_Schedule SET LastRunAt=?, LastJobId=?, LastResult=? WHERE Id=?",
+                        ran_at, job_id, (result or "")[:500], int(schedule_id))
+        else:
+            cur.execute("UPDATE dbo.tbl_Schedule SET LastResult=? WHERE Id=?",
+                        (result or "")[:500], int(schedule_id))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def header_template_keys(header_ids):
+    """{header_id: upload template} for these invoices (tracker TemplateKey).
+    Sample: header_template_keys([12, 13]) -> {12: "PT\\EXPENSES\\Services_Chennai"}"""
+    ids = [int(i) for i in header_ids or [] if i is not None]
+    if not ids:
+        return {}
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT Purchase_Header_ID, TemplateKey FROM dbo.tbl_Purchase_Tracker WITH (NOLOCK) "
+                    "WHERE Purchase_Header_ID IN (SELECT CAST([value] AS INT) FROM OPENJSON(?))",
+                    json.dumps(ids))
+        return {r[0]: r[1] or "" for r in cur.fetchall()}
+    finally:
+        conn.close()
+
+
+def file_template_keys():
+    """{file name: upload template} from each file's latest upload record
+    (for files with no invoice row, e.g. Unsupported).
+    Sample: file_template_keys() -> {"a.pdf": "PT\\EXPENSES\\Services_Chennai"}"""
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT FileName, RelPath FROM dbo.tbl_InputFile_Log WITH (NOLOCK) "
+                    "ORDER BY InitiatedDatetime, Id")
+        return {r[0]: template_key_from_rel(r[1]) for r in cur.fetchall()}
+    finally:
+        conn.close()
+
+
+def batches_of_templates(templates):
+    """Names of the batches holding invoices of these upload templates.
+    Sample: batches_of_templates(["PT\\EXPENSES\\Services_Chennai"]) -> {"PIIPS_Batch_..."}"""
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT DISTINCT BatchName FROM dbo.tbl_Purchase_Tracker WITH (NOLOCK) "
+                    "WHERE TemplateKey IN (SELECT [value] FROM OPENJSON(?))", json.dumps(list(templates)))
+        return {r[0] for r in cur.fetchall()}
+    finally:
+        conn.close()
+
+
+def backfill_template_keys():
+    """Fill TemplateKey on invoices saved before it existed, from their
+    file's upload record (once; rows already set are left alone).
+    Sample: backfill_template_keys() -> 41"""
+    ensure_menu_schema()
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT pt.Id, pt.Purchase_Header_ID, pt.FileName FROM dbo.tbl_Purchase_Tracker pt "
+                    "WHERE pt.TemplateKey IS NULL")
+        todo = cur.fetchall()
+        if not todo:
+            return 0
+        cur.execute("SELECT FileName, RelPath, Purchase_Header_ID FROM dbo.tbl_InputFile_Log "
+                    "ORDER BY InitiatedDatetime, Id")
+        by_header, by_file = {}, {}
+        for name, rel, hid in cur.fetchall():
+            key = template_key_from_rel(rel)
+            if key:
+                by_file[name] = key
+                if hid:
+                    by_header[hid] = key
+        n = 0
+        for tid, hid, name in todo:
+            key = by_header.get(hid) or by_file.get(name)
+            if key:
+                cur.execute("UPDATE dbo.tbl_Purchase_Tracker SET TemplateKey = ? WHERE Id = ?", key, tid)
+                n += 1
+        conn.commit()
+        return n
+    finally:
+        conn.close()
 
 
 def invoices_by_status(status_id):
@@ -4747,6 +4947,10 @@ _MENU_TABLE_DDL = [
     "ALTER TABLE dbo.tbl_Purchase_Tracker ADD FileName NVARCHAR(400) NULL",
     "IF COL_LENGTH('dbo.tbl_Purchase_Tracker','TemplateFormat') IS NULL "
     "ALTER TABLE dbo.tbl_Purchase_Tracker ADD TemplateFormat NVARCHAR(100) NULL",
+    # The upload template ("PT\\EXPENSES\\Services_Chennai") each invoice came
+    # from - the Dashboard's template filter (see status_counts(templates)).
+    "IF COL_LENGTH('dbo.tbl_Purchase_Tracker','TemplateKey') IS NULL "
+    "ALTER TABLE dbo.tbl_Purchase_Tracker ADD TemplateKey NVARCHAR(500) NULL",
     # Include / Exclude (a user can drop an invoice from the Excel export).
     "IF COL_LENGTH('dbo.tbl_Purchase_Tracker','IsExcluded') IS NULL "
     "ALTER TABLE dbo.tbl_Purchase_Tracker ADD IsExcluded BIT NULL",
@@ -4889,6 +5093,34 @@ _MENU_TABLE_DDL = [
         Last_Header_ID       INT NULL,
         FirstSeenDatetime    DATETIME NOT NULL DEFAULT GETDATE(),
         LastModifiedDatetime DATETIME NULL
+    )
+    """,
+    # Scheduler menu (Super Admin/Admin): timed background processing runs.
+    # Kind 'daily' runs at each of TimesOfDay ('["13:00"]'); 'interval' every
+    # IntervalMinutes, inside WindowFrom-WindowTo when set. Weekdays
+    # ('[0,1,2,3,4]', 0 = Monday) empty = every day. TemplateKeys empty = every
+    # template. Soft-deleted via IsDeleted.
+    """
+    IF OBJECT_ID('dbo.tbl_Schedule') IS NULL
+    CREATE TABLE dbo.tbl_Schedule (
+        Id               INT IDENTITY(1,1) PRIMARY KEY,
+        Name             NVARCHAR(200) NOT NULL,
+        TemplateKeys     NVARCHAR(MAX) NULL,
+        Kind             NVARCHAR(20)  NOT NULL,
+        TimesOfDay       NVARCHAR(400) NULL,
+        IntervalMinutes  INT NULL,
+        WindowFrom       NVARCHAR(5) NULL,
+        WindowTo         NVARCHAR(5) NULL,
+        Weekdays         NVARCHAR(50) NULL,
+        IsActive         BIT NOT NULL DEFAULT 1,
+        IsDeleted        BIT NOT NULL DEFAULT 0,
+        LastRunAt        DATETIME NULL,
+        LastJobId        NVARCHAR(20) NULL,
+        LastResult       NVARCHAR(500) NULL,
+        CreatedById      INT NULL,
+        CreatedDatetime  DATETIME NOT NULL DEFAULT GETDATE(),
+        ModifiedById     INT NULL,
+        ModifiedDatetime DATETIME NULL
     )
     """,
 ]
@@ -5208,7 +5440,7 @@ _MENU_PROC_DDL = [
             INSERT INTO dbo.tbl_Purchase_Tracker
                 (Purchase_Header_ID, InitiatedByID, InitiatedDatetime,
                  StartedByID, StartedDatetime, BatchName, StatusID, IsActive,
-                 SyncedByID, SyncedDatetime, IsSynced, FileName, TemplateFormat,
+                 SyncedByID, SyncedDatetime, IsSynced, FileName, TemplateFormat, TemplateKey,
                  InvoiceTypeID, BuyerOrderNo, SourceJson, PageStart, PageEnd,
                  CreatedById, CreatedDatetime, LastModifiedById, LastModifiedDatetime)
             SELECT m.HeaderId, s._InitById, s._InitAt,
@@ -5217,7 +5449,7 @@ _MENU_PROC_DDL = [
                    CASE WHEN ISNULL(s._Synced, 0) = 1 THEN 1 ELSE NULL END,
                    CASE WHEN ISNULL(s._Synced, 0) = 1 THEN GETDATE() ELSE NULL END,
                    ISNULL(s._Synced, 0),
-                   s._FileName, s._Format,
+                   s._FileName, s._Format, s._TemplateKey,
                    it.InvoiceTypeId, s._BuyerOrderNo, s._SourceJson, s._PageStart, s._PageEnd,
                    @StartedByID, GETDATE(), @StartedByID, GETDATE()
             FROM OPENJSON(@Headers)
@@ -5230,6 +5462,7 @@ _MENU_PROC_DDL = [
                        [_Synced] BIT '$._Synced',
                        [_FileName] NVARCHAR(400) '$._FileName',
                        [_Format] NVARCHAR(100) '$._Format',
+                       [_TemplateKey] NVARCHAR(500) '$._TemplateKey',
                        [_InvoiceType] NVARCHAR(20) '$._InvoiceType',
                        [_BuyerOrderNo] NVARCHAR(200) '$._BuyerOrderNo',
                        [_SourceJson] NVARCHAR(1000) '$._SourceJson',
@@ -5458,10 +5691,13 @@ _MENU_PROC_DDL = [
     # ---- Dashboard: count of purchase headers by status -----------------
     """
     CREATE OR ALTER PROCEDURE dbo.usp_StatusCounts
+        @Templates NVARCHAR(MAX) = NULL
     AS
     BEGIN
         SET NOCOUNT ON;
         -- Sample: EXEC dbo.usp_StatusCounts
+        --         EXEC dbo.usp_StatusCounts @Templates='["PT\\EXPENSES\\Services_Chennai"]'
+        -- @Templates: the Dashboard's chosen templates (NULL = all).
         IF OBJECT_ID('dbo.tbl_Purchase_Tracker') IS NULL
         BEGIN
             SELECT TOP 0 CAST(NULL AS INT) AS StatusId,
@@ -5480,6 +5716,8 @@ _MENU_PROC_DDL = [
         FROM dbo.tbl_status s WITH (NOLOCK)
         LEFT JOIN dbo.tbl_Purchase_Tracker pt WITH (NOLOCK)
                ON pt.StatusID = s.StatusId AND ISNULL(pt.IsDeleted, 0) = 0
+              AND (@Templates IS NULL
+                   OR pt.TemplateKey IN (SELECT [value] FROM OPENJSON(@Templates)))
         GROUP BY s.StatusId, s.StatusName, s.DisplayOrder
         ORDER BY ISNULL(s.DisplayOrder, s.StatusId);
     END
@@ -6589,6 +6827,73 @@ def get_field_mapping():
         return out
     finally:
         conn.close()
+
+
+def _schema_snapshot(cur):
+    """{"tables", "columns", "procedures", "types"} present in the database."""
+    cur.execute("SELECT name FROM sys.tables")
+    tables = {r[0] for r in cur.fetchall()}
+    cur.execute("SELECT t.name + '.' + c.name FROM sys.columns c JOIN sys.tables t ON t.object_id = c.object_id")
+    columns = {r[0] for r in cur.fetchall()}
+    cur.execute("SELECT name FROM sys.procedures")
+    procedures = {r[0] for r in cur.fetchall()}
+    cur.execute("SELECT name FROM sys.types WHERE is_user_defined = 1")
+    types = {r[0] for r in cur.fetchall()}
+    return {"tables": tables, "columns": columns, "procedures": procedures, "types": types}
+
+
+def ensure_full_schema():
+    """Every service start: check the whole database structure and create
+    whatever is missing - tables, columns (the invoice tables get every
+    column set up under Create Field), table types, stored procedures and
+    the status / user-type rows. ADD-ONLY: it never deletes rows or changes
+    saved invoice data. (The only other statements are the guarded one-time
+    renames of pre-release names, which do nothing on a current database.)
+    Returns what had to be added: {"tables": [...], "columns": [...],
+    "procedures": [...], "types": [...]}.
+    Sample: ensure_full_schema() -> {"tables": [], "columns": ["tbl_Schedule.Name"], ...}"""
+    conn = get_connection()
+    try:
+        before = _schema_snapshot(conn.cursor())
+    finally:
+        conn.close()
+
+    ensure_menu_schema(force=True)
+    for step in (init_status_table, init_usertype_table, init_user_table,
+                 init_mail_settings_table, init_announcement_table, ensure_audit_table):
+        try:
+            step()
+        except Exception:  # noqa: BLE001 - one failing step never stops the rest
+            import traceback
+            traceback.print_exc()
+
+    # The invoice tables with every configured column, so a fresh/repaired
+    # database has them before the first batch is saved.
+    try:
+        import excel_export
+        cols = excel_export.sheet_columns()
+        conn = get_connection()
+        try:
+            cur = conn.cursor()
+            _ensure_table(cur, "tbl_Purchase_Header", list(cols.get("Purchase Header", [])),
+                          extra={"InvoiceNo": "NVARCHAR(200) NULL"})
+            _ensure_table(cur, "tbl_Purchase_Line", list(cols.get("Purchase Line", [])),
+                          extra={"Purchase_Header_ID": "INT NULL"})
+            _ensure_table(cur, "tbl_Reservation_Entry", list(cols.get("Reservation Entry", [])),
+                          extra={"Purchase_Header_ID": "INT NULL"})
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001
+        import traceback
+        traceback.print_exc()
+
+    conn = get_connection()
+    try:
+        after = _schema_snapshot(conn.cursor())
+    finally:
+        conn.close()
+    return {k: sorted(after[k] - before[k]) for k in after}
 
 
 def migrate_line_type_to_template():

@@ -466,8 +466,13 @@ export function HeaderProgress({ user }) {
   const label = (job) => {
     const files = job.file_total ?? job.total;
     const mine = job.started_by === user?.user_id;
-    const who = mine ? "Processing" : (job.started_by_name || "Processing");
-    const count = files && !isPreparing(job) ? ` ${Math.min(job.processed, files)}/${files}` : "";
+    const who = job.scheduled ? "Scheduled run" : mine ? "Processing" : (job.started_by_name || "Processing");
+    // Files finished, and files being read right now: the percent counts the
+    // part-read files too, so "0 done" can sit beside 21%.
+    const segs = job.segments || [];
+    const reading = segs.length >= 3 ? segs.slice(1, -1).filter((v) => v > 0 && v < 100).length : 0;
+    const count = files && !isPreparing(job)
+      ? ` · ${Math.min(job.processed, files)} of ${files} done${reading ? `, ${reading} reading` : ""}` : "";
     return `${who}${count} · ${runPercent(job)}%`;
   };
   return (
@@ -534,11 +539,54 @@ export function PdfModal({ file, page, pageEnd, onClose }) {
   // page range instead of the whole file (see app.py's invoice_pdf) - so
   // both viewing and downloading are already scoped to the right
   // invoice, no client-side page-jump needed.
+  const url = invoicePdfUrl(file, page, pageEnd);
+  // Check the file is there before showing it, so a deleted/moved PDF gets
+  // a proper message instead of the server's raw {"detail": ...} text.
+  const [state, setState] = useState("checking");      // checking | ok | missing | error
+  useEffect(() => {
+    const ctrl = new AbortController();
+    setState("checking");
+    fetch(url, { signal: ctrl.signal })
+      .then((r) => { setState(r.ok ? "ok" : r.status === 404 ? "missing" : "error"); ctrl.abort(); })
+      .catch((e) => { if (e.name !== "AbortError") setState("error"); });
+    return () => ctrl.abort();
+  }, [url]);
   return (
     <Modal title={file} onClose={onClose} width={1100}>
       <div style={{ height: "75vh" }}>
-        <iframe title={file} src={invoicePdfUrl(file, page, pageEnd)}
-                style={{ width: "100%", height: "100%", border: "none", borderRadius: 8 }} />
+        {state === "ok" ? (
+          <iframe title={file} src={url}
+                  style={{ width: "100%", height: "100%", border: "none", borderRadius: 8 }} />
+        ) : state === "checking" ? (
+          <div className="empty" style={{ paddingTop: 80 }}>Opening the PDF…</div>
+        ) : (
+          <div style={{ height: "100%", display: "flex", alignItems: "center", justifyContent: "center" }}>
+            <div className="card" style={{ maxWidth: 470, textAlign: "center", margin: 0 }}>
+              <div style={{ fontSize: 36, lineHeight: 1, marginBottom: 8 }}>{state === "missing" ? "📄" : "⚠️"}</div>
+              <h3 style={{ margin: "0 0 8px" }}>
+                {state === "missing" ? "This PDF is no longer available" : "The PDF could not be opened"}
+              </h3>
+              <div className="mono" style={{ fontSize: 12.5, background: "var(--surface-2, #f1f5f9)", padding: "3px 8px",
+                                             borderRadius: 6, display: "inline-block", margin: "2px 0 10px",
+                                             wordBreak: "break-all" }}>{file}</div>
+              {state === "missing" ? (
+                <>
+                  <p className="muted" style={{ margin: "4px 0" }}>
+                    The file has been deleted or moved out of the PIIPS folders, so it cannot be shown.
+                    The invoice details saved in PIIPS are not affected.
+                  </p>
+                  <p className="muted" style={{ margin: "4px 0" }}>
+                    To view it again, ask your administrator to put the file back, or upload the PDF again.
+                  </p>
+                </>
+              ) : (
+                <p className="muted" style={{ margin: "4px 0" }}>
+                  PIIPS could not reach the file just now. Please try again in a moment.
+                </p>
+              )}
+            </div>
+          </div>
+        )}
       </div>
     </Modal>
   );

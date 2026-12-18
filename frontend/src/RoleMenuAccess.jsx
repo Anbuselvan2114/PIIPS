@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useState } from "react";
 import { getRoleMenus, saveRoleMenus } from "./api";
 import { MENU, ROLE_MENU_EXCLUDED_KEYS, CONFIGURABLE_ROLES } from "./menuConfig";
+import MenuIcon from "./menuIcons";
 
 const CONFIGURABLE_KEYS = MENU
   .map(([k]) => k)
@@ -98,7 +99,7 @@ export default function RoleMenuAccess({ user, onRoleMenusSaved }) {
                   </tr>
                   {g.items.map(([k, label, ico]) => (
                     <tr key={k}>
-                      <td><span style={{ marginRight: 8 }}>{ico}</span>{label}</td>
+                      <td><span style={{ marginRight: 8, display: "inline-flex", verticalAlign: "-3px" }}><MenuIcon k={k} fallback={ico} size={16} /></span>{label}</td>
                       {CONFIGURABLE_ROLES.map((r) => (
                         <td key={r.key} style={{ textAlign: "center" }}>
                           <input

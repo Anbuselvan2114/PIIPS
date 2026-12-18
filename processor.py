@@ -24,9 +24,10 @@ import os
 import re
 import shutil
 import threading
+import time
 import traceback
 import uuid
-from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, CancelledError, ProcessPoolExecutor, wait
 from concurrent.futures.process import BrokenProcessPool
 from datetime import datetime, timedelta
 
@@ -95,6 +96,9 @@ class ProcessingJob:
         # Purchase-tracker attribution: who clicked Start, and when.
         self.started_by = started_by
         self.started_by_name = ""        # shown to every other user watching this run
+        # Id of the Scheduler entry that started this run (None = a user's
+        # Start click). A scheduled run is shown only to Super Admin/Admin.
+        self.schedule_id = None
         self.started_at = datetime.now()
 
         self.status = "pending"          # pending | running | completed | failed
@@ -214,6 +218,7 @@ class ProcessingJob:
                 "file_total": self.file_total,
                 "started_by": self.started_by,
                 "started_by_name": self.started_by_name,
+                "scheduled": self.schedule_id is not None,
                 "started_at": self.started_at.isoformat(timespec="seconds"),
                 "processed": self.processed,
                 "percent": self._percent(),
@@ -301,6 +306,18 @@ def _fill_missing_address(data, company_addresses):
         data["Ship_to_Address_Source"] = "Company Name"
 
 
+_OUT_OF_MEMORY_RE = re.compile(
+    r"unable to allocate|malloc|insufficient memory|out ?of ?memory|cannot allocate|"
+    r"memoryerror|bad_alloc|not enough memory|paging file", re.I)
+
+
+def _out_of_memory(exc):
+    """True when a read failed because the server had no memory left (the
+    PDF itself is fine). Sample: _out_of_memory(MemoryError()) -> True"""
+    return isinstance(exc, MemoryError) or bool(
+        _OUT_OF_MEMORY_RE.search(f"{type(exc).__name__}: {exc}"))
+
+
 class JobManager:
 
     def __init__(self):
@@ -321,18 +338,22 @@ class JobManager:
     _save_lock = threading.RLock()
     _batch_names_used = set()
 
-    def claimed_paths(self):
-        """Files the runs going now have taken (normalised paths).
+    def claimed_paths(self, include_scheduled=True):
+        """Files the runs going now have taken (normalised paths); without
+        the Scheduler's runs when `include_scheduled` is False (what users
+        other than Super Admin/Admin see).
         Sample: job_manager.claimed_paths() -> {"d:\\piips\\input\\pt\\part\\chennai\\a.pdf"}"""
         with JobManager._share_lock:
-            running = {j.job_id for j in self._running_process_jobs()}
+            running = {j.job_id for j in self._running_process_jobs()
+                       if include_scheduled or j.schedule_id is None}
             return {p for p, j in JobManager._claims.items() if j in running}
 
-    def finished_paths(self):
+    def finished_paths(self, include_scheduled=True):
         """Files the runs going now have already read (they stay in Input
         until their template's batch is saved). Normalised paths."""
         with self._lock:
-            jobs = [j for j in self._jobs.values() if j.mode == "process" and j.status in ("pending", "running")]
+            jobs = [j for j in self._jobs.values() if j.mode == "process" and j.status in ("pending", "running")
+                    and (include_scheduled or j.schedule_id is None)]
         done = set()
         for j in jobs:
             with j._lock:
@@ -353,15 +374,18 @@ class JobManager:
         return [j for j in self._jobs.values()
                 if j.mode == "process" and j.status in ("pending", "running")]
 
-    def active_jobs(self, mode="process", user_id=None, see_all=False):
+    def active_jobs(self, mode="process", user_id=None, see_all=False, see_scheduled=False):
         """Running jobs of `mode`: every one for a Super Admin (`see_all`),
-        else only `user_id`'s own.
-        Sample: job_manager.active_jobs("process", user_id=7)"""
+        else only `user_id`'s own Start-clicked runs, plus the Scheduler's
+        runs when `see_scheduled` (Admin).
+        Sample: job_manager.active_jobs("process", user_id=7, see_scheduled=True)"""
         with self._lock:
             jobs = [j for j in self._jobs.values()
                     if j.mode == mode and j.status in ("pending", "running")]
         if not see_all:
-            jobs = [j for j in jobs if j.started_by == user_id]
+            jobs = [j for j in jobs
+                    if (j.schedule_id is None and j.started_by == user_id)
+                    or (see_scheduled and j.schedule_id is not None)]
         return sorted(jobs, key=lambda j: j.started_at)
 
     def get(self, job_id):
@@ -392,6 +416,7 @@ class JobManager:
         mode="process",
         started_by=None,
         template_keys=None,
+        schedule_id=None,
     ):
         """
         Create and launch a job. `template_keys` (["PT\\PART\\Chennai"])
@@ -404,10 +429,15 @@ class JobManager:
 
         with self._lock:
 
-            owner = started_by if mode == "process" else None
+            # A scheduled run has its own slot: it never blocks (or is
+            # blocked by) its creator's own Start-clicked run.
+            owner = (("schedule", schedule_id) if schedule_id is not None else started_by) \
+                if mode == "process" else None
             current = self._jobs.get(self._active.get((mode, owner)))
 
             if current and current.status in ("pending", "running"):
+                if schedule_id is not None:
+                    return None, "The previous run of this schedule is still going."
                 if mode == "process":
                     return None, ("Your processing run is still going. Please wait for it to "
                                   "finish - its progress is shown on your screen.")
@@ -439,6 +469,7 @@ class JobManager:
             )
 
             job.started_by_name = starter
+            job.schedule_id = schedule_id
             self._jobs[job_id] = job
             self._active[(mode, owner)] = job_id
 
@@ -812,6 +843,12 @@ class JobManager:
                             # matched template is this same vendor's.
                             for data in group_data:
                                 data["_format_name"] = fmt_name
+                            if fmt_name is not None and ocr_result.get("IsScanned") and all(
+                                    proof.vendor_part_missing(d) for d in group_data):
+                                # Only a page without the vendor's details was
+                                # uploaded (Airtel's 1-page account summary
+                                # without its tax invoice pages).
+                                raise ValueError(proof.INCOMPLETE_INVOICE)
                             if fmt_name is not None and ocr_result.get("IsScanned"):
                                 doubtful = self._unproven_fields(
                                     job, src_path, group_data, ocr_result, vendor_history)
@@ -822,6 +859,15 @@ class JobManager:
                             # proof.invoice_no_off_pattern) is not saved.
                             if fmt_name is not None:
                                 for data in group_data:
+                                    # "GST 25-26/4119" read as "GST": the rest
+                                    # of the number from this same PDF.
+                                    if proof.invoice_no_off_pattern(
+                                            data, vendor_history.get(data.get("seller_gstin") or "")):
+                                        joined = proof.join_split_invoice_no(
+                                            data.get("invoice_no"), ocr_result.get("Pages"),
+                                            proof.vendor_invoice_no_shapes(data.get("seller_gstin"), fmt_name))
+                                        if joined:
+                                            data["invoice_no"] = joined
                                     if proof.invoice_no_off_pattern(
                                             data, vendor_history.get(data.get("seller_gstin") or "")):
                                         raise ValueError(proof.OFF_PATTERN_REASON.format(
@@ -1301,7 +1347,15 @@ class JobManager:
                         traceback.print_exc()
 
                         moved_to = ""
-                        if job.mode == "process":
+                        out_of_memory = _out_of_memory(exc)
+                        if out_of_memory:
+                            # The SERVER ran out of memory, not a bad PDF: the
+                            # file stays waiting in Input (never Unsupported)
+                            # and is read again on the next Start.
+                            exc = RuntimeError(
+                                "The server ran out of memory while reading this file - it is "
+                                "left waiting in Input; press Start again to read it.")
+                        if job.mode == "process" and not out_of_memory:
                             # The file couldn't even be read (corrupt/unsupported
                             # PDF/image) — move it out of Input so it doesn't
                             # keep clogging the INITIATED queue and get retried
@@ -1538,7 +1592,67 @@ class JobManager:
             workers = None
         if workers is None:
             workers = min(8, max(1, os.cpu_count() or 2))
-        return max(1, workers)
+        # PIIPS shares its server with other applications (live: 4 apps on
+        # one machine), so its readers stay inside a memory budget: config
+        # "piips_memory_gb", else 30% of the server's RAM. One reader needs
+        # up to ~2 GB on a scan. 20 readers ran out of memory on UAT
+        # (2026-12-17) and every scan then failed.
+        workers = min(workers, max(1, int(JobManager._memory_budget_gb() // JobManager.READER_MEMORY_GB)))
+        # Never more than MAX_READERS, whatever config.json says.
+        return max(1, min(workers, JobManager.MAX_READERS))
+
+    READER_MEMORY_GB = 2          # one reader on a scanned bill (measured peak ~1.7 GB)
+    MAX_READERS = 20              # hard ceiling on readers (config can only lower it)
+    FREE_MEMORY_FLOOR_GB = 3      # free RAM needed to start one more reader (1 reader + 1 GB)
+    IDLE_RELEASE_SECONDS = 600    # readers closed after this long with no run
+    _last_used = 0.0
+
+    @staticmethod
+    def _memory_budget_gb():
+        """GB of RAM PIIPS's readers may use: config "piips_memory_gb", else
+        30% of the server's RAM. Sample: JobManager._memory_budget_gb() -> 4.7"""
+        try:
+            import config_store
+            configured = config_store.load_config().get("piips_memory_gb")
+            if configured not in (None, ""):
+                return max(float(configured), JobManager.READER_MEMORY_GB)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            import psutil
+            return 0.3 * psutil.virtual_memory().total / 1024 ** 3
+        except Exception:  # noqa: BLE001 - no psutil: room for 2 readers
+            return 2 * JobManager.READER_MEMORY_GB
+
+    @staticmethod
+    def _memory_free_for_reader():
+        """True when the server has room for one more reader without taking
+        memory the other applications on it are using."""
+        try:
+            import psutil
+            return psutil.virtual_memory().available / 1024 ** 3 >= JobManager.FREE_MEMORY_FLOOR_GB
+        except Exception:  # noqa: BLE001
+            return True
+
+    @classmethod
+    def _release_idle_pool(cls):
+        """Background check: after IDLE_RELEASE_SECONDS with no run, close the
+        readers so their memory goes back to the server's other applications.
+        The next run starts them again (~30 s)."""
+        while True:
+            time.sleep(60)
+            try:
+                with cls._pool_lock:
+                    idle = (cls._pool is not None and cls._pool_users == 0 and cls._last_used
+                            and time.time() - cls._last_used > cls.IDLE_RELEASE_SECONDS)
+                    pool = cls._pool if idle else None
+                    if idle:
+                        cls._pool = None
+                if pool is not None:
+                    pool.shutdown(wait=False, cancel_futures=True)
+                    print("Readers closed after 10 minutes without a run - memory released")
+            except Exception:  # noqa: BLE001 - best-effort
+                traceback.print_exc()
 
     # The worker processes are created once and kept alive between runs: each
     # one loads its own PaddleOCR + imports the whole extraction stack, which
@@ -1616,6 +1730,10 @@ class JobManager:
                     initargs=(threads, cls._progress_queue),
                 )
                 cls._pool_workers = workers
+                if not getattr(cls, "_release_thread", None):
+                    cls._release_thread = threading.Thread(target=cls._release_idle_pool, daemon=True)
+                    cls._release_thread.start()
+            cls._last_used = time.time()
             return cls._pool
 
     @classmethod
@@ -1722,6 +1840,7 @@ class JobManager:
             submit_order = [p for p in job.file_order if p in wanted] or list(source_files)
             by_path = {}
             next_up = [0]
+            pool_gone = [False]
 
             # Users process side by side on the same workers. A run hands
             # out only its share of them at a time (workers / runs going),
@@ -1733,10 +1852,22 @@ class JobManager:
                     # How many files this run still needs workers for.
                     JobManager._demand[job.job_id] = (busy + len(submit_order) - next_up[0], job.started_at)
                     share = JobManager._fair_share(job.job_id)
-                while next_up[0] < len(submit_order) and busy < share:
+                while next_up[0] < len(submit_order) and busy < share and not pool_gone[0]:
+                    # Other applications share this server: one more bill is
+                    # started only while it has memory to spare. One bill is
+                    # always allowed, so a run never stops altogether.
+                    if busy > 0 and not JobManager._memory_free_for_reader():
+                        break
                     path = submit_order[next_up[0]]
+                    try:
+                        fut = pool.submit(extract_worker.extract_one, path, allow_fn(path))
+                    except (RuntimeError, BrokenProcessPool):
+                        # The workers are gone (the service is stopping, or a
+                        # worker died): this file is read here instead - a
+                        # file never fails because of the workers.
+                        pool_gone[0] = True
+                        break
                     next_up[0] += 1
-                    fut = pool.submit(extract_worker.extract_one, path, allow_fn(path))
                     fut.add_done_callback(lambda _f, p=path: tick(p))
                     by_path[path] = fut
                     futures.append(fut)
@@ -1752,13 +1883,15 @@ class JobManager:
                     try:
                         while path not in by_path or not by_path[path].done():
                             top_up()
+                            if path not in by_path and pool_gone[0]:
+                                raise BrokenProcessPool("the workers are gone")
                             running = [f for f in by_path.values() if not f.done()]
                             if running:
                                 wait(running, timeout=1, return_when=FIRST_COMPLETED)
                         top_up()
                         kind, payload = by_path[path].result()
                         result = payload if kind == "ok" else RuntimeError(payload)
-                    except BrokenProcessPool:
+                    except (BrokenProcessPool, CancelledError):
                         broken = True
                         traceback.print_exc()
                         self._discard_pool(pool)
@@ -1783,6 +1916,7 @@ class JobManager:
             with JobManager._pool_lock:
                 JobManager._pool_users -= 1
                 JobManager._demand.pop(job.job_id, None)
+                JobManager._last_used = time.time()
 
     @staticmethod
     def _move(src_path, dest_folder):
@@ -2191,8 +2325,20 @@ class JobManager:
         """Fields of a scanned file that could not be proven (see proof.py)."""
         import config_store
         invoice_type = template_store.invoice_type_for_path(job.source_folder, src_path)
+        # This location's own GST No. (the customer side), from its template.
+        static = template_store.static_for_path(job.source_folder, src_path)[0] or {}
+        location_gstin = str((static.get("Purchase Header") or {}).get("Location GST Reg. No.") or "")
         doubtful = []
+        def name_key(name):
+            return re.sub(r"[^A-Z0-9]", "", str(name or "").upper())
         for data in group_data:
+            data["_location_gstin"] = location_gstin
+            # Check 4 of proof.vendor_registered_signs: this vendor (by name)
+            # had a GST No. on its earlier bills.
+            name = name_key(data.get("seller_name"))
+            data["_registered_before"] = bool(name) and any(
+                name in {name_key(n) for n in (v.get("name") or {})}
+                for g, v in (vendor_history or {}).items() if g)
             for field in proof.unproven(
                     data, ocr_result.get("Pages"), invoice_type,
                     vendor_history.get(data.get("seller_gstin") or "")):

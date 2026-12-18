@@ -2191,6 +2191,21 @@ def build_invoice_json(result, pdf_path=""):
             slab = min((0.1, 0.25, 3, 5, 12, 18, 28, 40), key=lambda s: abs(s - implied))
             if slab in (3, 5, 12, 18, 28) and abs(slab - implied) <= 0.3:
                 rate = float(slab)
+            else:
+                # The tax also covers the freight/courier lines (Sogo: 6,894 =
+                # 18% of goods 37,650 + freight 650, not of the goods alone).
+                # Accepted only when goods + charges give an exact slab, to
+                # the rupee.
+                charges = sum(
+                    _num(it.get("Amount")) or 0 for it in ocr_items
+                    if it.get("charge") and not _ROUND_OFF_RE.search(
+                        str(it.get("description") or it.get("Description") or ""))
+                )
+                if charges > 0:
+                    for full in (3, 5, 12, 18, 28):
+                        if abs((taxable + charges) * full / 100 - stated_tax) <= 1.0:
+                            rate = float(full)
+                            break
 
     # Intra-state (seller & buyer in the same state) GST is split into equal
     # CGST + SGST halves. Some layouts print / parse only one half — promote a

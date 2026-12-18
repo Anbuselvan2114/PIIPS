@@ -22,11 +22,13 @@ import ForgotPassword from "./ForgotPassword";
 import ChangePassword from "./ChangePassword";
 import MailSettings from "./MailSettings";
 import Announcement from "./Announcement";
+import Scheduler from "./Scheduler";
 import Manuals from "./Manuals";
 import Publish from "./Publish";
 import Reports from "./Reports";
 import { getConfig, getVersion, getRoleMenus, setToken, getToken, logoutSession } from "./api";
 import { MENU, HIDDEN_MENU_KEYS } from "./menuConfig";
+import MenuIcon from "./menuIcons";
 
 // Fallback used until /api/role-menus answers (and if it ever fails) - also
 // exactly what a brand new deployment's tbl_RoleMenu is seeded with (see
@@ -77,7 +79,7 @@ const PAGES = {
   vendorcode: VendorCodeEntry,
   partdescupdate: PartDescriptionUpdate,
   load: Load, post: Post, complete: Complete, manual: Manuals,
-  publish: Publish, mailsettings: MailSettings, announcement: Announcement,
+  publish: Publish, mailsettings: MailSettings, announcement: Announcement, scheduler: Scheduler,
   rolemenus: RoleMenuAccess,
   reports: Reports,
 };
@@ -273,7 +275,9 @@ export default function App() {
   const roleKey = (user.user_type || "").toLowerCase();
   const allowed = ["super admin", "developer"].includes(roleKey)
     ? MENU.map(([k]) => k)
-    : roleMenus[roleKey] || DEFAULT_ROLE_MENUS.user;
+    : (roleMenus[roleKey] || DEFAULT_ROLE_MENUS.user)
+        // The Scheduler is always Super Admin + Admin only (app.py enforces it too).
+        .concat(roleKey === "admin" ? ["scheduler"] : []);
   const menu = MENU.filter(([k]) => allowed.includes(k));
   const activePage = allowed.includes(page) ? page : menu[0][0];
   const Active = PAGES[activePage];
@@ -303,6 +307,7 @@ export default function App() {
           </div>
         </div>
 
+        <div className="sidebar-menu">
         {groups.map((g) => (
           <div key={g.name}>
             <div className="nav-group-label">{g.name}</div>
@@ -311,11 +316,12 @@ export default function App() {
                    className={`nav-item${activePage === k ? " active" : ""}${
                      HIDDEN_MENU_KEYS.includes(k) ? " nav-item-hidden" : ""}`}
                    onClick={() => setPage(k)}>
-                <span className="ico">{ico}</span><span className="nav-label">{label}</span>
+                <span className="ico"><MenuIcon k={k} fallback={ico} /></span><span className="nav-label">{label}</span>
               </div>
             ))}
           </div>
         ))}
+        </div>
 
         <div className="sidebar-footer">
           <div className="user-chip">
@@ -326,7 +332,7 @@ export default function App() {
             </div>
           </div>
           <div className="nav-item" onClick={logout} title="Logout" style={{ color: "#fca5a5" }}>
-            <span className="ico">⏻</span><span className="nav-label">Logout</span>
+            <span className="ico"><MenuIcon k="logout" fallback="⏻" /></span><span className="nav-label">Logout</span>
           </div>
         </div>
       </nav>
@@ -351,7 +357,8 @@ export default function App() {
         <div className="content" style={{ flex: 1 }}>
           {Active ? <Active user={user} onRoleMenusSaved={refreshRoleMenus} /> : null}
         </div>
-        <div className="hint" style={{ textAlign: "center", padding: "14px 28px",
+        {/* stays at the bottom of the screen while the page scrolls */}
+        <div className="hint app-footer" style={{ textAlign: "center", padding: "10px 28px",
                                         borderTop: "1px solid var(--border)", whiteSpace: "nowrap" }}>
           © 2026 Precision Techserve Madras Pvt. Ltd. All Rights Reserved. —
           Precision Intelligent Invoice Processing Suite (PIIPS){appVersion ? ` v${appVersion}` : ""}
