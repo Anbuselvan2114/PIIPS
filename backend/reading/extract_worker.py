@@ -21,7 +21,7 @@ def init_worker(ocr_threads, progress_queue=None):
     the queue per-file progress is reported on.
     Sample: init_worker(2, queue)"""
     global _progress_queue
-    os.environ["PIIPS_OCR_THREADS"] = str(max(1, int(ocr_threads)))
+    os.environ["PIIPS_OCR_THREADS"] = str(max(1, min(5, int(ocr_threads))))
     _progress_queue = progress_queue
 
 
@@ -49,6 +49,19 @@ def extract_one(path, allow_scanned):
         import traceback
         traceback.print_exc()
         return "err", str(exc)
+
+
+def warm_ocr():
+    """Load this worker's OCR engine AND PaddleOCR now, waiting for it (the
+    Performance Settings speed test times reading only, not loading).
+    Sample: warm_ocr() -> pid"""
+    global _engine
+    from backend.reading.ocr_engine import OCREngine
+    if _engine is None:
+        _engine = OCREngine()
+    with OCREngine._ocr_lock:
+        OCREngine.initialize()
+    return os.getpid()
 
 
 def warm():

@@ -487,3 +487,17 @@ pre.json {
 
 /* Dashboard: panels sit 10px apart (the columns' gap), no extra card margin. */
 .dash .card { margin-bottom: 0; padding: 14px; }
+
+/* ---- Performance Settings form: label / control / hint rows line up ---- */
+.perf-form { display: flex; flex-wrap: wrap; gap: 18px; align-items: flex-start; }
+.perf-field { display: flex; flex-direction: column; gap: 5px; min-width: 190px; }
+.perf-label { font-size: 13px; font-weight: 600; height: 18px; line-height: 18px; white-space: nowrap; }
+.perf-field > .input, .perf-ram .input { height: 36px; box-sizing: border-box; margin: 0; }
+.perf-field > select.input { width: 190px; }
+.perf-ram { display: flex; gap: 6px; }
+.perf-ram input.input { width: 170px; }
+.perf-ram select.input { width: 104px; }
+.perf-hint { font-size: 12px; color: var(--muted); min-height: 16px; line-height: 16px; white-space: nowrap; }
+.perf-hint.perf-bad { color: var(--danger, #dc2626); }
+.perf-actions { display: flex; gap: 8px; padding-top: 23px; }
+.perf-actions .btn { height: 36px; }

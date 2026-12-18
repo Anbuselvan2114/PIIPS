@@ -23,11 +23,12 @@ import ChangePassword from "./ChangePassword";
 import MailSettings from "./MailSettings";
 import Announcement from "./Announcement";
 import Scheduler from "./Scheduler";
+import PerformanceSettings from "./PerformanceSettings";
 import Manuals from "./Manuals";
 import Publish from "./Publish";
 import Reports from "./Reports";
 import { getConfig, getVersion, getRoleMenus, setToken, getToken, logoutSession } from "./api";
-import { MENU, HIDDEN_MENU_KEYS } from "./menuConfig";
+import { MENU, HIDDEN_MENU_KEYS, SUPER_ADMIN_ONLY_KEYS } from "./menuConfig";
 import MenuIcon from "./menuIcons";
 
 // Fallback used until /api/role-menus answers (and if it ever fails) - also
@@ -79,7 +80,7 @@ const PAGES = {
   vendorcode: VendorCodeEntry,
   partdescupdate: PartDescriptionUpdate,
   load: Load, post: Post, complete: Complete, manual: Manuals,
-  publish: Publish, mailsettings: MailSettings, announcement: Announcement, scheduler: Scheduler,
+  publish: Publish, mailsettings: MailSettings, announcement: Announcement, scheduler: Scheduler, performance: PerformanceSettings,
   rolemenus: RoleMenuAccess,
   reports: Reports,
 };
@@ -282,8 +283,9 @@ export default function App() {
         // Every user sees the Scheduler; only Super Admin + Admin can change it
         // (Scheduler.jsx hides the buttons, app.py enforces it).
         .concat(["scheduler"]);
-  const menu = MENU.filter(([k]) => allowed.includes(k));
-  const activePage = allowed.includes(page) ? page : menu[0][0];
+  const menu = MENU.filter(([k]) => allowed.includes(k)
+    && (!SUPER_ADMIN_ONLY_KEYS.includes(k) || roleKey === "super admin"));
+  const activePage = menu.some(([k]) => k === page) ? page : menu[0][0];
   const Active = PAGES[activePage];
   const title = (MENU.find(([k]) => k === activePage) || [, "PIIPS"])[1];
 

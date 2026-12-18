@@ -1604,7 +1604,7 @@ class JobManager:
         """config.json's "parallel_workers", default one per CPU core (max 8).
         The shared pool is always this size, whatever one run's file count:
         users' runs share it (see _fair_share).
-        Sample: JobManager._configured_workers() -> 20"""
+        Sample: JobManager._configured_workers() -> 5"""
         try:
             from backend.db import config_store
             configured = config_store.load_config().get("parallel_workers")
@@ -1625,8 +1625,61 @@ class JobManager:
         # Never more than MAX_READERS, whatever config.json says.
         return max(1, min(workers, JobManager.MAX_READERS))
 
+    @staticmethod
+    def _configured_threads(workers):
+        """OCR threads per reader: config.json's "ocr_threads" (set on the
+        Performance Settings menu), else the cores shared out between the
+        readers - never more than MAX_OCR_THREADS.
+        Sample: JobManager._configured_threads(2) -> 4"""
+        try:
+            from backend.db import config_store
+            configured = config_store.load_config().get("ocr_threads")
+            threads = int(configured) if configured not in (None, "") else None
+        except Exception:  # noqa: BLE001
+            threads = None
+        if threads is None:
+            threads = (os.cpu_count() or 2) // max(1, workers)
+        return max(1, min(threads, JobManager.MAX_OCR_THREADS))
+
+    @classmethod
+    def close_idle_pool(cls):
+        """Close the readers if no run is using them (their memory goes back
+        to the server); the next run starts them again. True if closed."""
+        with cls._pool_lock:
+            pool = cls._pool if (cls._pool is not None and cls._pool_users == 0) else None
+            if pool is not None:
+                cls._pool = None
+        if pool is not None:
+            pool.shutdown(wait=False, cancel_futures=True)
+        return pool is not None
+
+    @classmethod
+    def pool_info(cls):
+        """The readers running now: {"readers", "threads", "in_use"} or None.
+        Sample: JobManager.pool_info() -> {"readers": 2, "threads": 4, "in_use": False}"""
+        with cls._pool_lock:
+            if cls._pool is None:
+                return None
+            pool = cls._pool
+            info = {"readers": cls._pool_workers, "threads": cls._pool_threads,
+                    "in_use": cls._pool_users > 0}
+        # Memory the readers hold now (it is freed when they are rebuilt).
+        rss = 0
+        try:
+            import psutil
+            for proc in list((getattr(pool, "_processes", None) or {}).values()):
+                try:
+                    rss += psutil.Process(proc.pid).memory_info().rss
+                except Exception:  # noqa: BLE001
+                    pass
+        except Exception:  # noqa: BLE001
+            pass
+        info["ram_gb"] = round(rss / 1024 ** 3, 2)
+        return info
+
     READER_MEMORY_GB = 2          # one reader on a scanned bill (measured peak ~1.7 GB)
-    MAX_READERS = 20              # hard ceiling on readers (config can only lower it)
+    MAX_READERS = 5               # hard ceiling on readers (config can only lower it)
+    MAX_OCR_THREADS = 5           # hard ceiling on OCR threads per reader
     FREE_MEMORY_FLOOR_GB = 3      # free RAM needed to start one more reader (1 reader + 1 GB)
     IDLE_RELEASE_SECONDS = 600    # readers closed after this long with no run
     _last_used = 0.0
@@ -1685,6 +1738,7 @@ class JobManager:
     # pool at service start (warm_pool) so the first Start click is fast too.
     _pool = None
     _pool_workers = 0
+    _pool_threads = 0
     _pool_lock = threading.Lock()
     _progress_queue = None      # workers -> main: (path, percent) per-file progress
     _path_jobs = {}             # file path -> the run it belongs to
@@ -1737,11 +1791,13 @@ class JobManager:
             # Another run is using the pool: share it as it is.
             if cls._pool is not None and cls._pool_users > 0:
                 return cls._pool
-            if cls._pool is not None and cls._pool_workers != workers:
+            # Settings saved on the Performance Settings menu take effect
+            # here, at the next run - no restart needed.
+            threads = cls._configured_threads(workers)
+            if cls._pool is not None and (cls._pool_workers != workers or cls._pool_threads != threads):
                 cls._pool.shutdown(wait=False, cancel_futures=True)
                 cls._pool = None
             if cls._pool is None:
-                threads = max(1, (os.cpu_count() or 2) // workers)
                 ctx = multiprocessing.get_context("spawn")
                 cls._progress_queue = ctx.Queue()
                 threading.Thread(
@@ -1754,6 +1810,7 @@ class JobManager:
                     initargs=(threads, cls._progress_queue),
                 )
                 cls._pool_workers = workers
+                cls._pool_threads = threads
                 if not getattr(cls, "_release_thread", None):
                     cls._release_thread = threading.Thread(target=cls._release_idle_pool, daemon=True)
                     cls._release_thread.start()

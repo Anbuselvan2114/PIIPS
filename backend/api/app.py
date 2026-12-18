@@ -1097,6 +1097,75 @@ def input_waiting(user_id: Optional[int] = None):
     return {"templates": rows}
 
 
+# ---- Performance Settings (Super Admin only) --------------------------------
+
+class PerfModel(BaseModel):
+    user_id: int
+    readers: Optional[int] = None        # None = automatic
+    threads: Optional[int] = None        # None = automatic
+    memory_gb: Optional[float] = None    # None = automatic (30% of RAM)
+    fresh_sample: bool = False
+
+
+@app.get("/api/performance")
+def performance_info(user_id: int):
+    """Server facts, saved settings, readers running now, the test going and
+    past test results. Sample: GET /api/performance?user_id=1"""
+    from backend.services import perf_tuning
+    _require_developer(user_id)
+    return {**perf_tuning.server_info(job_manager), **perf_tuning.test_status()}
+
+
+@app.post("/api/performance/plan")
+def performance_plan(payload: PerfModel):
+    """What a combination gives on this server and what it risks.
+    Sample: POST /api/performance/plan {user_id, readers: 3, threads: 4, memory_gb: 8}"""
+    from backend.services import perf_tuning
+    _require_developer(payload.user_id)
+    return perf_tuning.plan(payload.readers, payload.threads, payload.memory_gb)
+
+
+@app.post("/api/performance/test")
+def performance_test(payload: PerfModel):
+    """Start a timed speed test of a combination (background).
+    Sample: POST /api/performance/test {user_id, readers: 3, threads: 4}"""
+    from backend.db import database
+    from backend.services import perf_tuning
+    _require_developer(payload.user_id)
+    try:
+        who = (database.get_username_and_role(payload.user_id) or {}).get("username") or ""
+    except Exception:  # noqa: BLE001
+        who = ""
+    problem = perf_tuning.start_test(job_manager, payload.readers, payload.threads, payload.memory_gb,
+                                     who, payload.fresh_sample)
+    if problem:
+        raise HTTPException(status_code=409, detail=problem)
+    return perf_tuning.test_status()
+
+
+@app.post("/api/performance/save")
+def performance_save(payload: PerfModel):
+    """Save readers / threads / RAM budget to config.json. Applies from the
+    next run, no restart. Sample: POST /api/performance/save {user_id, readers: 3, threads: 4, memory_gb: 8}"""
+    from backend.services import perf_tuning
+    _require_developer(payload.user_id)
+    try:
+        perf_tuning.save(payload.readers, payload.threads, payload.memory_gb)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    try:
+        from backend.db import database
+        database.log_event("PERFORMANCE_SETTINGS_SAVED", user_id=payload.user_id, entity="CONFIG",
+                           detail=f"readers={payload.readers} threads={payload.threads} "
+                                  f"memory_gb={payload.memory_gb}")
+    except Exception:  # noqa: BLE001 - logging is best-effort
+        pass
+    # Readers are idle: rebuild them with the new settings now (background).
+    if not job_manager.active_jobs("process", see_all=True):
+        threading.Thread(target=job_manager.warm_pool, daemon=True).start()
+    return {"ok": True, "message": "Saved. Applies from the next run - no restart needed."}
+
+
 @app.get("/api/jobs/active")
 def active_process_jobs(user_id: Optional[int] = None):
     """Processing runs going now, for the progress bars: a user sees their

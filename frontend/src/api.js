@@ -488,6 +488,13 @@ export const adminChangeUserType = (user_id, target_user_id, new_user_type_id) =
     body: JSON.stringify({ user_id, target_user_id, new_user_type_id }),
   });
 
+// Performance Settings (Super Admin only): readers, OCR threads, RAM budget.
+export const getPerformance = (user_id) => request(`/api/performance?user_id=${user_id || ""}`);
+const perfPost = (path, payload) => request(path, { method: "POST", body: JSON.stringify(payload) });
+export const planPerformance = (payload) => perfPost("/api/performance/plan", payload);
+export const testPerformance = (payload) => perfPost("/api/performance/test", payload);
+export const savePerformance = (payload) => perfPost("/api/performance/save", payload);
+
 export const getMailSettings = (user_id) =>
   request(`/api/mail-settings${user_id != null ? `?user_id=${user_id}` : ""}`);
 

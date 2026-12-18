@@ -22,6 +22,7 @@ export const MENU = [
   ["apiconfig", "API Configuration", "🔌", "Configuration"],
   ["template", "Template", "🧩", "Configuration"],
   ["mailsettings", "Mail Server Configuration", "✉", "Configuration"],
+  ["performance", "Performance Settings", "⚡", "Configuration"],
   ["createfield", "Create Field", "✚", "Mapping"],
   ["mapping", "Field Mapping", "🔗", "Mapping"],
   ["users", "User Management", "👤", "Access Control"],
@@ -46,7 +47,10 @@ export const MENU = [
 // Code Entry) also stays invisible for every role regardless, Viewer
 // included - see HIDDEN_MENU_KEYS below.
 // "scheduler" is shown to everyone (changes: Super Admin + Admin only), never grantable.
-export const ROLE_MENU_EXCLUDED_KEYS = ["rolemenus", "reports", "vendorcode", "completedinvoices", "scheduler"];
+// "performance" (Performance Settings) is Super Admin only - not even Developer/Admin.
+export const ROLE_MENU_EXCLUDED_KEYS = ["rolemenus", "reports", "vendorcode", "completedinvoices", "scheduler",
+  "performance"];
+export const SUPER_ADMIN_ONLY_KEYS = ["performance"];
 
 // Menu keys hidden from the sidebar via CSS (App.jsx applies "nav-item-
 // hidden" to these) without touching anything else - the menu still
