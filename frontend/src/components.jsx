@@ -351,6 +351,15 @@ export function DataTable({ columns, rows, searchKeys, pageSize = 10,
 const EDGE_SHARE = 0.05;                       // each end piece's share of a long bar
 export const isPreparing = (job) => (job?.stage || "").startsWith("Preparing");
 
+// Templates this user ticked in the Dashboard's template dropdown (kept in
+// this browser by Dashboard.jsx under the same key); [] = none ticked.
+export function dashboardTemplateChoice(user) {
+  try {
+    const keys = JSON.parse(localStorage.getItem(`piips.dashboard.templates.${user?.user_id || ""}`) || "[]");
+    return Array.isArray(keys) ? keys : [];
+  } catch { return []; }
+}
+
 // A percentage with up to 2 decimals: 14.27, 2.5, 100.
 export function fmtPct(value) {
   return String(Math.round((Number(value) || 0) * 100) / 100);

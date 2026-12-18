@@ -871,6 +871,9 @@ def process_start(payload: Optional[StartModel] = None):
     started_by = payload.user_id if payload else None
 
     template_keys = [k.strip() for k in (payload.template_keys or []) if k and k.strip()] if payload else []
+    # "All templates" (none ticked) is for Super Admin and Admin only.
+    if not template_keys and not _is_scheduler_role(started_by):
+        raise HTTPException(status_code=400, detail="Choose the templates to process from the list first.")
     if template_keys:
         from backend.db import template_store
         known = template_store.load()["Static_Values"]

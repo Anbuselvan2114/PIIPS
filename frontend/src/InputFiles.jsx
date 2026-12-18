@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { getInputFiles, uploadInputFiles, getTemplates, getStatusFiles } from "./api";
-import { DataTable, SearchableSelect } from "./components";
+import { DataTable, SearchableSelect, dashboardTemplateChoice } from "./components";
 
 const RETRY_TABS = [
   { key: "upload", label: "Upload" },
@@ -52,6 +52,8 @@ function RetryFileList({ status, user }) {
 
 export default function InputFiles({ user }) {
   const isSuperAdmin = ["super admin", "developer"].includes((user?.user_type || "").toLowerCase());
+  const canRunAllTemplates = ["super admin", "developer", "admin"].includes((user?.user_type || "").toLowerCase());
+  const [fromDashboard, setFromDashboard] = useState(false);   // list narrowed to the Dashboard's ticked templates
   const tabs = RETRY_TABS.filter((t) => !t.superAdminOnly || isSuperAdmin);
   const [mode, setMode] = useState("upload");
   const [templates, setTemplates] = useState([]);
@@ -74,7 +76,14 @@ export default function InputFiles({ user }) {
         // Only an active template can receive new uploads - an inactive
         // one still shows on the Template screen (to be reactivated or
         // left alone) but shouldn't be pickable here.
-        setTemplates(Object.keys(all).filter((k) => all[k]?.IsActive !== false));
+        const active = Object.keys(all).filter((k) => all[k]?.IsActive !== false);
+        // Only the templates ticked in the Dashboard's dropdown. Nothing
+        // ticked means "All templates" - Super Admin / Admin only; anyone
+        // else must tick their templates on the Dashboard first.
+        const chosen = dashboardTemplateChoice(user);
+        setTemplates(chosen.length ? active.filter((k) => chosen.includes(k))
+          : canRunAllTemplates ? active : []);
+        setFromDashboard(chosen.length > 0);
       })
       .catch((e) => setError(e.message));
   }, []);
@@ -150,7 +159,18 @@ export default function InputFiles({ user }) {
             renderGroupHeader={(it) => it}
             placeholder="Type to search a template…"
             emptyLabel="No matching template." />
-          {templates.length === 0 && <div className="hint" style={{ marginTop: 6 }}>No templates yet — create one under the Template menu.</div>}
+          {fromDashboard && templates.length > 0 && (
+            <div className="hint" style={{ marginTop: 6 }}>
+              Showing the {templates.length} template{templates.length === 1 ? "" : "s"} ticked in the Dashboard's template list.
+            </div>
+          )}
+          {templates.length === 0 && (
+            <div className="hint" style={{ marginTop: 6 }}>
+              {fromDashboard || !canRunAllTemplates
+                ? "Tick your templates in the Dashboard's template list first - only those are offered here."
+                : "No templates yet — create one under the Template menu."}
+            </div>
+          )}
         </div>
 
         <div className="row" style={{ alignItems: "center" }}>

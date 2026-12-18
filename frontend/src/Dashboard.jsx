@@ -311,6 +311,9 @@ export default function Dashboard({ user }) {
   const [deletingBatch, setDeletingBatch] = useState(null);
   const [deletingAll, setDeletingAll] = useState(false);
   const isSuperAdmin = ["super admin", "developer"].includes((user?.user_type || "").toLowerCase());
+  // "All templates" (Start with nothing ticked) is for Super Admin and Admin
+  // only; everyone else ticks the templates to process (app.py checks too).
+  const canRunAllTemplates = ["super admin", "developer", "admin"].includes((user?.user_type || "").toLowerCase());
   // Batch delete isn't enabled on live yet - held back there only, same
   // check app.py's /api/batches/delete* endpoints enforce server-side.
   const canDeleteBatches = isSuperAdmin && window.location.hostname !== "piips.precisionit.co.in";
@@ -424,6 +427,10 @@ export default function Dashboard({ user }) {
   };
 
   const onStart = async () => {
+    if (!canRunAllTemplates && !chosenTemplates.length) {
+      setError("Choose the templates to process from the list first.");
+      return;
+    }
     setError(null); setJob(null);   // last run's results stay until this one ends
     // Show the bar at once (a "preparing" piece) instead of after the first
     // poll comes back.
@@ -1042,7 +1049,8 @@ export default function Dashboard({ user }) {
             <div style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 14 }}>
               <div style={{ flex: 1, minWidth: 0 }}>
                 <TemplatePicker options={templateKeys} chosen={chosenTemplates}
-                                onChange={setChosenTemplates} disabled={running} />
+                                onChange={setChosenTemplates} disabled={running}
+                                allowAll={canRunAllTemplates} />
               </div>
               <button className="btn btn-primary" onClick={onStart} disabled={running}
                       title="Reads PDFs from the Input folder (all templates, or only the ticked ones), extracts each invoice, and saves a batch per template.">
@@ -1193,7 +1201,7 @@ export default function Dashboard({ user }) {
 }
 
 // Multi-check template dropdown: "All templates" when nothing is ticked.
-function TemplatePicker({ options, chosen, onChange, disabled }) {
+function TemplatePicker({ options, chosen, onChange, disabled, allowAll = true }) {
   const [open, setOpen] = useState(false);
   const boxRef = useRef(null);
   useEffect(() => {
@@ -1203,12 +1211,13 @@ function TemplatePicker({ options, chosen, onChange, disabled }) {
   }, []);
   const label = (k) => k.replace(/\\/g, " / ");
   const toggle = (k) => onChange(chosen.includes(k) ? chosen.filter((x) => x !== k) : [...chosen, k]);
-  const text = chosen.length === 0 ? "All templates"
+  const text = chosen.length === 0 ? (allowAll ? "All templates" : "Choose templates")
     : chosen.length === 1 ? label(chosen[0]) : `${chosen.length} templates`;
   return (
     <div ref={boxRef} style={{ position: "relative" }}>
       <button type="button" className="btn btn-subtle" disabled={disabled}
-              title="Process every template's PDFs, or only the ticked templates'"
+              title={allowAll ? "Process every template's PDFs, or only the ticked templates'"
+                              : "Tick the templates whose PDFs to process"}
               onClick={() => setOpen((o) => !o)}
               style={{ width: "100%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
         {text} ▾
@@ -1216,10 +1225,12 @@ function TemplatePicker({ options, chosen, onChange, disabled }) {
       {open && !disabled && (
         <div className="card" style={{ position: "absolute", left: 0, top: "100%", zIndex: 50, marginTop: 4,
                                        minWidth: 260, maxHeight: 340, overflowY: "auto", padding: 8 }}>
-          <label style={{ display: "flex", gap: 8, alignItems: "center", padding: "4px 2px", fontWeight: 600 }}>
-            <input type="checkbox" checked={chosen.length === 0} onChange={() => onChange([])} />
-            All templates
-          </label>
+          {allowAll && (
+            <label style={{ display: "flex", gap: 8, alignItems: "center", padding: "4px 2px", fontWeight: 600 }}>
+              <input type="checkbox" checked={chosen.length === 0} onChange={() => onChange([])} />
+              All templates
+            </label>
+          )}
           {options.map((k) => (
             <label key={k} style={{ display: "flex", gap: 8, alignItems: "center", padding: "4px 2px" }}>
               <input type="checkbox" checked={chosen.includes(k)} onChange={() => toggle(k)} />
