@@ -101,6 +101,10 @@ class ProcessingJob:
         self.schedule_id = None
         self.started_at = datetime.now()
         self.finished_at = None          # set when the run completes or fails
+        # Files of this run's templates that another run had already taken
+        # when this one started: [{"template", "count", "by"}] - shown on the
+        # progress so a user knows why their run has fewer files.
+        self.taken_by_others = []
 
         self.status = "pending"          # pending | running | completed | failed
         # Steps (each drawn as one piece of the progress bar): in process mode
@@ -225,6 +229,7 @@ class ProcessingJob:
                 # run ends), so every screen shows the same elapsed time.
                 "elapsed_seconds": int(((self.finished_at or datetime.now())
                                         - self.started_at).total_seconds()),
+                "taken_by_others": list(self.taken_by_others),
                 "processed": self.processed,
                 "percent": self._percent(),
                 # one 0..100 value per piece of the segmented bar
@@ -525,6 +530,18 @@ class JobManager:
                         if JobManager._claims[path] not in running:
                             del JobManager._claims[path]
                     key = lambda p: os.path.normcase(os.path.abspath(p))  # noqa: E731
+                    taken = {}
+                    for p in source_files:
+                        other = self._jobs.get(JobManager._claims.get(key(p)))
+                        if other is None:
+                            continue
+                        by = ("a scheduled run" if other.schedule_id is not None
+                              else f"{other.started_by_name}'s run" if other.started_by_name
+                              else "another user's run")
+                        slot = (_key_of(p) or "", by)
+                        taken[slot] = taken.get(slot, 0) + 1
+                    job.taken_by_others = [{"template": t, "count": n, "by": b}
+                                           for (t, b), n in sorted(taken.items())]
                     source_files = [p for p in source_files if key(p) not in JobManager._claims]
                     for p in source_files:
                         JobManager._claims[key(p)] = job.job_id

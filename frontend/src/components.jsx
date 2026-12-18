@@ -498,6 +498,11 @@ export function HeaderProgress({ user }) {
           <span key={job.job_id} className="header-progress-label"
                 title={`${job.started_by_name ? `Started by ${job.started_by_name} · ` : ""}${job.stage || "working"}`}>
             <span className="header-progress-dot" />{label(job)}
+            {(job.taken_by_others || []).length > 0 && (() => {
+              const note = job.taken_by_others.map((t) =>
+                `${(t.template || "Other").replace(/\\/g, " / ")}: ${t.count} file${t.count === 1 ? " is" : "s are"} being read by ${t.by}`).join("; ");
+              return <span className="header-progress-note" title={note}>({note})</span>;
+            })()}
           </span>
         ))}
       </div>
