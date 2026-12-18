@@ -351,13 +351,28 @@ export function DataTable({ columns, rows, searchKeys, pageSize = 10,
 const EDGE_SHARE = 0.05;                       // each end piece's share of a long bar
 export const isPreparing = (job) => (job?.stage || "").startsWith("Preparing");
 
+// A percentage with up to 2 decimals: 14.27, 2.5, 100.
+export function fmtPct(value) {
+  return String(Math.round((Number(value) || 0) * 100) / 100);
+}
+
+// Elapsed run time: "45s", "3m 07s", "1h 02m 05s".
+export function fmtElapsed(seconds) {
+  const t = Math.max(0, Math.floor(Number(seconds) || 0));
+  const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), s = t % 60;
+  const two = (n) => String(n).padStart(2, "0");
+  if (h) return `${h}h ${two(m)}m ${two(s)}s`;
+  if (m) return `${m}m ${two(s)}s`;
+  return `${s}s`;
+}
+
 export function runPercent(job) {
   const segs = job?.segments || [];
   if (segs.length < 3) return job?.percent ?? 0;
   const mid = segs.slice(1, -1);
   const w = segs.length > 22 ? EDGE_SHARE : 1 / segs.length;
   const avg = mid.reduce((s, v) => s + v, 0) / mid.length;
-  const pct = Math.round(w * segs[0] + (1 - 2 * w) * avg + w * segs[segs.length - 1]);
+  const pct = Math.round((w * segs[0] + (1 - 2 * w) * avg + w * segs[segs.length - 1]) * 100) / 100;
   return job?.status === "completed" ? 100 : Math.min(pct, 99);
 }
 
@@ -473,7 +488,8 @@ export function HeaderProgress({ user }) {
     const reading = segs.length >= 3 ? segs.slice(1, -1).filter((v) => v > 0 && v < 100).length : 0;
     const count = files && !isPreparing(job)
       ? ` · ${Math.min(job.processed, files)} of ${files} done${reading ? `, ${reading} reading` : ""}` : "";
-    return `${who}${count} · ${runPercent(job)}%`;
+    const elapsed = job.elapsed_seconds != null ? ` · ${fmtElapsed(job.elapsed_seconds)}` : "";
+    return `${who}${count} · ${fmtPct(runPercent(job))}%${elapsed}`;
   };
   return (
     <>

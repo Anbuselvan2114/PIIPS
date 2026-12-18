@@ -100,6 +100,7 @@ class ProcessingJob:
         # Start click). A scheduled run is shown only to Super Admin/Admin.
         self.schedule_id = None
         self.started_at = datetime.now()
+        self.finished_at = None          # set when the run completes or fails
 
         self.status = "pending"          # pending | running | completed | failed
         # Steps (each drawn as one piece of the progress bar): in process mode
@@ -149,9 +150,9 @@ class ProcessingJob:
             # Overall progress is the average of every piece's own bar, so it
             # moves smoothly while several files extract at once - and stays
             # under 100 until the run is really finished.
-            pct = round(sum(segs) / len(segs))
+            pct = round(sum(segs) / len(segs), 2)
             return 100 if self.status == "completed" else min(pct, 99)
-        return round(self.processed / self.total * 100)
+        return round(self.processed / self.total * 100, 2)
 
     def set_file_progress(self, path, pct):
         """Record one file's own progress (never backwards, 99 max until its
@@ -220,6 +221,10 @@ class ProcessingJob:
                 "started_by_name": self.started_by_name,
                 "scheduled": self.schedule_id is not None,
                 "started_at": self.started_at.isoformat(timespec="seconds"),
+                # Seconds since Start, measured on the server (stops when the
+                # run ends), so every screen shows the same elapsed time.
+                "elapsed_seconds": int(((self.finished_at or datetime.now())
+                                        - self.started_at).total_seconds()),
                 "processed": self.processed,
                 "percent": self._percent(),
                 # one 0..100 value per piece of the segmented bar
@@ -1484,6 +1489,7 @@ class JobManager:
                 job.prep_progress = 100
                 job.sync_progress = 100
                 job.status = "completed"
+                job.finished_at = datetime.now()
                 job.current_file = ""
                 job.stage = ""
 
@@ -1493,6 +1499,7 @@ class JobManager:
 
             with job._lock:
                 job.status = "failed"
+                job.finished_at = datetime.now()
                 job.error = str(exc)
 
         finally:

@@ -7,7 +7,7 @@ import {
   getInvoiceFieldCheck, markAsNewTemplate, revertNewTemplate,
   deleteBatch, deleteAllBatches,
 } from "./api";
-import { DataTable, Modal, PdfModal, RunBar, runPercent, isPreparing, confirmDialog } from "./components";
+import { DataTable, Modal, PdfModal, RunBar, runPercent, fmtPct, isPreparing, confirmDialog } from "./components";
 
 // Dark categorical palette — one fixed, distinct hue per tbl_status slot
 // (indexed by status_id). Sized past the number of statuses so colours never
@@ -96,7 +96,7 @@ function StatusPie({ data, onSlice }) {
           <path key={i} d={s.path} fill={s.color} style={{ cursor: "pointer" }}
                 stroke="var(--surface, #1a1a19)" strokeWidth="2"
                 onClick={() => onSlice(s.d)}>
-            <title>{s.d.status}: {s.d.count} ({Math.round(s.frac * 100)}%)</title>
+            <title>{s.d.status}: {s.d.count} ({fmtPct(s.frac * 100)}%)</title>
           </path>
         ))}
       </svg>
@@ -108,7 +108,7 @@ function StatusPie({ data, onSlice }) {
                            display: "inline-block", flex: "0 0 auto" }} />
             <span style={{ flex: 1 }}>{s.d.status}</span>
             <span style={{ fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>{s.d.count}</span>
-            <span className="muted">({Math.round(s.frac * 100)}%)</span>
+            <span className="muted">({fmtPct(s.frac * 100)}%)</span>
           </div>
         ))}
       </div>
