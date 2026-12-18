@@ -11,7 +11,7 @@ checks them, and tracks each invoice from upload to "Completed in NAV".
 | `backend/` | All Python code, grouped by job. See [backend/README.md](backend/README.md). | **Yes**, this is where developers work. |
 | `frontend/` | The web screens (React + Vite). Code is in `frontend/src`. | **Yes**, in `frontend/src` and `frontend/public`. |
 | `sql/` | One-time database upgrade scripts for servers (run by hand). | Yes, when a new release needs one. |
-| `docs/` | Deployment runbook (`Deploy_To_Network.txt`) and developer notes. | Yes. |
+| `docs/` | Deployment runbook (`Deploy_To_Network.txt`) and deployment notes. | Yes. |
 | `manuals/` | User / admin / developer manuals (PDF), shown in the Manuals menu. | Replace the PDFs when the app changes. |
 | `assets/logo/` | PIIPS logo source files. | Only for a logo change. |
 | `required_softwares/` | Installers needed on a new server (NSSM, IIS URL Rewrite, ARR). | **No** - outside software, used as is. |
