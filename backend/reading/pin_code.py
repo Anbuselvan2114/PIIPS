@@ -96,7 +96,7 @@ _STATE_NAMES = None
 def _state_name(code):
     global _STATE_NAMES
     if _STATE_NAMES is None:
-        from invoice_schema import STATE_CODES
+        from backend.reading.invoice_schema import STATE_CODES
         _STATE_NAMES = {k: v[0] for k, v in STATE_CODES.items()}
     return _STATE_NAMES.get(code, code)
 

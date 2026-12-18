@@ -19,10 +19,11 @@ import openpyxl
 from openpyxl.styles import Alignment
 from openpyxl.utils import get_column_letter
 
-from invoice_schema import build_invoice_json, fit_address, fit_name
+from backend.reading.invoice_schema import build_invoice_json, fit_address, fit_name
 
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+from backend.paths import PROJECT_ROOT
+BASE_DIR = PROJECT_ROOT  # project top folder (config.json, format_model.json, frontend/)
 
 TEMPLATE_PATH = os.path.join(BASE_DIR, "excel format", "excel.xlsx")
 
@@ -51,14 +52,14 @@ def load_mapping():
     """Active {sheet: {column: json_field}} from the DB. Returns {} if the
     database is unavailable so processing/reads degrade gracefully."""
     try:
-        import database
+        from backend.db import database
         return database.get_field_mapping()
     except Exception:  # noqa: BLE001 - DB optional at read time
         return {}
 
 
 def save_mapping(mapping, user_id=None):
-    import database
+    from backend.db import database
     return database.save_field_mapping(mapping, user_id)
 
 
@@ -87,14 +88,14 @@ def load_columns():
     """Saved column customizations {sheet: [columns]} from the DB (may be
     partial). Returns {} if the database is unavailable."""
     try:
-        import database
+        from backend.db import database
         return database.get_sheet_columns()
     except Exception:  # noqa: BLE001 - DB optional at read time
         return {}
 
 
 def save_columns(columns, user_id=None):
-    import database
+    from backend.db import database
     return database.save_sheet_columns(columns, user_id)
 
 

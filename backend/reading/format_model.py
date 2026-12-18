@@ -32,10 +32,11 @@ import shutil
 import threading
 from datetime import datetime
 
-from anchor_extract import _gstin_checksum_ok as gstin_checksum_ok
+from backend.reading.anchor_extract import _gstin_checksum_ok as gstin_checksum_ok
 
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+from backend.paths import PROJECT_ROOT
+BASE_DIR = PROJECT_ROOT  # project top folder (config.json, format_model.json, frontend/)
 
 MODEL_FILE = os.path.join(BASE_DIR, "format_model.json")
 
@@ -189,7 +190,7 @@ class FormatModel:
         g = re.sub(r"[^A-Z0-9]", "", (fields.get("Seller GSTIN/UIN") or "").upper())
         # A look-alike in a position that cannot hold it ("...DIZ6" for
         # "...D1Z6"), corrected only when that makes it a valid GST No.
-        import proof
+        from backend.reading import proof
         return proof.fix_gstin_shape(g) or g
 
     @staticmethod
@@ -218,7 +219,7 @@ class FormatModel:
         # Only a GST No. right in every part (state code, PAN, "Z", check
         # character - proof.gstin_valid): a misread one is never learned,
         # since proof.complete_gstin later trusts this value.
-        import proof
+        from backend.reading import proof
         return g if (g and g not in cls._party_gstins(ocr_result) and proof.gstin_valid(g)) else ""
 
     @classmethod
@@ -378,8 +379,8 @@ class FormatModel:
         Only a number known to be right is used: printed in an original
         PDF's own text, or read clearly on a scan."""
         try:
-            import proof
-            from invoice_schema import build_invoice_json
+            from backend.reading import proof
+            from backend.reading.invoice_schema import build_invoice_json
             data = build_invoice_json(ocr_result, source)
             number = str(data.get("invoice_no") or "")
             # A format keyed on the seller NAME still gets its rule found by

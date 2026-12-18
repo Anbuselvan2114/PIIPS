@@ -14,10 +14,10 @@ import uuid
 from datetime import datetime
 from urllib.parse import quote
 
-import config_store
-import security
-from processor import job_manager
-from format_model import FormatModel
+from backend.db import config_store
+from backend.api import security
+from backend.services.processor import job_manager
+from backend.reading.format_model import FormatModel
 
 ACCEPTED_EXTS = (".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp")
 
@@ -65,7 +65,8 @@ app.add_middleware(
 )
 
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+from backend.paths import PROJECT_ROOT
+BASE_DIR = PROJECT_ROOT  # project top folder (config.json, format_model.json, frontend/)
 
 
 @app.on_event("startup")
@@ -75,13 +76,13 @@ def _bootstrap_menu_storage():
     effort: a DB that isn't configured/reachable never blocks startup."""
     import traceback
     try:
-        import config_store
+        from backend.db import config_store
         # Decrypt any legacy DPAPI-protected connection string in
         # config.json back to plain text (db_connection is human-readable
         # now - see config_store.save_config).
         config_store.ensure_secret_plaintext()
 
-        import database
+        from backend.db import database
         if (config_store.load_config().get("db_connection") or "").strip():
             database.migrate_menu_json(BASE_DIR)
             database.migrate_template_invoice_type()
@@ -103,7 +104,7 @@ def _ensure_database_schema():
     try:
         if not (config_store.load_config().get("db_connection") or "").strip():
             return
-        import database
+        from backend.db import database
         added = database.ensure_full_schema()
         parts = [f"{len(v)} {k}" for k, v in added.items() if v]
         if parts:
@@ -123,8 +124,8 @@ def _ensure_folder_structure():
     try:
         keys, statuses = [], []
         try:
-            import database
-            import template_store
+            from backend.db import database
+            from backend.db import template_store
             keys = list(template_store.load().get("Static_Values") or {})
             statuses = list(database.STATUS_VALUES)
         except Exception:  # noqa: BLE001 - no DB yet: still create the basics
@@ -187,7 +188,7 @@ def _run_part_description_migration_impl():
         if not (cfg.get("db_connection") or "").strip():
             return  # DB not configured yet - nothing to migrate
 
-        import database
+        from backend.db import database
 
         order_nos = database.buyer_order_nos_for_status("DATA MISMATCH")
         if not order_nos:
@@ -219,11 +220,11 @@ def _run_part_description_migration_impl():
                 if po and fname:
                     candidates[(po, fname)] = True
 
-        from ocr_engine import OCREngine
-        from invoice_schema import build_invoice_json
+        from backend.reading.ocr_engine import OCREngine
+        from backend.reading.invoice_schema import build_invoice_json
 
         ocr = OCREngine()
-        import template_store
+        from backend.db import template_store
         input_folder = (config_store.folders(create=False) or {}).get("input", "")
         fixed_lines = 0
         fixed_invoices = 0
@@ -310,7 +311,7 @@ def _run_line_description_continuation_fix_migration_impl():
         if not (cfg.get("db_connection") or "").strip():
             return  # DB not configured yet - nothing to migrate
 
-        import database
+        from backend.db import database
 
         candidates = database.data_mismatch_headers(("DATA MISMATCH", "PENDING IN SF"))
         if not candidates:
@@ -319,7 +320,7 @@ def _run_line_description_continuation_fix_migration_impl():
             config_store.save_config({"line_description_continuation_fix_done": True})
             return
 
-        from ocr_engine import OCREngine
+        from backend.reading.ocr_engine import OCREngine
 
         ocr = OCREngine()
         output_folder = (config_store.folders(create=False) or {}).get("output", "")
@@ -384,7 +385,7 @@ def config_history(kind: Optional[str] = None, user_id: Optional[int] = None):
     API_CONFIG_CHANGED/DB_CONFIG_CHANGED - each config screen's own History
     button passes its own kind."""
     _require_developer(user_id)
-    import database
+    from backend.db import database
     try:
         return {"events": database.get_config_history(kind)}
     except Exception as exc:  # noqa: BLE001
@@ -526,7 +527,7 @@ def update_config(payload: ConfigModel):
     # Super Admin re-confirming the current setting is itself worth a
     # History entry, same as Database Configuration's own save (which has
     # never guarded on "did it actually change" either).
-    import database
+    from backend.db import database
     database.log_event(
         "FOLDER_CONFIG_CHANGED", entity="CONFIG", user_id=payload.user_id,
         detail=f"Folder Path: '{old_folder_path or '(none)'}' -> '{folder_path}'")
@@ -537,7 +538,7 @@ def update_config(payload: ConfigModel):
     # Create a subfolder for every defined template under BOTH Input
     # (<Input>/<entity>/<name>, where uploads land) and Output (where the
     # generated JSON is written, mirroring the same structure).
-    import template_store
+    from backend.db import template_store
     input_base = folders.get("input", "")
     output_base = folders.get("output", "")
     created_templates = []
@@ -580,7 +581,7 @@ def save_api_config(payload: ApiConfigModel):
     config_store.save_config({"sf_api_url": url})
     # Logged on every save, even one that re-enters the same value - same
     # reasoning as Folder Configuration's own save just above.
-    import database
+    from backend.db import database
     database.log_event(
         "API_CONFIG_CHANGED", entity="CONFIG", user_id=payload.user_id,
         detail=f"Service First API URL: '{old_url or '(none)'}' -> '{url or '(none)'}'")
@@ -623,7 +624,7 @@ def _require_developer(user_id):
     """Raise 403 unless user_id is an active Super Admin. Requires a working DB
     (users live there); the very first connection is still bootstrapped via
     config.json."""
-    import database
+    from backend.db import database
     try:
         info = database.get_user_role(user_id)
     except Exception as exc:  # noqa: BLE001
@@ -638,7 +639,7 @@ def _require_developer_or_viewer(user_id):
     but are themselves purely read-only, so Viewer's own read-only role is
     exactly what's needed to use them - no different from any other screen
     Viewer can already see."""
-    import database
+    from backend.db import database
     try:
         info = database.get_user_role(user_id)
     except Exception as exc:  # noqa: BLE001
@@ -652,7 +653,7 @@ def _require_not_viewer(user_id):
     every page but never change anything. A missing/unknown user_id is NOT
     blocked here (many write endpoints are reachable before login in some
     flows); this only ever blocks an identified Viewer."""
-    import database
+    from backend.db import database
     try:
         info = database.get_user_role(user_id)
     except Exception as exc:  # noqa: BLE001
@@ -663,7 +664,7 @@ def _require_not_viewer(user_id):
 
 @app.get("/api/db-config")
 def get_db_config(user_id: Optional[int] = None):
-    import database
+    from backend.db import database
     # Bootstrap exception: with nothing configured yet, there's no way to
     # be logged in (auth itself needs a working DB), so the frontend's
     # pre-login setup screen (see App.jsx) must be able to read/save this
@@ -685,7 +686,7 @@ def get_db_config(user_id: Optional[int] = None):
 
 @app.post("/api/db-config")
 def save_db_config(payload: DbConfigModel):
-    import database
+    from backend.db import database
     # Same bootstrap exception as GET /api/db-config above - only skipped
     # while nothing is configured yet. The moment a real connection exists
     # (including the one this very call is about to save), changing it
@@ -787,8 +788,8 @@ def save_publish_config(payload: PublishConfigModel):
 
 @app.post("/api/deploy/publish")
 def publish_deploy(payload: PublishModel):
-    import database
-    import deploy
+    from backend.db import database
+    from backend.services import deploy
     from datetime import datetime, timezone
 
     _require_developer(payload.user_id)
@@ -871,7 +872,7 @@ def process_start(payload: Optional[StartModel] = None):
 
     template_keys = [k.strip() for k in (payload.template_keys or []) if k and k.strip()] if payload else []
     if template_keys:
-        import template_store
+        from backend.db import template_store
         known = template_store.load()["Static_Values"]
         for key in template_keys:
             if not known.get(key) or not known[key].get("IsActive", True):
@@ -899,7 +900,7 @@ def process_start(payload: Optional[StartModel] = None):
 def active_template_keys():
     """Keys of the active templates, for the Dashboard's template dropdown.
     Sample: GET /api/templates/active -> {"templates": ["PT\\PART\\Chennai", ...]}"""
-    import template_store
+    from backend.db import template_store
     data = template_store.load()["Static_Values"]
     return {"templates": sorted(k for k, v in data.items() if v.get("IsActive", True))}
 
@@ -918,7 +919,7 @@ def active_job(mode: Optional[str] = None, brief: bool = False, user_id: Optiona
 
 
 def _is_super_admin(user_id):
-    import database
+    from backend.db import database
     try:
         info = database.get_user_role(user_id) if user_id else None
     except Exception:  # noqa: BLE001
@@ -932,7 +933,7 @@ _SCHEDULER_ROLES = {"super admin", "developer", "admin"}
 def _is_scheduler_role(user_id):
     """Super Admin, Developer or Admin: may use the Scheduler menu and watch
     its runs. Sample: _is_scheduler_role(11) -> True"""
-    import database
+    from backend.db import database
     try:
         info = database.get_user_role(user_id) if user_id else None
     except Exception:  # noqa: BLE001
@@ -961,7 +962,7 @@ class ScheduleModel(BaseModel):
 
 def _schedule_view(s):
     """A schedule for the Scheduler screen, with its next run time."""
-    import scheduler
+    from backend.services import scheduler
     out = dict(s)
     nxt = scheduler.due_time(s) if s["active"] else None
     out["next_run_at"] = nxt.isoformat(timespec="minutes") if nxt else None
@@ -974,7 +975,7 @@ def _schedule_view(s):
 def schedules_list(user_id: int):
     """Scheduler menu: every schedule with its next/last run.
     Sample: GET /api/schedules?user_id=11"""
-    import database
+    from backend.db import database
     _require_scheduler_role(user_id)
     return {"schedules": [_schedule_view(x) for x in database.list_schedules()]}
 
@@ -982,9 +983,9 @@ def schedules_list(user_id: int):
 @app.post("/api/schedules")
 def schedules_save(payload: ScheduleModel):
     """Create or update a schedule. Sample: POST /api/schedules {user_id, name, kind: "daily", times: ["13:00"]}"""
-    import database
-    import scheduler
-    import template_store
+    from backend.db import database
+    from backend.services import scheduler
+    from backend.db import template_store
     _require_scheduler_role(payload.user_id)
     data = payload.dict()
     data["name"] = data["name"].strip()
@@ -1007,7 +1008,7 @@ class ScheduleActionModel(BaseModel):
 @app.post("/api/schedules/{schedule_id}/active")
 def schedules_active(schedule_id: int, payload: ScheduleActionModel):
     """Switch a schedule on or off."""
-    import database
+    from backend.db import database
     _require_scheduler_role(payload.user_id)
     database.set_schedule_active(schedule_id, bool(payload.active), payload.user_id)
     return {"ok": True}
@@ -1016,7 +1017,7 @@ def schedules_active(schedule_id: int, payload: ScheduleActionModel):
 @app.post("/api/schedules/{schedule_id}/delete")
 def schedules_delete(schedule_id: int, payload: ScheduleActionModel):
     """Delete a schedule (kept in the table as deleted)."""
-    import database
+    from backend.db import database
     _require_scheduler_role(payload.user_id)
     database.delete_schedule(schedule_id, payload.user_id)
     return {"ok": True}
@@ -1026,8 +1027,8 @@ def schedules_delete(schedule_id: int, payload: ScheduleActionModel):
 def schedules_run_now(schedule_id: int, payload: ScheduleActionModel):
     """Run a schedule once now, outside its timetable (its timetable then
     continues from now)."""
-    import database
-    import scheduler
+    from backend.db import database
+    from backend.services import scheduler
     _require_scheduler_role(payload.user_id)
     match = [x for x in database.list_schedules() if x["id"] == schedule_id]
     if not match:
@@ -1038,7 +1039,7 @@ def schedules_run_now(schedule_id: int, payload: ScheduleActionModel):
 @app.on_event("startup")
 def _start_scheduler():
     """The Scheduler menu's timetable runs in the background from startup."""
-    import scheduler
+    from backend.services import scheduler
 
     def folders():
         f = config_store.folders(create=False) or {}
@@ -1051,7 +1052,7 @@ def input_waiting(user_id: Optional[int] = None):
     """Files in Input per template, for the Dashboard graph: how many are
     waiting to be processed and how many a run is processing right now.
     Sample: GET /api/input/waiting -> {"templates": [{"template": "PT\\PART\\Chennai", "waiting": 12, "processing": 3}]}"""
-    import template_store
+    from backend.db import template_store
     folders = config_store.folders(create=False) or {}
     input_dir = folders.get("input")
     # A scheduled run's files show as being processed only to Super Admin/
@@ -1094,7 +1095,7 @@ def active_process_jobs(user_id: Optional[int] = None):
 def list_batches(templates: str = ""):
     """List saved batches (newest first) from the database, plus the ordered
     status list so the dashboard can render one count column per status."""
-    import database
+    from backend.db import database
     try:
         # A batch still being saved chunk by chunk is shown once it is complete.
         unfinished = job_manager.unfinished_batches()
@@ -1141,7 +1142,7 @@ def _unsupported_rows():
     """Everything currently Unsupported, each file once: invoices that were
     read but have no vendor code (they have a database record), then files
     that could not be read at all (folder only) - every one with its reason."""
-    import database
+    from backend.db import database
     rows = database.invoices_by_status(database.status_id("UNSUPPORTED") or -1)
     known = {r["file_name"] for r in rows}
     reasons = config_store.unsupported_reasons()
@@ -1173,7 +1174,7 @@ def _only_templates(rows, templates):
     Sample: _only_templates([{"header_id": 12, "file_name": "a.pdf"}], ["PT\\\\EXPENSES\\\\X"])"""
     if not templates:
         return rows
-    import database
+    from backend.db import database
     by_header = database.header_template_keys([r.get("header_id") for r in rows if r.get("header_id")])
     by_file = database.file_template_keys() if any(not r.get("header_id") for r in rows) else {}
     wanted = set(templates)
@@ -1186,7 +1187,7 @@ def _with_types(rows):
     (PT\\EXPENSES\\Services_Chennai -> EXPENSES): files with no invoice
     record (Unsupported / waiting / being processed) have no type of their own.
     Sample: _with_types([{"file_name": "a.pdf", "invoice_type": ""}])"""
-    import database
+    from backend.db import database
     blank = [r for r in rows if not r.get("invoice_type")]
     if not blank:
         return rows
@@ -1216,7 +1217,7 @@ def _input_split(templates, user_id=None):
     none): `processing` = taken by a run going now - being read, or read and
     waiting for its template's batch to be saved; `waiting` = the rest.
     Sample: _input_split([]) -> ([{name, rel}], [{name, rel}])"""
-    import database
+    from backend.db import database
     input_dir = (config_store.folders(create=False) or {}).get("input") or ""
     see = _is_scheduler_role(user_id)
     taken = job_manager.claimed_paths(include_scheduled=see) | job_manager.finished_paths(include_scheduled=see)
@@ -1245,7 +1246,7 @@ def status_counts(templates: str = "", user_id: Optional[int] = None):
     completed header whose archive copy is missing, or an archived file
     with no surviving database row at all and no genuine COMPLETED audit
     trail, is counted the same way in both places."""
-    import database
+    from backend.db import database
     chosen = _templates_param(templates)
     try:
         counts = database.status_counts(chosen)
@@ -1305,7 +1306,7 @@ def invoices_by_status(status_id: int, templates: str = "", user_id: Optional[in
     (archive-file-presence + orphan rows included) instead of a raw
     tracker-row query, so this pop-up's count/list always matches that
     menu's - and the pie's own synthetic COMPLETED count above."""
-    import database
+    from backend.db import database
     chosen = _templates_param(templates)
     try:
         if status_id == (database.status_id("COMPLETED") or -1):
@@ -1339,7 +1340,7 @@ def invoices_by_status(status_id: int, templates: str = "", user_id: Optional[in
 def invoices_search(q: str = ""):
     """Invoice Search menu: invoices whose Invoice No. contains `q`, each
     with its file name/vendor/batch/batch status/file status."""
-    import database
+    from backend.db import database
     try:
         return {"invoices": database.search_invoices_by_number(q)}
     except Exception as exc:  # noqa: BLE001
@@ -1350,7 +1351,7 @@ def invoices_search(q: str = ""):
 def invoices_completed():
     """Completed Invoices menu: every invoice whose tracker status is
     COMPLETED, same shape as Invoice Search's own results."""
-    import database
+    from backend.db import database
     try:
         return {"invoices": database.completed_invoices()}
     except Exception as exc:  # noqa: BLE001
@@ -1362,7 +1363,7 @@ def invoice_history(header_id: int):
     """Who did what and when for one invoice (Invoice Search menu's
     tracking-history timeline) - every audit event recorded for it, newest
     first."""
-    import database
+    from backend.db import database
     try:
         return {"events": database.get_audit(header_id=header_id, limit=500)}
     except Exception as exc:  # noqa: BLE001
@@ -1375,7 +1376,7 @@ def invoice_details(header_id: int):
     PART invoice (Invoice Search's own Details view) - every configured
     column, mandatory and optional alike, no who/when (see History for
     that)."""
-    import database
+    from backend.db import database
     try:
         return database.get_invoice_details(header_id)
     except ValueError as exc:
@@ -1389,7 +1390,7 @@ def invoice_field_check(header_id: int):
     """Field-by-field mandatory-data breakdown for one invoice (Dashboard
     'DATA MISMATCH' drill-down): every required column, its current
     value, and whether it's missing."""
-    import database
+    from backend.db import database
     try:
         return database.get_invoice_field_check(header_id)
     except Exception as exc:  # noqa: BLE001
@@ -1476,7 +1477,7 @@ def invoice_pdf(file: str, page: Optional[int] = None, page_end: Optional[int] =
 @app.get("/api/invoices/by-batch")
 def invoices_by_batch(batch: str):
     """Invoices in a batch (batch eye-button pop-up)."""
-    import database
+    from backend.db import database
     try:
         return {"invoices": database.invoices_by_batch(batch)}
     except Exception as exc:  # noqa: BLE001
@@ -1494,8 +1495,8 @@ def invoices_exclude(payload: ExcludeModel):
     """Include / exclude an invoice from the Excel export. Excluding also sets
     the tracker status to 'Excluded' and moves the PDF to the Excluded folder;
     including restores the prior status and folder."""
-    import database
-    import config_store
+    from backend.db import database
+    from backend.db import config_store
 
     _require_not_viewer(payload.user_id)
     try:
@@ -1522,7 +1523,7 @@ def invoices_exclude(payload: ExcludeModel):
 def invoices_buyer_order_missing():
     """Invoices parked at 'BUYER ORDER NO DOESN'T EXIST' (missing or doubtful
     PO) for the Buyer Order Entry menu."""
-    import database
+    from backend.db import database
     try:
         return {"invoices": database.invoices_by_statuses(
             ["BUYER ORDER NO DOESN'T EXIST"])}
@@ -1535,7 +1536,7 @@ def invoices_vendor_code_missing():
     """SERVICE/EXPENSES invoices parked at UNSUPPORTED over a missing NAV
     vendor code (Vendor Code Entry menu) - see database.invoices_vendor_
     code_missing for why this is no longer a dedicated status."""
-    import database
+    from backend.db import database
     try:
         return {"invoices": database.invoices_vendor_code_missing()}
     except Exception as exc:  # noqa: BLE001
@@ -1585,8 +1586,8 @@ def part_description_update_items():
     part_description_update_save before ever saving) - that's the real
     conflict guard, so trimming the dropdown itself would only have hidden
     information, never prevented anything trimming alone didn't already."""
-    import database
-    import service_api
+    from backend.db import database
+    from backend.services import service_api
     try:
         order_nos = database.buyer_order_nos_for_status("DATA MISMATCH")
         items = service_api.get_specification_mismatch_records(order_nos)
@@ -1652,7 +1653,7 @@ def part_description_update_save(payload: PartDescriptionSaveModel, request: Req
     (the frontend already has it from the row being edited) - the check
     is skipped, not blocked, when it's not supplied, so this stays
     backward compatible with any older caller that doesn't send it yet."""
-    import service_api
+    from backend.services import service_api
     _require_not_viewer(payload.user_id)
     # Collapsed to single spaces (never just .strip()) before it's ever
     # compared OR pushed to Service First - an embedded newline/double space
@@ -1682,7 +1683,7 @@ def part_description_update_save(payload: PartDescriptionSaveModel, request: Req
     try:
         result = service_api.update_invoice_description(payload.part_no_map_id, desc)
         # Who / when for the matching Purchase Line rows (best effort).
-        import database
+        from backend.db import database
         user_id = request.scope.get("state", {}).get("user_id")
         stamped = database.record_part_description_update(
             payload.purchase_order_no, desc, user_id, payload.part_no_map_id)
@@ -1719,7 +1720,7 @@ def part_description_revalidate_all(payload: RevalidateAllModel):
     First's own side before the Update button auto-rechecked (see
     part_description_update_save), or by any other means. Safe to run any
     time; each invoice re-validates independently."""
-    import database
+    from backend.db import database
     _require_not_viewer(payload.user_id)
     try:
         return database.revalidate_all_data_mismatch(payload.user_id)
@@ -1739,7 +1740,7 @@ def invoices_set_buyer_order(payload: BuyerOrderModel):
     When no other error remains the invoice becomes active (status = 1) and
     advances (Ready to Load / Extracted); the PDF moves to the new status
     folder."""
-    import database
+    from backend.db import database
     _require_not_viewer(payload.user_id)
     order_no = (payload.buyer_order_no or "").strip()
     if not order_no:
@@ -1778,7 +1779,7 @@ def invoices_mark_new_template(payload: MarkNewTemplateModel):
     into the New_Format training folder, so it's immediately available the
     next time someone runs Model Training - see database.mark_as_new_
     template / config_store.folders()['new_format']."""
-    import database
+    from backend.db import database
     _require_developer(payload.user_id)
     try:
         res = database.mark_as_new_template(payload.header_id, payload.user_id)
@@ -1823,7 +1824,7 @@ def invoices_revert_new_template(payload: RevertNewTemplateModel):
     and removes the copy that was placed in the New_Format training
     folder (best-effort - if a future Training run already consumed/moved
     it, there's nothing left to remove)."""
-    import database
+    from backend.db import database
     _require_developer(payload.user_id)
     try:
         res = database.revert_new_template(payload.header_id, payload.user_id)
@@ -1863,7 +1864,7 @@ def invoices_set_vendor_code(payload: VendorCodeModel):
     Buyer Order (which re-runs Service First), SERVICE never calls SF at
     all, so filling the code is itself sufficient to become READY TO LOAD;
     the PDF moves to the new status folder."""
-    import database
+    from backend.db import database
     _require_not_viewer(payload.user_id)
     vendor_code = (payload.vendor_code or "").strip()
     if not vendor_code:
@@ -1894,7 +1895,7 @@ def get_role_menus():
     no auth gate here beyond being reachable at all (same as /api/config).
     Super Admin/Developer always see every menu, unconfigurable, and are
     never part of this mapping - see database.get_role_menus."""
-    import database
+    from backend.db import database
     try:
         return {"mapping": database.get_role_menus()}
     except Exception as exc:  # noqa: BLE001
@@ -1912,7 +1913,7 @@ def save_role_menus(payload: RoleMenusModel):
     button. Super Admin only: this controls who can reach every other
     screen (including this one), so a lower-privileged role must never be
     able to grant itself more access."""
-    import database
+    from backend.db import database
     _require_developer(payload.user_id)
     try:
         result = {"mapping": database.save_role_menus(payload.mapping, payload.user_id)}
@@ -1937,7 +1938,7 @@ _POST_ROLES = {"accounts", "admin", "super admin"}
 def _require_post_access(user_id):
     """Raise 403 unless user_id is an active Accounts, Admin, or Super Admin
     user (the Post page's mark-as-posted and reject actions)."""
-    import database
+    from backend.db import database
     try:
         info = database.get_user_role(user_id)
     except Exception as exc:  # noqa: BLE001
@@ -1952,7 +1953,7 @@ def lifecycle_invoices(stage: str):
     stage = (stage or "").lower()
     if stage not in _LIFECYCLE:
         raise HTTPException(status_code=400, detail="Unknown stage")
-    import database
+    from backend.db import database
     try:
         return {"invoices": database.invoices_by_statuses(
                     _LIFECYCLE[stage]["from"], active_only=True),
@@ -1984,7 +1985,7 @@ def lifecycle_advance(payload: LifecycleModel):
     if stage == "post":
         _require_post_access(payload.user_id)
     spec = _LIFECYCLE[stage]
-    import database
+    from backend.db import database
     try:
         res = database.advance_status(
             payload.header_ids, spec["from"], spec["to"], payload.user_id)
@@ -2032,7 +2033,7 @@ def lifecycle_reject(payload: RejectModel):
     page, back to REJECTED BY ACCOUNTS with a required remark. The invoice
     reappears on the Load page (alongside READY TO LOAD) with the remark
     visible, for another attempt."""
-    import database
+    from backend.db import database
     _require_post_access(payload.user_id)
     remark = (payload.remark or "").strip()
     if not remark:
@@ -2061,8 +2062,8 @@ def download_batch(request: Request, batch: str, doc_no: Optional[str] = None, e
     Optional doc_no / entry_no override the Document No. / Entry No.
     sequence used in the export (Dashboard > Batches inputs) — see
     excel_export.renumber_batch."""
-    import database
-    import excel_export
+    from backend.db import database
+    from backend.services import excel_export
     import tempfile
 
     name = (batch or "").strip()
@@ -2269,7 +2270,7 @@ def batch_history(batch: str, user_id: Optional[int] = None):
     """Super Admin or Viewer: who/when downloaded this batch's Excel, and
     the Document No./Entry No. each download produced."""
     _require_developer_or_viewer(user_id)
-    import database
+    from backend.db import database
     try:
         return {"events": database.get_batch_download_history(batch)}
     except Exception as exc:  # noqa: BLE001
@@ -2285,8 +2286,8 @@ def export_batch(batch: str, user_id: Optional[int] = None):
     Unlike /api/batches/download, this never mints a number, never locks/
     unlocks anything, and never marks the batch downloaded - a pure read,
     no write of any kind."""
-    import database
-    import excel_export
+    from backend.db import database
+    from backend.services import excel_export
     import tempfile
 
     _require_developer(user_id)
@@ -2332,7 +2333,7 @@ def delete_batch(payload: BatchNameModel, request: Request):
     """Super Admin only: soft-delete one batch (Dashboard's per-batch trash
     icon) - marks its tracker rows deleted rather than removing any record,
     see database.soft_delete_batch."""
-    import database
+    from backend.db import database
 
     _require_developer(payload.user_id)
     _require_not_live(request)
@@ -2352,7 +2353,7 @@ def delete_batch(payload: BatchNameModel, request: Request):
 def delete_all_batches(payload: UserIdOnlyModel, request: Request):
     """Super Admin only: soft-delete every batch currently on the Dashboard
     (the "Delete All" button) - see database.soft_delete_all_batches."""
-    import database
+    from backend.db import database
 
     _require_developer(payload.user_id)
     _require_not_live(request)
@@ -2375,12 +2376,12 @@ def list_reports(user_id: Optional[int] = None):
     """Super Admin or Viewer: the Reports menu's list screen - every
     registered report's key/name/description, nothing else."""
     _require_developer_or_viewer(user_id)
-    import database
+    from backend.db import database
     return {"reports": database.list_reports()}
 
 
 def _run_report_or_404(key):
-    import database
+    from backend.db import database
     try:
         result = database.run_report(key)
     except Exception as exc:  # noqa: BLE001
@@ -2401,8 +2402,8 @@ def run_report(key: str, user_id: Optional[int] = None):
 @app.get("/api/reports/{key}/export/excel")
 def export_report_excel(key: str, user_id: Optional[int] = None):
     """Super Admin or Viewer: the same report result as /run, as an .xlsx."""
-    import database
-    import excel_export
+    from backend.db import database
+    from backend.services import excel_export
     import tempfile
 
     _require_developer_or_viewer(user_id)
@@ -2422,8 +2423,8 @@ def export_report_excel(key: str, user_id: Optional[int] = None):
 @app.get("/api/reports/{key}/export/pdf")
 def export_report_pdf(key: str, user_id: Optional[int] = None):
     """Super Admin or Viewer: the same report result as /run, as a .pdf."""
-    import database
-    import report_pdf
+    from backend.db import database
+    from backend.services import report_pdf
     import tempfile
 
     _require_developer_or_viewer(user_id)
@@ -2489,7 +2490,7 @@ def download_manual(user_id: int, kind: str = "user"):
     kind='developer': the full Developer Manual — Super Admin only.
     kind='deployment': the UAT/production Deployment Guide — Super Admin only.
     """
-    import database
+    from backend.db import database
 
     who = database.get_username_and_role(user_id)
     if not who:
@@ -2618,7 +2619,7 @@ def retry_input_files(payload: RetryFilesModel):
     with the one-job-at-a-time guard). For Pending In SF / Deleted this
     produces a fresh, independent header once processed; the old row is
     left exactly as it was."""
-    import database
+    from backend.db import database
 
     status_u = (payload.status or "").strip().upper()
     if status_u not in _RETRY_STATUS_FOLDERS:
@@ -2660,7 +2661,7 @@ def upload_input(subpath: str = "", user_id: Optional[int] = None,
     Each saved file is logged as 'initiated' by the uploading user so the
     purchase tracker can attribute InitiatedBy once the file is processed."""
 
-    import database
+    from backend.db import database
 
     _require_not_viewer(user_id)
     folder = _input_subdir(subpath)
@@ -2859,7 +2860,7 @@ def list_backups():
     """List available model backups (newest first), plus the current live
     model so the UI can show it alongside the backups."""
     from datetime import datetime
-    from format_model import MODEL_FILE
+    from backend.reading.format_model import MODEL_FILE
 
     model = FormatModel()
     current = {"formats": len(model.formats), "modified": ""}
@@ -2901,7 +2902,7 @@ class MappingModel(BaseModel):
 @app.get("/api/mapping")
 def get_mapping():
     """Excel columns per sheet, available JSON fields, and saved mapping."""
-    import excel_export
+    from backend.services import excel_export
     return {
         "columns": excel_export.sheet_columns(),
         "fields": excel_export.available_fields(),
@@ -2911,7 +2912,7 @@ def get_mapping():
 
 @app.post("/api/mapping")
 def save_mapping(payload: MappingModel):
-    import excel_export
+    from backend.services import excel_export
     _require_not_viewer(payload.user_id)
     return {"mapping": excel_export.save_mapping(payload.mapping, payload.user_id)}
 
@@ -2928,8 +2929,8 @@ class FieldsModel(BaseModel):
 @app.get("/api/fields")
 def get_fields():
     """Effective columns per sheet, plus the original template columns."""
-    import excel_export
-    import template_store
+    from backend.services import excel_export
+    from backend.db import template_store
 
     columns = excel_export.sheet_columns()
     mapping = excel_export.load_mapping()
@@ -2963,7 +2964,7 @@ def get_fields():
 @app.post("/api/fields")
 def save_fields(payload: FieldsModel):
     """Save customized column lists {sheet: [columns]} (order matters)."""
-    import excel_export
+    from backend.services import excel_export
     _require_not_viewer(payload.user_id)
     return {"columns": excel_export.save_columns(payload.columns, payload.user_id)}
 
@@ -2992,8 +2993,8 @@ class TemplateKeyModel(BaseModel):
 
 @app.get("/api/templates")
 def get_templates():
-    import template_store
-    import excel_export
+    from backend.db import template_store
+    from backend.services import excel_export
 
     columns = excel_export.sheet_columns()
     mapping = excel_export.load_mapping()
@@ -3014,7 +3015,7 @@ def get_templates():
 
 @app.post("/api/templates")
 def save_template(payload: TemplateModel):
-    import template_store
+    from backend.db import template_store
     _require_not_viewer(payload.user_id)
     try:
         key, folder = template_store.save_template(
@@ -3029,7 +3030,7 @@ def save_template(payload: TemplateModel):
 
 @app.post("/api/templates/delete")
 def delete_template(payload: TemplateKeyModel):
-    import template_store
+    from backend.db import template_store
     _require_not_viewer(payload.user_id)
     try:
         return {"deleted": template_store.delete_template(payload.key, payload.user_id)}
@@ -3039,7 +3040,7 @@ def delete_template(payload: TemplateKeyModel):
 
 @app.post("/api/templates/activate")
 def activate_template(payload: TemplateKeyModel):
-    import template_store
+    from backend.db import template_store
     _require_not_viewer(payload.user_id)
     return {"activated": template_store.activate_template(payload.key, payload.user_id)}
 
@@ -3048,7 +3049,7 @@ def activate_template(payload: TemplateKeyModel):
 def template_history(key: str):
     """Who activated/deactivated this template and when - a query param
     (not a path segment) since a template key contains backslashes."""
-    import database
+    from backend.db import database
     try:
         return {"events": database.get_template_history(key)}
     except Exception as exc:  # noqa: BLE001
@@ -3121,7 +3122,7 @@ def _client_ip(request: Request):
 
 @app.post("/api/login")
 def api_login(payload: LoginModel, request: Request):
-    import database
+    from backend.db import database
     username = (payload.username or "").strip()
     # Slow password guessing: 10 attempts / 15 min per client + username.
     throttle_key = f"login:{_client_ip(request)}:{username.lower()}"
@@ -3147,7 +3148,7 @@ def api_login(payload: LoginModel, request: Request):
 def api_logout(request: Request):
     """Sign the caller out: stamp the logout time, mark them offline and make
     their token unusable."""
-    import database
+    from backend.db import database
     state = request.scope.get("state", {})
     database.record_logout(state.get("user_id"))
     if state.get("token"):
@@ -3162,8 +3163,8 @@ def api_forgot_password(payload: ForgotPasswordModel, request: Request):
     the account's registered address. Always returns the same generic
     response regardless of whether the account exists, so this endpoint
     can't be used to enumerate valid usernames/emails."""
-    import database
-    import mailer
+    from backend.db import database
+    from backend.services import mailer
 
     username = (payload.username or "").strip()
     email = (payload.email or "").strip()
@@ -3245,7 +3246,7 @@ def api_forgot_password(payload: ForgotPasswordModel, request: Request):
 def api_change_password(payload: ChangePasswordModel):
     """Change a user's own password (requires the current one) - used both
     for the forced first-login change and a normal self-service change."""
-    import database
+    from backend.db import database
     user = database.get_user_by_id(payload.user_id)
     if not user:
         raise HTTPException(status_code=404, detail="User not found.")
@@ -3310,7 +3311,7 @@ def _email_result(email_sent, email_error):
 
 @app.get("/api/users")
 def api_list_users():
-    import database
+    from backend.db import database
     try:
         return {
             "users": database.list_users(),
@@ -3325,7 +3326,7 @@ def api_user_login_history(target_user_id: int, user_id: Optional[int] = None):
     """One user's login/logout history - Super Admin only, same as the
     User Management screen's own History button."""
     _require_developer(user_id)
-    import database
+    from backend.db import database
     try:
         return {"events": database.get_user_login_history(target_user_id)}
     except Exception as exc:  # noqa: BLE001
@@ -3339,8 +3340,8 @@ def api_create_user(payload: UserCreateModel, request: Request):
     account is the one exception: it's set up directly by a Super Admin
     with a password of their choosing, no email required, and no welcome
     email sent (see the Viewer-specific rules noted inline below)."""
-    import database
-    import mailer
+    from backend.db import database
+    from backend.services import mailer
 
     _require_not_viewer(payload.created_by)
     name = (payload.username or "").strip()
@@ -3404,8 +3405,8 @@ def api_create_user(payload: UserCreateModel, request: Request):
 
 @app.post("/api/users/active")
 def api_set_user_active(payload: UserActiveModel, request: Request):
-    import database
-    import mailer
+    from backend.db import database
+    from backend.services import mailer
 
     _require_not_viewer(payload.modified_by)
     try:
@@ -3463,8 +3464,8 @@ def api_admin_reset_password(payload: UserResetPasswordModel, request: Request):
     (e.g. the User Management "Change Password" form); omitted, one is
     auto-generated (the per-row "Reset password" action). Either way the
     target must change it on next login, and it's emailed to them."""
-    import database
-    import mailer
+    from backend.db import database
+    from backend.services import mailer
 
     caller_role = database.get_user_role(payload.user_id)
     if not caller_role or not caller_role["active"] or caller_role["role"].lower() not in ("admin", "super admin"):
@@ -3541,7 +3542,7 @@ def api_admin_change_user_type(payload: UserChangeTypeModel):
     retarget a plain User/Accounts account - never themselves, another
     Admin, or a Super Admin - AND may only assign them another plain
     User/Accounts role (never promote anyone to Admin/Super Admin)."""
-    import database
+    from backend.db import database
 
     caller_role = database.get_user_role(payload.user_id)
     if not caller_role or not caller_role["active"] or caller_role["role"].lower() not in ("admin", "super admin"):
@@ -3589,8 +3590,8 @@ def api_admin_update_user(payload: UserUpdateModel, request: Request):
     change-type: a Super Admin may update anyone; an Admin only accounts that
     are not their own, another Admin's or a Super Admin's, and may not promote.
     The Employee Code is the login id and is never changed here."""
-    import database
-    import mailer
+    from backend.db import database
+    from backend.services import mailer
 
     caller_role = database.get_user_role(payload.user_id)
     if not caller_role or not caller_role["active"] or caller_role["role"].lower() not in ("admin", "super admin"):
@@ -3690,7 +3691,7 @@ class MailSettingsModel(BaseModel):
 
 @app.get("/api/mail-settings")
 def get_mail_settings_api(user_id: Optional[int] = None):
-    import database
+    from backend.db import database
     _require_developer(user_id)
     s = database.get_mail_settings()
     if not s:
@@ -3704,7 +3705,7 @@ def get_mail_settings_api(user_id: Optional[int] = None):
 
 @app.post("/api/mail-settings")
 def save_mail_settings_api(payload: MailSettingsModel):
-    import database
+    from backend.db import database
     import smtplib
 
     _require_developer(payload.user_id)
@@ -3745,7 +3746,7 @@ _ANNOUNCEMENT_IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".gif", ".webp")
 def api_active_announcements():
     """Announcements every logged-in user should currently see - no role
     gate, any authenticated session can call this."""
-    import database
+    from backend.db import database
     try:
         return {"announcements": database.get_active_announcements()}
     except Exception as exc:  # noqa: BLE001
@@ -3755,7 +3756,7 @@ def api_active_announcements():
 @app.get("/api/announcements")
 def api_list_announcements(user_id: Optional[int] = None):
     """All announcements, including expired/stopped (Super Admin management view)."""
-    import database
+    from backend.db import database
     _require_developer(user_id)
     try:
         return {"announcements": database.list_announcements()}
@@ -3778,7 +3779,7 @@ def api_create_announcement(
     QR code, whatever), and/or an optional video URL, all shown together
     in the notification banner every user sees until end_datetime passes
     or a Super Admin stops it early."""
-    import database
+    from backend.db import database
 
     # Multipart forms aren't inspected by the auth middleware - take the
     # acting user from the verified token instead of the client-sent field.
@@ -3822,7 +3823,7 @@ class AnnouncementStopModel(BaseModel):
 @app.post("/api/announcements/{announcement_id}/stop")
 def api_stop_announcement(announcement_id: int, payload: AnnouncementStopModel):
     """Stop/remove an announcement immediately (Super Admin only)."""
-    import database
+    from backend.db import database
     _require_developer(payload.user_id)
     try:
         n = database.stop_announcement(announcement_id, payload.user_id)

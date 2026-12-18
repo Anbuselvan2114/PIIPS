@@ -31,17 +31,17 @@ from concurrent.futures import FIRST_COMPLETED, CancelledError, ProcessPoolExecu
 from concurrent.futures.process import BrokenProcessPool
 from datetime import datetime, timedelta
 
-import extract_worker
-from ocr_engine import OCREngine
-from invoice_schema import (
+from backend.reading import extract_worker
+from backend.reading.ocr_engine import OCREngine
+from backend.reading.invoice_schema import (
     build_invoice_json, resolve_payment_terms, add_days_to_date, _normalize_date,
 )
-from format_model import FormatModel
-import template_store
-import service_api
-import proof
-import vendor_code
-import buyer_order
+from backend.reading.format_model import FormatModel
+from backend.db import template_store
+from backend.services import service_api
+from backend.reading import proof
+from backend.reading import vendor_code
+from backend.reading import buyer_order
 
 # On a scanned/OCR'd page, a missing PDF-sourced field is normally left as
 # DATA MISMATCH (see _save_batch_to_db) - far more likely this one
@@ -451,7 +451,7 @@ class JobManager:
             starter = ""
             if started_by:
                 try:
-                    import database
+                    from backend.db import database
                     info = database.get_username_and_role(started_by)
                     starter = (info or {}).get("username") or ""
                 except Exception:  # noqa: BLE001 - the name is cosmetic
@@ -613,9 +613,9 @@ class JobManager:
                     JobManager._batch_names_used.add(job.batch_name)
                 job.set_prep(20, "Preparing (loading already-processed invoices)")
                 try:
-                    import config_store
+                    from backend.db import config_store
                     if (config_store.load_config().get("db_connection") or "").strip():
-                        import database
+                        from backend.db import database
                         invoice_map = database.get_processed_invoices()
                         vendor_history = database.vendor_history()
                 except Exception:  # noqa: BLE001
@@ -635,7 +635,7 @@ class JobManager:
             # falls back to the one remaining global Configuration toggle
             # instead. Loaded once per run, not per file.
             try:
-                import config_store
+                from backend.db import config_store
                 allow_scanned_new_vendor = bool(
                     config_store.load_config().get("allow_scanned_pdfs_new_vendor")
                 )
@@ -1361,7 +1361,7 @@ class JobManager:
                             # keep clogging the INITIATED queue and get retried
                             # forever on every future run.
                             try:
-                                import config_store
+                                from backend.db import config_store
                                 moved_to = config_store.move_pdf_to_status(
                                     filename, "UNSUPPORTED", src_path=src_path
                                 )
@@ -1559,7 +1559,7 @@ class JobManager:
         "chunk_size", default 60.
         Sample: JobManager._chunk_size() -> 60"""
         try:
-            import config_store
+            from backend.db import config_store
             size = int(config_store.load_config().get("chunk_size") or JobManager.CHUNK_SIZE)
         except Exception:  # noqa: BLE001
             size = JobManager.CHUNK_SIZE
@@ -1582,7 +1582,7 @@ class JobManager:
         users' runs share it (see _fair_share).
         Sample: JobManager._configured_workers() -> 20"""
         try:
-            import config_store
+            from backend.db import config_store
             configured = config_store.load_config().get("parallel_workers")
         except Exception:  # noqa: BLE001
             configured = None
@@ -1612,7 +1612,7 @@ class JobManager:
         """GB of RAM PIIPS's readers may use: config "piips_memory_gb", else
         30% of the server's RAM. Sample: JobManager._memory_budget_gb() -> 4.7"""
         try:
-            import config_store
+            from backend.db import config_store
             configured = config_store.load_config().get("piips_memory_gb")
             if configured not in (None, ""):
                 return max(float(configured), JobManager.READER_MEMORY_GB)
@@ -1966,12 +1966,12 @@ class JobManager:
         of lumping everything into whichever batch name the run started
         with."""
         try:
-            import config_store
+            from backend.db import config_store
             if not (config_store.load_config().get("db_connection") or "").strip():
                 return
 
-            import excel_export
-            import database
+            from backend.services import excel_export
+            from backend.db import database
 
             # A run saves one template's batch at a time: only what was not
             # saved by an earlier call of this same run.
@@ -2211,7 +2211,7 @@ class JobManager:
                             # code or the PO added to it): the old copy is
                             # settled and must not stay listed under its
                             # old status.
-                            import config_store
+                            from backend.db import config_store
                             old_path = os.path.join(
                                 config_store.status_folder(old_status, create=True), old_file)
                             if os.path.isfile(old_path):
@@ -2235,10 +2235,10 @@ class JobManager:
         """Re-attempt Service First for records still pending in SF (from this
         or earlier runs); promote any whose part is now available."""
         try:
-            import config_store
+            from backend.db import config_store
             if not (config_store.load_config().get("db_connection") or "").strip():
                 return
-            import database
+            from backend.db import database
             result = database.resync_pending(batch_name=job.batch_name, user_id=job.started_by)
             if result.get("promoted"):
                 print(f"Re-synced {result['promoted']} pending record(s)")
@@ -2263,10 +2263,10 @@ class JobManager:
         a database row at all - a pure exception + file move (see the main
         loop's UNSUPPORTED handling above)."""
         try:
-            import config_store
+            from backend.db import config_store
             if not (config_store.load_config().get("db_connection") or "").strip():
                 return
-            import database
+            from backend.db import database
             filenames = database.expire_stale_unresolved()
             if filenames:
                 print(f"Expired {len(filenames)} stale record(s) to Manually Updated")
@@ -2304,8 +2304,8 @@ class JobManager:
         tracker status (a sibling of Input under the Folder Path), so files are
         organised by outcome (Ready to Load / pending in SF / ...)."""
         try:
-            import config_store
-            import database
+            from backend.db import config_store
+            from backend.db import database
             config_store.ensure_status_folders(database.STATUS_VALUES)
             for r in job.results:
                 if r.get("status") != "success" or not r.get("data") or r.get("_moved"):
@@ -2323,7 +2323,7 @@ class JobManager:
     @staticmethod
     def _unproven_fields(job, src_path, group_data, ocr_result, vendor_history):
         """Fields of a scanned file that could not be proven (see proof.py)."""
-        import config_store
+        from backend.db import config_store
         invoice_type = template_store.invoice_type_for_path(job.source_folder, src_path)
         # This location's own GST No. (the customer side), from its template.
         static = template_store.static_for_path(job.source_folder, src_path)[0] or {}
@@ -2358,10 +2358,10 @@ class JobManager:
         linked tracker row to recognise as reprocessable and would otherwise
         call the exact same file "already initiated" forever."""
         try:
-            import config_store
+            from backend.db import config_store
             if not (config_store.load_config().get("db_connection") or "").strip():
                 return
-            import database
+            from backend.db import database
             rels = [
                 r.get("rel") for r in job.results
                 if r.get("status") in ("unknown", "error") and r.get("rel")

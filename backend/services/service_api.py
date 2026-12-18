@@ -29,7 +29,7 @@ from datetime import datetime
 import requests
 from rapidfuzz import fuzz
 
-import config_store
+from backend.db import config_store
 
 
 # One reusable session for all backend calls.

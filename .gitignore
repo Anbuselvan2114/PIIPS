@@ -34,6 +34,8 @@ Thumbs.db
 .claude/
 
 # Local scratch/diagnostic scripts and their sample test data - never commit
+tools/
+logs/
 clean_db.py
 check_all_vendor.py
 check_full_sample_input.py

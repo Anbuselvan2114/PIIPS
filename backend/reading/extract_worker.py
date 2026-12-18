@@ -33,7 +33,7 @@ def extract_one(path, allow_scanned):
     global _engine
     try:
         if _engine is None:
-            from ocr_engine import OCREngine
+            from backend.reading.ocr_engine import OCREngine
             _engine = OCREngine()
 
         last = [-1]
@@ -56,7 +56,7 @@ def warm():
     Sample: warm() -> pid"""
     global _engine
     if _engine is None:
-        from ocr_engine import OCREngine
+        from backend.reading.ocr_engine import OCREngine
         _engine = OCREngine()
 
         def _load_ocr():

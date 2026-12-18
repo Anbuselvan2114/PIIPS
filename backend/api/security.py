@@ -35,7 +35,7 @@ import threading
 import time
 from urllib.parse import parse_qs
 
-import config_store
+from backend.db import config_store
 
 TOKEN_TTL_SECONDS = 12 * 60 * 60          # a working day; re-login afterwards
 
@@ -186,7 +186,7 @@ def _role_of(user_id):
     hit = _role_cache.get(user_id)
     if hit and hit[0] > now:
         return hit[1], hit[2]
-    import database
+    from backend.db import database
     info = database.get_user_role(user_id)
     role = ((info or {}).get("role") or "").strip().lower()
     active = bool(info and info.get("active"))
@@ -197,7 +197,7 @@ def _role_of(user_id):
 def _menus_for(role):
     now = time.time()
     if _menu_cache[0] < now:
-        import database
+        from backend.db import database
         _menu_cache[1] = {k.lower(): set(v) for k, v in database.get_role_menus().items()}
         _menu_cache[0] = now + _CACHE_SECONDS
     return _menu_cache[1].get(role, set())
@@ -288,7 +288,7 @@ class AuthMiddleware:
         if _now - _last_touch.get(uid, 0) > _TOUCH_SECONDS:
             _last_touch[uid] = _now
             try:
-                import database
+                from backend.db import database
                 database.touch_user(uid)
                 # Also close sessions that went quiet (browser closed), so a
                 # logout time is stored for them even though nobody signed out.

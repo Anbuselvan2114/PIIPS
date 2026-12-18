@@ -116,7 +116,7 @@ def due_time(schedule):
 
 def _waiting_files(input_dir, template_keys, job_manager):
     """Files in Input of these templates (all when empty) that no run has taken."""
-    import database
+    from backend.db import database
     taken = job_manager.claimed_paths() | job_manager.finished_paths()
     count = 0
     for root, _dirs, files in os.walk(input_dir):
@@ -135,8 +135,8 @@ def _waiting_files(input_dir, template_keys, job_manager):
 def run_schedule(schedule, job_manager, folders, now=None):
     """Start one run of `schedule` now (or record why not). Returns the
     result line. Sample: run_schedule(s, job_manager, folders) -> "Started: 12 files" """
-    import database
-    import template_store
+    from backend.db import database
+    from backend.db import template_store
     now = now or datetime.now()
     active = {k for k, v in template_store.load()["Static_Values"].items() if v.get("IsActive", True)}
     keys = [k for k in schedule.get("template_keys") or [] if k in active]
@@ -163,7 +163,7 @@ def run_schedule(schedule, job_manager, folders, now=None):
 
 def _finish_results(schedules, job_manager):
     """A schedule whose last run has ended gets its final result line."""
-    import database
+    from backend.db import database
     for s in schedules:
         if not s.get("last_job_id") or not str(s.get("last_result") or "").startswith("Running"):
             continue
@@ -181,7 +181,7 @@ def _finish_results(schedules, job_manager):
 
 def tick(job_manager, folders_fn, now=None):
     """One look at the timetable: start every schedule that is due."""
-    import database
+    from backend.db import database
     now = now or datetime.now()
     with _lock:
         schedules = database.list_schedules()
@@ -211,7 +211,7 @@ def start(job_manager, folders_fn):
         time.sleep(20)          # let the service finish starting first
         while True:
             try:
-                import config_store
+                from backend.db import config_store
                 if (config_store.load_config().get("db_connection") or "").strip():
                     tick(job_manager, folders_fn)
             except Exception:  # noqa: BLE001 - one bad look never stops the timetable

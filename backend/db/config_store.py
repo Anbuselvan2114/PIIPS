@@ -15,10 +15,11 @@ import time
 import traceback
 import xml.etree.ElementTree as ET
 
-import secret_store
+from backend.db import secret_store
 
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+from backend.paths import PROJECT_ROOT
+BASE_DIR = PROJECT_ROOT  # project top folder (config.json, format_model.json, frontend/)
 
 CONFIG_FILE = os.path.join(BASE_DIR, "config.json")
 

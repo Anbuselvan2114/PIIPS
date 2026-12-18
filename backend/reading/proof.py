@@ -50,7 +50,7 @@ def _numbers(text):
 
 
 def _dates(text):
-    import invoice_schema
+    from backend.reading import invoice_schema
     text = re.sub(r"(?i)(?<![a-z])ju[i1|](?![a-z])", "Jul", text)     # "8-JuI-26"
     return {d for d in (invoice_schema._normalize_date(m) for m in _DATE_RE.findall(text)) if d}
 
@@ -59,7 +59,7 @@ class _Page:
     """What both readings of the bill agree on."""
 
     def __init__(self, pages):
-        import ocr_engine
+        from backend.reading import ocr_engine
         self.key = ocr_engine.reading_key
         lines = _readings(pages)
         self.pairs = [(self.key(a), self.key(b)) for a, b in lines]
@@ -140,7 +140,7 @@ def vendor_invoice_no_shapes(gstin, format_name=None):
     global _VENDOR_SHAPES
     import json
     import os
-    from format_model import MODEL_FILE
+    from backend.reading.format_model import MODEL_FILE
     try:
         stamp = os.path.getmtime(MODEL_FILE)
         if _VENDOR_SHAPES is None or _VENDOR_SHAPES[0] != stamp:
@@ -173,7 +173,7 @@ def gstin_valid(code):
     code (1-2), a PAN (3-12: 5 letters, 4 digits, 1 letter), an entity
     number (13), "Z" (14) and the right check character (15).
     Sample: gstin_valid("33AABFI4973R1ZT") -> True; gstin_valid("33AABFI4073R1ZT") -> False"""
-    import anchor_extract
+    from backend.reading import anchor_extract
     code = str(code or "").strip().upper()
     m = _GSTIN_SHAPE_RE.match(code)
     return bool(m) and m.group(1) in _GSTIN_STATES and anchor_extract._gstin_checksum_ok(code)
@@ -283,7 +283,7 @@ def complete_gstin(read, known):
     (first two digits).
     Sample: complete_gstin("33AABFI4073R1ZT", "33AABFI4973R1ZT") -> "33AABFI4973R1ZT"
             complete_gstin("33AABFI4071R1ZT", "33AABFI4973R1ZT") -> "" """
-    import anchor_extract
+    from backend.reading import anchor_extract
     read = re.sub(r"[^A-Z0-9]", "", str(read or "").upper())
     known = str(known or "").upper()
     if len(read) != 15 or len(known) != 15 or read == known:
@@ -521,8 +521,8 @@ def complete_pin(read, address, earlier):
 def read_twice(code, pages):
     """True when both readings of one line, handwritten or printed, show this
     very code."""
-    import gl_code
-    from ocr_engine import reading_key
+    from backend.reading import gl_code
+    from backend.reading.ocr_engine import reading_key
 
     def shows(text):
         # A G/L code is digits only, so "403o1011" can only be 40301011.
@@ -537,7 +537,7 @@ def read_twice(code, pages):
 def unproven(data, pages, invoice_type="", history=None):
     """Names of the fields of one scanned invoice that could not be proven.
     Empty = every value taken from the scan is certain."""
-    import anchor_extract
+    from backend.reading import anchor_extract
     page = _Page(pages)
     bad = []
 
@@ -658,7 +658,7 @@ def unproven(data, pages, invoice_type="", history=None):
         check(label.replace("Address", "PIN Code"), pin_ok)
     # An English word of an address read with a look-alike digit ("FLO0R"):
     # spelled right after the check above, which compares the scan as read.
-    import english_words
+    from backend.reading import english_words
     for key in ("seller_address1", "seller_address2", "Pay_to_Address1", "Pay_to_Address2",
                 "buyer_address1", "buyer_address2", "consignee_address1", "consignee_address2"):
         if data.get(key):

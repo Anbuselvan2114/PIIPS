@@ -2,7 +2,7 @@ import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { invoicePdfUrl, getActiveAnnouncements, announcementImageUrl, getActiveJobs } from "./api";
 
-// PIIPS logo — a monogram "P" (source: logo/PIIPS-logo.svg) on an indigo-to-
+// PIIPS logo — a monogram "P" (source: assets/logo/PIIPS-logo.svg) on an indigo-to-
 // magenta gradient badge; the P's counter doubles as a precision-target dot,
 // with three ledger-line notches at the base. Gradient ids are suffixed with
 // useId() so multiple <Logo> instances on one page (e.g. collapsed + full

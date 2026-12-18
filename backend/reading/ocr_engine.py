@@ -26,8 +26,8 @@ try:
 except Exception:  # noqa: BLE001 - fall back to OCR-only if unavailable
     fitz = None
 
-import anchor_extract
-import config_store
+from backend.reading import anchor_extract
+from backend.db import config_store
 
 # Rasterisation DPI used for OCR; the text-layer fast path scales PDF point
 # coordinates (72 dpi) to the same pixel space so all downstream thresholds
@@ -892,7 +892,7 @@ _CODE_WORD_RE = re.compile(r"\w{6,40}")
 def _handwritten_codes(text):
     """Digit codes (6-40 long) in one handwritten line, look-alike letters
     read as digits. Sample: _handwritten_codes("Gcode8-A0301012") -> {"40301012"}"""
-    import gl_code
+    from backend.reading import gl_code
     out = set()
     for w in _CODE_WORD_RE.findall(str(text or "")):
         # "8A0301012": the caption's last stroke stuck on - dropped only when

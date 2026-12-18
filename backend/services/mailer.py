@@ -8,14 +8,15 @@ rest of this codebase's preference for no unnecessary dependencies.
 """
 
 import base64
+from backend.paths import PROJECT_ROOT
 import html
 import os
 import smtplib
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 
-import config_store
-import database
+from backend.db import config_store
+from backend.db import database
 
 
 class MailError(Exception):
@@ -31,7 +32,7 @@ def _load_logo_data_uri():
     renders as a broken-image placeholder. Embedding the bytes directly
     has no such dependency. Returns "" if the file isn't found (logo cell
     then falls back to the emoji)."""
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "frontend", "public", "icon-192.png")
+    path = os.path.join(PROJECT_ROOT, "frontend", "public", "icon-192.png")
     try:
         with open(path, "rb") as f:
             data = f.read()

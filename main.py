@@ -1,10 +1,10 @@
 """
-Uvicorn entrypoint for PIIPS.
+PIIPS start point. The service runs:  uvicorn main:app --host 127.0.0.1 --port 8000
 
-The FastAPI application lives in app.py. This module simply re-exports it
-so the app can be launched as either `uvicorn app:app` or `uvicorn main:app`.
+The web API itself is backend/api/app.py; this file only hands it to uvicorn,
+so the service command never changes when backend files move.
 """
 
-from app import app
+from backend.api.app import app
 
 __all__ = ["app"]

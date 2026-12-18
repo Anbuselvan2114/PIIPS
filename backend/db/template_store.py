@@ -23,10 +23,11 @@ shape used by the API and the processor is unchanged:
 
 import os
 
-import config_store
+from backend.db import config_store
 
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+from backend.paths import PROJECT_ROOT
+BASE_DIR = PROJECT_ROOT  # project top folder (config.json, format_model.json, frontend/)
 
 ENTITIES = ["PI", "PT", "PB"]
 
@@ -43,7 +44,7 @@ def load():
     this function does not filter it out. Returns an empty set if the
     database is unavailable."""
     try:
-        import database
+        from backend.db import database
         return {"Static_Values": database.get_templates_data()}
     except Exception:  # noqa: BLE001 - DB optional at read time
         return {"Static_Values": {}}
@@ -111,7 +112,7 @@ def save_template(entity, invoice_type, name, po_format, static, user_id=None, o
         old_parts = original_key.split("\\")
         if len(old_parts) < 3:
             raise ValueError(f"Can't resolve the current template's folder from key {original_key!r}.")
-        import database
+        from backend.db import database
         if database.template_folder_has_batches(old_parts[0], old_parts[1], "\\".join(old_parts[2:])):
             raise ValueError(
                 "Can't rename this template - it already has invoices/batches "
@@ -146,7 +147,7 @@ def save_template(entity, invoice_type, name, po_format, static, user_id=None, o
         for sheet in SHEETS
     }
 
-    import database
+    from backend.db import database
     try:
         database.save_template(entity, name, key, po_format or "", clean_static, user_id, invoice_type,
                                 old_template_key=original_key if is_rename else None,
@@ -232,7 +233,7 @@ def delete_template(key, user_id=None):
     produced hasn't reached Completed yet (see
     database.template_incomplete_batches) - raises ValueError listing
     them. Returns True if one was found."""
-    import database
+    from backend.db import database
     parts = key.split("\\")
     if len(parts) >= 3:
         incomplete = database.template_incomplete_batches(parts[0], parts[1], "\\".join(parts[2:]))
@@ -248,5 +249,5 @@ def delete_template(key, user_id=None):
 
 def activate_template(key, user_id=None):
     """Reactivate a soft-deleted template. Returns True if one was found."""
-    import database
+    from backend.db import database
     return database.activate_template(key, user_id)

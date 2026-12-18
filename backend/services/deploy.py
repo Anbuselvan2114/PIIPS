@@ -6,7 +6,7 @@ pulls/merges the right git branch, rebuilds the frontend, and copies the
 result into a LOCAL staging folder under PUBLISHED_ROOT (one subfolder per
 environment) - it does NOT touch any remote server or restart any service.
 Moving a staged build onto the actual UAT/Live server, and restarting it
-there, is a manual step for now (see Deploy_To_Network.txt for that
+there, is a manual step for now (see docs/Deploy_To_Network.txt for that
 runbook) - this used to also do that part automatically over the target's
 admin share, but that requires the PIIPS_Backend service account to be a
 local admin on the target machine, which isn't set up everywhere yet.
@@ -33,7 +33,8 @@ real releases start landing on 'live'.
 import os
 import subprocess
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+from backend.paths import PROJECT_ROOT
+BASE_DIR = PROJECT_ROOT  # project top folder (config.json, format_model.json, frontend/)
 DEFAULT_PUBLISHED_ROOT = r"D:\WorkSpace\Projects\Python\PIIPS_Published"
 
 BRANCH_FOR_ENV = {"uat": "Development", "live": "uat"}
@@ -41,12 +42,12 @@ BRANCH_FOR_ENV = {"uat": "Development", "live": "uat"}
 _ROBOCOPY_XD = [
     ".git", ".claude", "venv", ".venv", "__pycache__", "node_modules",
     "logs", "output", "New_Format", "model_backups", "old",
-    "sample_input", "manuals", "announcement_media",
+    "sample_input", "manuals", "announcement_media", "tools",
 ]
 # format_model.json holds each environment's own trained-format knowledge
 # (learned from THAT environment's own real invoices) - same category of
 # per-environment data as config.json just above, and excluded for the
-# same reason: staging it here means Deploy_To_Network.txt's day-to-day
+# same reason: staging it here means docs/Deploy_To_Network.txt's day-to-day
 # /MIR sync (see PART 1b there) would overwrite the target server's real
 # trained formats with whatever this dev machine happens to have learned
 # locally.

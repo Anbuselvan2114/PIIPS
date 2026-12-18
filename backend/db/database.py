@@ -16,8 +16,8 @@ import string
 
 import pyodbc
 
-import config_store
-import secret_store
+from backend.db import config_store
+from backend.db import secret_store
 
 
 ODBC_DRIVER = "ODBC Driver 17 for SQL Server"
@@ -366,9 +366,9 @@ def resync_pending(batch_name=None, user_id=None):
     if not targets:
         return {"promoted": 0, "errors": []}
 
-    import service_api
-    import excel_export
-    import template_store
+    from backend.services import service_api
+    from backend.services import excel_export
+    from backend.db import template_store
 
     output_folder = (config_store.folders(create=False) or {}).get("output", "")
 
@@ -486,9 +486,9 @@ def apply_manual_buyer_order(header_id, order_no, user_id=None):
         return None
     json_path, file_name = row[0], row[1]
 
-    import service_api
-    import excel_export
-    import template_store
+    from backend.services import service_api
+    from backend.services import excel_export
+    from backend.db import template_store
 
     data = None
     if json_path and os.path.isfile(json_path):
@@ -609,8 +609,8 @@ def apply_manual_vendor_code(header_id, vendor_code, user_id=None):
     # runs after a normal processing pass) rather than assuming complete,
     # so a still-incomplete invoice is correctly re-parked at DATA MISMATCH
     # instead of wrongly promoted straight to READY TO LOAD.
-    import excel_export
-    import template_store
+    from backend.services import excel_export
+    from backend.db import template_store
     output_folder = (config_store.folders(create=False) or {}).get("output", "")
     static, _ = template_store.static_for_path(output_folder, json_path)
     data["_static"] = static
@@ -1640,7 +1640,7 @@ def _po_number_formats_for_headers(cur, header_ids):
         relpath_by_filename.setdefault(fname, relpath)
     if not relpath_by_filename:
         return {}
-    import template_store
+    from backend.db import template_store
     current_templates = get_templates_data()
     result = {}
     for header_id, fname in filename_by_header.items():
@@ -2421,9 +2421,9 @@ def _invoice_list(where_sql, params):
                     [p["text"] for p in problems.get(o["header_id"], [])]
                     + ([sf_problem] if sf_problem else [])) \
                     or "A required value is missing - open Fields to see which."
-        import config_store
-        import proof
-        from vendor_code import MISSING_REASON
+        from backend.db import config_store
+        from backend.reading import proof
+        from backend.reading.vendor_code import MISSING_REASON
         unsupported = [o for o in out if o["status"] == "UNSUPPORTED" and not o["vendor_code"].strip()]
         kept = config_store.unsupported_reasons() if unsupported else {}
         for o in unsupported:
@@ -3105,8 +3105,8 @@ def revalidate_data_mismatch_header(header_id, user_id=None):
     if not json_path or not os.path.isfile(json_path):
         return None
 
-    import service_api
-    import template_store
+    from backend.services import service_api
+    from backend.db import template_store
     with open(json_path, "r", encoding="utf-8") as fp:
         data = json.load(fp)
     verdict = service_api.enrich_invoice(data)
@@ -3189,12 +3189,12 @@ def reextract_and_fix_description(candidate, ocr=None, output_folder=None):
     missing, or the item count changed with nothing else to fix either),
     else {"header_id", "file_name", "lines_changed", "new_status"}.
     Sample: reextract_and_fix_description(data_mismatch_headers()[0])"""
-    import config_store
-    import excel_export
-    import service_api
-    import template_store
-    from ocr_engine import OCREngine
-    from invoice_schema import build_invoice_json
+    from backend.db import config_store
+    from backend.services import excel_export
+    from backend.services import service_api
+    from backend.db import template_store
+    from backend.reading.ocr_engine import OCREngine
+    from backend.reading.invoice_schema import build_invoice_json
 
     header_id, fname, json_path = candidate["header_id"], candidate["file_name"], candidate["source_json"]
     invoice_type = candidate["invoice_type"]
@@ -3306,8 +3306,8 @@ def revalidate_all_data_mismatch(user_id=None):
     status actually changed.
     Sample: revalidate_all_data_mismatch(7)"""
     import traceback
-    from ocr_engine import OCREngine
-    import config_store
+    from backend.reading.ocr_engine import OCREngine
+    from backend.db import config_store
 
     candidates = data_mismatch_headers(("DATA MISMATCH", "PENDING IN SF"))
     moved = []
@@ -3351,7 +3351,7 @@ def revalidate_header_after_description_fix(header_id, data, verdict, user_id=No
     any), and updates the tracker's StatusID / IsActive via
     usp_ReplaceReservation, exactly like a Buyer Order No correction does.
     Sample: revalidate_header_after_description_fix(7378, data, {"status": "READY TO LOAD", "is_active": True}, 7, "PART")"""
-    import excel_export
+    from backend.services import excel_export
     _sync_resolved_fields(header_id, data, invoice_type=invoice_type)
 
     grouped = excel_export.build_rows_grouped([data])
@@ -3433,7 +3433,7 @@ def get_invoice_details(header_id):
     this header is SERVICE or EXPENSES. Deliberately carries no who/when - that's
     what History (get_audit) already shows.
     Sample: get_invoice_details(29)"""
-    import excel_export
+    from backend.services import excel_export
 
     ensure_menu_schema()
     conn = get_connection()
@@ -3503,7 +3503,7 @@ def get_invoice_field_check(header_id):
     'DATA MISMATCH' drill-down (exactly which field(s) are missing and
     what's currently in them).
     Sample: get_invoice_field_check(29)"""
-    import excel_export
+    from backend.services import excel_export
 
     ensure_menu_schema()
     conn = get_connection()
@@ -3955,7 +3955,7 @@ def get_invoice_field_check(header_id):
                 result["problems"].append("No value for: " + ", ".join(missing_names) + ".")
         # Warnings only: never change a value or the status (a PIN is saved
         # exactly as printed, even when the vendor printed it wrong).
-        import pin_code
+        from backend.reading import pin_code
         pin_cols = _existing_cols(cur, "tbl_Purchase_Header", [
             "Buy-from Post Code", "Pay-to Post Code", "Ship-to Post Code", "Vendor GST Reg. No."])
         pin_values = {}
@@ -3969,7 +3969,7 @@ def get_invoice_field_check(header_id):
         # The invoice No. of an original PDF is its own printed text: a
         # number outside the vendor's usual shapes is only flagged (the
         # vendor may have changed its numbering).
-        import proof
+        from backend.reading import proof
         if proof.invoice_no_off_pattern(
                 {"seller_gstin": pin_values.get("Vendor GST Reg. No."),
                  "invoice_no": header_values.get("InvoiceNo") or header_values.get("Vendor Invoice No.")}):
@@ -4011,7 +4011,7 @@ def _sync_resolved_fields(header_id, data, invoice_type=None, mapping=None):
     already fully rebuilds it via usp_ReplaceReservation instead of
     patching it column by column.
     Sample: _sync_resolved_fields(42, data, invoice_type="PART")"""
-    import excel_export
+    from backend.services import excel_export
     mapping = mapping if mapping is not None else excel_export.load_mapping()
     grouped = excel_export.build_rows_grouped([data])
     group = grouped["groups"][0] if grouped["groups"] else {"header": {}, "lines": []}
@@ -6870,7 +6870,7 @@ def ensure_full_schema():
     # The invoice tables with every configured column, so a fresh/repaired
     # database has them before the first batch is saved.
     try:
-        import excel_export
+        from backend.services import excel_export
         cols = excel_export.sheet_columns()
         conn = get_connection()
         try:
@@ -7267,7 +7267,7 @@ def _move_deleted_files(filenames, batch_name=None):
     file's failure is logged and skipped, never raised, so it can't turn a
     successful delete into a half-applied one."""
     import traceback
-    import config_store
+    from backend.db import config_store
     for fn in filenames or []:
         try:
             dest = config_store.move_pdf_to_status(fn, "DELETED")
@@ -7386,7 +7386,7 @@ def migrate_template_invoice_type():
     caller.
     Sample: migrate_template_invoice_type()"""
     import shutil
-    import config_store
+    from backend.db import config_store
 
     ensure_menu_schema()
     conn = get_connection()
@@ -8514,7 +8514,7 @@ def log_processed_batch(batch_name, started_by, started_at):
                 log_event("PROCESSED", user_id=started_by, at=started_at, to_status=status,
                           detail=f"Processed as {itype or 'invoice'}; status {status}", **common)
                 if (po or "").strip():
-                    import buyer_order
+                    from backend.reading import buyer_order
                     whence = ("typed from the file name"
                               if buyer_order.po_from_filename(fname)[0] == po.strip()
                               else "read automatically from the PDF")

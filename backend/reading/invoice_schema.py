@@ -15,10 +15,10 @@ import os
 import re
 from datetime import date, datetime, timedelta
 
-import buyer_order
-import gl_code as gl_code_lib
-import telecom_statement
-import vendor_code as vendor_code_lib
+from backend.reading import buyer_order
+from backend.reading import gl_code as gl_code_lib
+from backend.reading import telecom_statement
+from backend.reading import vendor_code as vendor_code_lib
 
 
 # ---------------------------------------------------------------------------
@@ -1841,7 +1841,7 @@ def build_invoice_json(result, pdf_path=""):
     # (the vendor's "06AAMCD0910DIZ6" - letter I as the registration number):
     # corrected position by position, only when that makes it a valid GST
     # No., and shown to the user (see proof.fix_gstin_shape).
-    import proof
+    from backend.reading import proof
     gstin_notes = []
     def _fix_gst(value, who):
         fixed = proof.fix_gstin_shape(value)

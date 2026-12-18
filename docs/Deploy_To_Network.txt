@@ -144,7 +144,7 @@ venv\Scripts\pip install --no-deps -r requirements.txt
 venv\Scripts\python.exe --version
 
 # Verify the app imports cleanly before continuing:
-venv\Scripts\python.exe -c "import app; print('OK')"
+venv\Scripts\python.exe -c "import main; print('OK')"
 
 ------------------------------------------------------------------
 2.2 Build the frontend (skip if you copied a pre-built frontend/dist)
