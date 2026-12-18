@@ -1702,6 +1702,9 @@ def part_description_update_save(payload: PartDescriptionSaveModel, request: Req
             try:
                 res = database.revalidate_data_mismatch_header(header_id, user_id)
                 if res:
+                    # The PDF follows its new status folder, like every
+                    # other status change (stays put if already there).
+                    config_store.move_pdf_to_status(res["file_name"], res["new_status"])
                     moved.append({"header_id": header_id, **res})
             except Exception:  # noqa: BLE001
                 import traceback
@@ -1726,9 +1729,16 @@ def part_description_revalidate_all(payload: RevalidateAllModel):
     from backend.db import database
     _require_not_viewer(payload.user_id)
     try:
-        return database.revalidate_all_data_mismatch(payload.user_id)
+        result = database.revalidate_all_data_mismatch(payload.user_id)
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=500, detail=f"Database error: {exc}")
+    # Each invoice whose status changed takes its PDF to the new status folder.
+    for m in result.get("moved", []):
+        try:
+            config_store.move_pdf_to_status(m["file_name"], m["new_status"])
+        except Exception:  # noqa: BLE001 - a file move never fails the recheck
+            traceback.print_exc()
+    return result
 
 
 class BuyerOrderModel(BaseModel):
