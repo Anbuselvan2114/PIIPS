@@ -142,6 +142,28 @@ a { color: var(--primary); text-decoration: none; }
 .brand-name { font-size: 18px; font-weight: 800; color: #fff; letter-spacing: .02em; }
 .brand-sub { font-size: 11px; color: var(--sidebar-muted); margin-top: 2px; }
 
+/* A scheduled run is going: the Scheduler menu button fills from the left
+   like a progress bar (--pct), with a light flash moving left to right. */
+.nav-item.nav-progress { position: relative; overflow: hidden; }
+.nav-item.nav-progress > * { position: relative; z-index: 1; }
+.nav-item.nav-progress::before {
+  content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: var(--pct, 0%);
+  background: rgba(34, 197, 94, .35); transition: width .6s ease; pointer-events: none;
+}
+.nav-item.nav-progress::after {
+  content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 40%;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent, rgba(255,255,255,.22), transparent);
+  animation: nav-progress-sweep 1.8s ease-in-out infinite;
+}
+@keyframes nav-progress-sweep {
+  0%   { transform: translateX(-100%); }
+  100% { transform: translateX(260%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .nav-item.nav-progress::after { animation-duration: 5s; }
+}
+
 /* collapsed (icon-only) rail */
 .sidebar.collapsed { width: 68px; padding: 16px 10px; }
 .sidebar.collapsed .brand { justify-content: center; padding: 8px 0 16px; }

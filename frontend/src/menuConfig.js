@@ -45,7 +45,7 @@ export const MENU = [
 // restriction doesn't already cover server-side). "vendorcode" (NAV Vendor
 // Code Entry) also stays invisible for every role regardless, Viewer
 // included - see HIDDEN_MENU_KEYS below.
-// "scheduler" is fixed to Super Admin + Admin (App.jsx/app.py), never grantable.
+// "scheduler" is shown to everyone (changes: Super Admin + Admin only), never grantable.
 export const ROLE_MENU_EXCLUDED_KEYS = ["rolemenus", "reports", "vendorcode", "completedinvoices", "scheduler"];
 
 // Menu keys hidden from the sidebar via CSS (App.jsx applies "nav-item-

@@ -468,8 +468,13 @@ export function SegmentedProgress({ total, done, segments, kinds, syncStep = fal
 // goes (each template in its own soft colour, with a gentle moving glow),
 // and a small label says how far it is. Each user sees their own run; a
 // Super Admin sees every user's (one strip each).
-export function HeaderProgress({ user }) {
+export function HeaderProgress({ user, onScheduledChange }) {
   const [jobs, setJobs] = useState([]);
+  // Tell the app shell how far a scheduled run has got (null = none going),
+  // so the Scheduler menu button can fill like a progress bar.
+  const sched = jobs.find((j) => j.scheduled);
+  const scheduledPct = sched ? Math.max(0, Math.min(100, Number(runPercent(sched)) || 0)) : null;
+  useEffect(() => { onScheduledChange?.(scheduledPct); }, [scheduledPct, onScheduledChange]);
   useEffect(() => {
     let stop = false;
     let timer = null;
@@ -486,7 +491,9 @@ export function HeaderProgress({ user }) {
     tick();
     return () => { stop = true; clearTimeout(timer); };
   }, [user?.user_id]);
-  if (!jobs.length) return null;
+  // A scheduled run shows only on the Scheduler menu button, not in the top bar.
+  const shown = jobs.filter((j) => !j.scheduled);
+  if (!shown.length) return null;
   const label = (job) => {
     const files = job.file_total ?? job.total;
     const mine = job.started_by === user?.user_id;
@@ -503,7 +510,7 @@ export function HeaderProgress({ user }) {
   return (
     <>
       <div className="header-progress-labels">
-        {jobs.map((job) => (
+        {shown.map((job) => (
           <span key={job.job_id} className="header-progress-label"
                 title={`${job.started_by_name ? `Started by ${job.started_by_name} · ` : ""}${job.stage || "working"}`}>
             <span className="header-progress-dot" />{label(job)}
@@ -516,7 +523,7 @@ export function HeaderProgress({ user }) {
         ))}
       </div>
       <div className="header-progress-strips">
-        {jobs.map((job) => {
+        {shown.map((job) => {
           // One continuous strip: the run's overall progress, shading
           // smoothly through its templates' colours.
           const count = (job.templates || []).length;

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { downloadXlsx } from "./xlsx";
 import {
-  startProcessing, getStatus, getResult, getActiveJob, getActiveTemplates, getInputWaiting,
+  startProcessing, getStatus, getResult, getActiveJob, getActiveJobs, getActiveTemplates, getInputWaiting,
   getBatches, downloadBatchFile, exportBatchFile, getBatchHistory, getStatusCounts,
   getInvoicesByStatus, getInvoicesByBatch, setInvoiceExcluded,
   getInvoiceFieldCheck, markAsNewTemplate, revertNewTemplate,
@@ -99,6 +99,9 @@ const ReuploadNote = () => (
   </p>
 );
 
+// Both Dashboard graphs are drawn this size (px), keys beside them, to keep the cards short.
+const PIE_SIZE = 130;
+
 function StatusPie({ data, onSlice }) {
   data = data.filter((d) => (d.count || 0) > 0);   // pie shows only non-empty slices
   const total = data.reduce((s, d) => s + (d.count || 0), 0);
@@ -120,9 +123,9 @@ function StatusPie({ data, onSlice }) {
   const single = slices.length === 1;
 
   return (
-    <div>
-      <svg width="100%" height="200" viewBox="0 0 200 200"
-           role="img" aria-label="Purchase headers by status" style={{ display: "block" }}>
+    <div style={{ display: "flex", alignItems: "center", gap: 14 }} title="Click a status to see its invoices.">
+      <svg width={PIE_SIZE} height={PIE_SIZE} viewBox="0 0 200 200"
+           role="img" aria-label="Purchase headers by status" style={{ display: "block", flex: "0 0 auto" }}>
         {single ? (
           <circle cx={cx} cy={cy} r={r} fill={slices[0].color} style={{ cursor: "pointer" }}
                   onClick={() => onSlice(slices[0].d)}>
@@ -136,10 +139,10 @@ function StatusPie({ data, onSlice }) {
           </path>
         ))}
       </svg>
-      <div style={{ marginTop: 12 }}>
+      <div style={{ flex: 1, minWidth: 0, maxHeight: PIE_SIZE, overflowY: "auto", paddingRight: 4, fontSize: 13 }}>
         {slices.map((s, i) => (
           <div key={i} onClick={() => onSlice(s.d)}
-               style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6, cursor: "pointer" }}>
+               style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 3, cursor: "pointer" }}>
             <span style={{ width: 12, height: 12, borderRadius: 3, background: s.color,
                            display: "inline-block", flex: "0 0 auto" }} />
             <span style={{ flex: 1 }}>{s.d.status}</span>
@@ -148,7 +151,6 @@ function StatusPie({ data, onSlice }) {
           </div>
         ))}
       </div>
-      <p className="hint" style={{ margin: "8px 0 0" }}>Click a status to see its invoices.</p>
     </div>
   );
 }
@@ -193,9 +195,9 @@ function WaitingByTemplate({ fast = false, only = [], userId, children }) {
     const tick = async () => {
       try { const r = await getInputWaiting(userId); if (!stop) setRows(r.templates || []); }
       catch { /* server busy - keep the last view */ }
-      // While a run goes the donut refreshes every 30 s; with no run it is
-      // read once and the user refreshes the page by hand.
-      if (!stop && fast) timer = setTimeout(tick, 30000);
+      // While a run goes the donut refreshes every 15 s; with no run it is
+      // read once (and again when a run ends) or refreshed by hand.
+      if (!stop && fast) timer = setTimeout(tick, 15000);
     };
     tick();
     return () => { stop = true; clearTimeout(timer); };
@@ -223,7 +225,7 @@ function WaitingByTemplate({ fast = false, only = [], userId, children }) {
 
   return (
     <div className="card" style={{ margin: 0, height: "100%", boxSizing: "border-box" }}>
-      <div className="card-title-row" style={{ marginTop: 6 }}>
+      <div className="card-title-row" style={{ marginBottom: 8 }}>
         <h3>Pending Files{only.length ? " · selected templates" : ""}</h3>
         <span className="badge badge-success" style={{ marginLeft: 8 }}>{total} total</span>
         <div style={{ flex: 1 }} />
@@ -233,7 +235,7 @@ function WaitingByTemplate({ fast = false, only = [], userId, children }) {
         : !total ? <div className="empty">{only.length ? "No files waiting for the selected templates." : "No files waiting in the Input folder."}</div>
         : (
           <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
-            <svg width="200" height="200" viewBox="0 0 200 200" role="img"
+            <svg width={PIE_SIZE} height={PIE_SIZE} viewBox="0 0 200 200" role="img"
                  aria-label="Pending files by template" style={{ display: "block", flex: "0 0 auto" }}>
               <g transform={`rotate(-90 ${cx} ${cy})`}>
                 {arcs.map((a) => (
@@ -251,9 +253,9 @@ function WaitingByTemplate({ fast = false, only = [], userId, children }) {
                     opacity=".7">files</text>
             </svg>
             {/* Only the key scrolls when there are many templates; the donut stays put. */}
-            <div style={{ flex: 1, minWidth: 0, maxHeight: 200, overflowY: "auto", paddingRight: 4 }}>
+            <div style={{ flex: 1, minWidth: 0, maxHeight: PIE_SIZE, overflowY: "auto", paddingRight: 4, fontSize: 13 }}>
               {data.map((d) => (
-                <div key={d.template} style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
+                <div key={d.template} style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 3 }}>
                   <span style={{ width: 12, height: 12, borderRadius: 3, background: colour(d),
                                  display: "inline-block", flex: "0 0 auto" }} />
                   <span style={{ flex: 1, minWidth: 0 }}>
@@ -370,14 +372,40 @@ export default function Dashboard({ user }) {
     getStatusCounts(chosenRef.current, user?.user_id).then((r) => setStatusCounts(r.counts || [])).catch(() => {});
   // A new template choice redraws every graph at once.
   useEffect(() => { loadStatusCounts(); loadBatches(); }, [JSON.stringify(chosenTemplates)]); // eslint-disable-line react-hooks/exhaustive-deps
-  // While a run goes, the status graphs refresh every 30 s; with no run
+  // A run this screen isn't following itself - a scheduled run, or (for a
+  // Super Admin) another user's - is going in the background. The graphs
+  // refresh while it goes and once more, with the Batches card, when it ends.
+  const [bgRunning, setBgRunning] = useState(false);
+  useEffect(() => {
+    let stop = false;
+    let timer = null;
+    const tick = async () => {
+      try {
+        const r = await getActiveJobs(user?.user_id);
+        const busy = (r.jobs || []).some((j) => (j.status === "running" || j.status === "pending")
+                                                && j.job_id !== polledRef.current);
+        if (!stop) setBgRunning(busy);
+      } catch { /* server busy - try again next tick */ }
+      if (!stop) timer = setTimeout(tick, 3000);
+    };
+    tick();
+    return () => { stop = true; clearTimeout(timer); };
+  }, [user?.user_id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const bgWasRunning = useRef(false);
+  useEffect(() => {
+    if (bgWasRunning.current && !bgRunning) { loadBatches(); loadStatusCounts(); }
+    bgWasRunning.current = bgRunning;
+  }, [bgRunning]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // While any run goes, the status graphs refresh every 15 s; with no run
   // nothing refreshes by itself. The Batches and Run results cards stay as
   // they are until the run has finished.
+  const anyRunning = running || bgRunning;
   useEffect(() => {
-    if (!running) return undefined;
-    const t = setInterval(() => { loadStatusCounts(); }, 30000);
+    if (!anyRunning) return undefined;
+    const t = setInterval(() => { loadStatusCounts(); }, 15000);
     return () => clearInterval(t);
-  }, [running]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [anyRunning]); // eslint-disable-line react-hooks/exhaustive-deps
   const statusTotal = statusCounts.reduce((s, d) => s + (d.count || 0), 0);
 
   useEffect(() => {
@@ -965,9 +993,9 @@ export default function Dashboard({ user }) {
         <div style={{ flex: "1 1 560px", minWidth: 0, display: "flex", flexDirection: "column", gap: 10 }}>
           {/* The two graphs side by side, same height, graphs level. */}
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, alignItems: "stretch" }}>
-            <WaitingByTemplate fast={running} only={chosenTemplates} userId={user?.user_id} />
+            <WaitingByTemplate fast={anyRunning} only={chosenTemplates} userId={user?.user_id} />
             <div className="card" style={{ margin: 0, height: "100%", boxSizing: "border-box" }}>
-              <div className="card-title-row">
+              <div className="card-title-row" style={{ marginBottom: 8 }}>
                 <h3>Invoices by status{chosenTemplates.length ? " · selected templates" : ""}</h3>
                 <span className="badge badge-success" style={{ marginLeft: 8 }}>
                   {statusTotal} total

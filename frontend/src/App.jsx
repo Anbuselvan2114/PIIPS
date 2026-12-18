@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { Logo, AnnouncementBell, HeaderProgress } from "./components";
+import { Logo, AnnouncementBell, HeaderProgress, fmtPct } from "./components";
 import Dashboard from "./Dashboard";
 import Configuration from "./Configuration";
 import DatabaseConfig from "./DatabaseConfig";
@@ -109,6 +109,9 @@ export default function App() {
   const [authView, setAuthView] = useState("login");
   const [page, setPage] = useState("dashboard");
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem("piips_collapsed") === "1");
+  // How far a scheduled run has got (null = none going): the Scheduler menu
+  // button fills like a progress bar, with a flash moving left to right.
+  const [scheduledPct, setScheduledPct] = useState(null);
   const [theme, setTheme] = useState(() => localStorage.getItem("piips_theme") || "standard");
   // null = still checking. Logging in needs a working DB, so a fresh
   // deploy with an empty/missing config.json would otherwise strand
@@ -276,8 +279,9 @@ export default function App() {
   const allowed = ["super admin", "developer"].includes(roleKey)
     ? MENU.map(([k]) => k)
     : (roleMenus[roleKey] || DEFAULT_ROLE_MENUS.user)
-        // The Scheduler is always Super Admin + Admin only (app.py enforces it too).
-        .concat(roleKey === "admin" ? ["scheduler"] : []);
+        // Every user sees the Scheduler; only Super Admin + Admin can change it
+        // (Scheduler.jsx hides the buttons, app.py enforces it).
+        .concat(["scheduler"]);
   const menu = MENU.filter(([k]) => allowed.includes(k));
   const activePage = allowed.includes(page) ? page : menu[0][0];
   const Active = PAGES[activePage];
@@ -312,9 +316,13 @@ export default function App() {
           <div key={g.name}>
             <div className="nav-group-label">{g.name}</div>
             {g.items.map(([k, label, ico]) => (
-              <div key={k} title={label}
+              <div key={k}
+                   title={k === "scheduler" && scheduledPct != null
+                     ? `${label} - scheduled run ${fmtPct(scheduledPct)}% done` : label}
                    className={`nav-item${activePage === k ? " active" : ""}${
-                     HIDDEN_MENU_KEYS.includes(k) ? " nav-item-hidden" : ""}`}
+                     HIDDEN_MENU_KEYS.includes(k) ? " nav-item-hidden" : ""}${
+                     k === "scheduler" && scheduledPct != null ? " nav-progress" : ""}`}
+                   style={k === "scheduler" && scheduledPct != null ? { "--pct": `${scheduledPct}%` } : undefined}
                    onClick={() => setPage(k)}>
                 <span className="ico"><MenuIcon k={k} fallback={ico} /></span><span className="nav-label">{label}</span>
               </div>
@@ -342,7 +350,7 @@ export default function App() {
           <button className="toggle" onClick={toggleCollapsed} title={collapsed ? "Expand menu" : "Collapse menu"}>☰</button>
           <h1>{title}</h1>
           <div style={{ flex: 1 }} />
-          <HeaderProgress user={user} />
+          <HeaderProgress user={user} onScheduledChange={setScheduledPct} />
           <AnnouncementBell />
           <label className="theme-select" title="Theme">
             <span className="ico">🎨</span>

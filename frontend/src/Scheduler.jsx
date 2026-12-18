@@ -4,9 +4,10 @@ import {
 } from "./api";
 import { DataTable, confirmDialog } from "./components";
 
-// Scheduler menu (Super Admin / Admin): timed background processing runs.
-// A schedule processes every user's files waiting in its templates; its
-// progress is shown only to Super Admin/Admin, the batch it saves to everyone.
+// Scheduler menu: timed background processing runs. Every user sees the
+// schedules (read only); only Super Admin / Admin can add, change, switch,
+// run or delete them. A schedule processes every user's files waiting in its
+// templates; its progress fills the Scheduler menu button for everyone.
 
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const EMPTY = {
@@ -31,10 +32,11 @@ export default function Scheduler({ user }) {
   const [form, setForm] = useState(null);           // null = list only
   const [message, setMessage] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [canEdit, setCanEdit] = useState(false);   // Super Admin / Admin (from the server)
 
   const refresh = () =>
     getSchedules(user?.user_id)
-      .then((r) => setItems(r.schedules || []))
+      .then((r) => { setItems(r.schedules || []); setCanEdit(!!r.can_edit); })
       .catch((e) => setMessage({ ok: false, text: e.message }));
 
   useEffect(() => {
@@ -77,6 +79,7 @@ export default function Scheduler({ user }) {
     { key: "last_run_at", label: "Last run", render: (s) => nice(s.last_run_at) },
     { key: "last_result", label: "Last result", render: (s) => s.last_result || "—" },
     { key: "created_by_name", label: "Created by" },
+  ].concat(!canEdit ? [] : [
     { key: "_actions", label: "Actions", sortable: false, render: (s) => (
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                 <button className="btn btn-subtle btn-sm" onClick={() => setForm({ ...EMPTY, ...s })}>Edit</button>
@@ -95,13 +98,13 @@ export default function Scheduler({ user }) {
                         }}>Delete</button>
               </div>
             ) },
-  ];
+  ]);
 
   return (
     <div className="page">
       {message && <div className={`alert ${message.ok ? "alert-success" : "alert-danger"}`}>{message.text}</div>}
 
-      {form ? (
+      {form && canEdit ? (
         <div className="card">
           <h3>{form.id ? "Edit schedule" : "New schedule"}</h3>
           <div className="form-grid" style={{ display: "grid", gap: 12, maxWidth: 720 }}>
@@ -202,18 +205,20 @@ export default function Scheduler({ user }) {
         <div className="card">
           <div className="card-title-row">
             <h3>Schedules</h3><div style={{ flex: 1 }} />
-            <button className="btn btn-primary btn-sm" onClick={() => setForm({ ...EMPTY })}>+ New schedule</button>
+            {canEdit
+              ? <button className="btn btn-primary btn-sm" onClick={() => setForm({ ...EMPTY })}>+ New schedule</button>
+              : <span className="badge">View only</span>}
           </div>
           <p className="muted" style={{ marginTop: 0 }}>
-            A schedule processes every user's files waiting in its templates, in the background. Only Super Admin
-            and Admin see its progress; the batch it creates is shown to everyone. A time missed while PIIPS was
-            stopped is run once when it starts again.
+            A schedule processes every user's files waiting in its templates, in the background. While it runs,
+            the Scheduler menu button fills like a progress bar. Only Super Admin and Admin can add, change or
+            delete schedules. A time missed while PIIPS was stopped is run once when it starts again.
           </p>
           <DataTable
             columns={columns}
             rows={items.map((x) => ({ ...x, _key: x.id }))}
             searchKeys={["name", "created_by_name", "last_result"]}
-            empty="No schedules yet. Click + New schedule."
+            empty={canEdit ? "No schedules yet. Click + New schedule." : "No schedules yet."}
             rowStyle={(s) => (s.active ? undefined : { opacity: 0.55 })}
           />
         </div>

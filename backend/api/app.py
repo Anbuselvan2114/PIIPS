@@ -946,7 +946,17 @@ def _is_scheduler_role(user_id):
 
 def _require_scheduler_role(user_id):
     if not _is_scheduler_role(user_id):
-        raise HTTPException(status_code=403, detail="Only Super Admin and Admin can use the Scheduler.")
+        raise HTTPException(status_code=403, detail="Only Super Admin and Admin can change the Scheduler.")
+
+
+def _is_active_user(user_id):
+    """Any signed-in, active account. Sample: _is_active_user(7) -> True"""
+    from backend.db import database
+    try:
+        info = database.get_user_role(user_id) if user_id else None
+    except Exception:  # noqa: BLE001
+        return False
+    return bool(info and info["active"])
 
 
 class ScheduleModel(BaseModel):
@@ -976,11 +986,14 @@ def _schedule_view(s):
 
 @app.get("/api/schedules")
 def schedules_list(user_id: int):
-    """Scheduler menu: every schedule with its next/last run.
+    """Scheduler menu: every schedule with its next/last run. Every user may
+    look (read only); only Super Admin/Admin may change (`can_edit`).
     Sample: GET /api/schedules?user_id=11"""
     from backend.db import database
-    _require_scheduler_role(user_id)
-    return {"schedules": [_schedule_view(x) for x in database.list_schedules()]}
+    if not _is_active_user(user_id):
+        raise HTTPException(status_code=403, detail="Sign in to see the Scheduler.")
+    return {"schedules": [_schedule_view(x) for x in database.list_schedules()],
+            "can_edit": _is_scheduler_role(user_id)}
 
 
 @app.post("/api/schedules")
@@ -1086,11 +1099,11 @@ def input_waiting(user_id: Optional[int] = None):
 
 @app.get("/api/jobs/active")
 def active_process_jobs(user_id: Optional[int] = None):
-    """Processing runs going now, for the progress bars: a user sees only
-    their own, a Super Admin sees every user's.
+    """Processing runs going now, for the progress bars: a user sees their
+    own and the Scheduler's runs, a Super Admin sees every user's.
     Sample: GET /api/jobs/active?user_id=7 -> {"jobs": [{job_id, started_by_name, percent, ...}]}"""
     jobs = job_manager.active_jobs("process", user_id=user_id, see_all=_is_super_admin(user_id),
-                                   see_scheduled=_is_scheduler_role(user_id))
+                                   see_scheduled=_is_active_user(user_id))
     return {"jobs": [j.status_dict(brief=True) for j in jobs]}
 
 
