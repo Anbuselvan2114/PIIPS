@@ -2235,7 +2235,8 @@ def download_batch(request: Request, batch: str, doc_no: Optional[str] = None, e
             ),
         )
 
-    # Batches must clear in creation order: an earlier batch not yet fully
+    # Batches on the same Document No. format must clear in creation
+    # order: an earlier batch not yet fully
     # Loaded/Posted/Completed (ignoring its excluded invoices) blocks any
     # newer batch's download, so Document Nos. never get ahead of a batch
     # still pending - see database.list_batches's 'blocked_by'.
@@ -2253,15 +2254,10 @@ def download_batch(request: Request, batch: str, doc_no: Optional[str] = None, e
             ),
         )
 
-    # Only one batch may be mid-flight (Downloaded or In Progress) at a
-    # time - if some OTHER batch is already sitting there, it must be
-    # taken to Loaded/Posted/Completed before a different batch may be
-    # downloaded, even if this one wouldn't otherwise be blocked by
-    # creation order.
-    active_others = [
-        b["batch"] for b in all_batches
-        if b["batch"] != name and b.get("batch_status") in ("DOWNLOADED", "IN PROGRESS")
-    ]
+    # Only one batch PER DOCUMENT NO. FORMAT may be mid-flight (Downloaded
+    # or In Progress) - batches on a different format can be downloaded
+    # side by side (see database.list_batches' busy_by).
+    active_others = (this_batch or {}).get("busy_by", [])
     if active_others:
         raise HTTPException(
             status_code=400,

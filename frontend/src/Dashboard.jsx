@@ -802,14 +802,14 @@ export default function Dashboard({ user }) {
   // No. for one already past Ready to Load, only the still-pending ones
   // (see app.py's download_batch). Batches must also clear in creation
   // order - blocked_by names any earlier, not-yet-cleared batch(es) this
-  // one must wait on (see database.list_batches). Only one batch may be
-  // Downloaded/In Progress at a time - see app.py's download_batch.
+  // one must wait on (see database.list_batches). Only one batch PER
+  // DOCUMENT NO. FORMAT may be Downloaded/In Progress at a time (busy_by);
+  // batches on a different format can be downloaded side by side.
   const canDownload = (row) => (row.exportable ?? 1) > 0 && (row["st:READY TO LOAD"] ?? 0) > 0
     && !(row.blocked_by || []).length
     && !(row["st:BUYER ORDER NO DOESN'T EXIST"] ?? 0)
     && !(row["st:DATA MISMATCH"] ?? 0)
-    && !batches.some((b) => b.batch !== row.batch
-      && (b.batch_status === "DOWNLOADED" || b.batch_status === "IN PROGRESS"));
+    && !(row.busy_by || []).length;
 
   // A plain link navigation can't show a clean error (a failed download,
   // e.g. a Document No. collision, would just dump raw JSON in the
@@ -969,6 +969,8 @@ export default function Dashboard({ user }) {
                 ? "This batch has an invoice already Loaded, Excluded, Posted, Completed, or Rejected, and nothing left at Ready to Load — there's nothing left to download."
                 : (row.blocked_by || []).length
                 ? `Waiting on earlier batch(es) to be Loaded, Posted, or Completed first: ${row.blocked_by.join(", ")}`
+                : (row.busy_by || []).length
+                ? `Batch ${row.busy_by.join(", ")} (same Document No. format) is still Downloaded/In Progress.`
                 : (row["st:BUYER ORDER NO DOESN'T EXIST"] ?? 0)
                 ? "Kindly fill in the Buyer Order No for every invoice in this batch before downloading."
                 : (row["st:DATA MISMATCH"] ?? 0)
@@ -1019,17 +1021,29 @@ export default function Dashboard({ user }) {
               <button className="btn btn-subtle btn-sm" onClick={loadBatches}>Refresh</button>
             </div>
             {(() => {
-              // Only one batch may be mid-flight (Downloaded/In Progress)
-              // at a time - see app.py's download_batch - so name whichever
-              // batch(es) are currently sitting in that state, not just the
-              // ones an ordering check (blocked_by) would report.
-              const active = batches
+              // Only one batch per Document No. format may be mid-flight
+              // (Downloaded/In Progress) - one line per format group.
+              const groups = {};
+              batches
                 .filter((b) => b.batch_status === "DOWNLOADED" || b.batch_status === "IN PROGRESS")
-                .map((b) => b.batch);
-              if (!active.length) return null;
+                .forEach((b) => {
+                  const fmt = (b.series || []).filter((s) => s !== "*").join(", ");
+                  (groups[fmt] = groups[fmt] || []).push(b.batch);
+                });
+              const keys = Object.keys(groups);
+              if (!keys.length) return null;
               return (
                 <div className="alert alert-info" style={{ marginBottom: 12 }}>
-                  Batch {active.join(", ")} {active.length > 1 ? "are" : "is"} still Downloaded/In Progress — no other batch can be downloaded until {active.length > 1 ? "they are" : "it's"} fully Loaded, Posted, or Completed.
+                  {keys.map((fmt) => {
+                    const list = groups[fmt];
+                    const many = list.length > 1;
+                    return (
+                      <div key={fmt || "-"}>
+                        {fmt ? <b>{fmt}: </b> : null}
+                        Batch {list.join(", ")} {many ? "are" : "is"} still Downloaded/In Progress — no other batch{fmt ? ` with Document No. format ${fmt}` : ""} can be downloaded until {many ? "they are" : "it's"} fully Loaded, Posted, or Completed.
+                      </div>
+                    );
+                  })}
                 </div>
               );
             })()}

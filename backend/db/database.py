@@ -1374,16 +1374,73 @@ def list_batches():
         # batches" a download must wait on. Batches must clear in creation
         # order, so this is computed once here rather than left to the
         # caller to get right.
+        # Both download rules apply only between batches whose templates
+        # share a Document No. format (template PO Number Format): batches
+        # on a different format number their own series, so their teams
+        # can download side by side; two templates on the SAME format
+        # still wait for each other.
+        series = _batch_series(cur, order)
+        for b in order:
+            by_batch[b]["series"] = sorted(series.get(b) or {"*"})
+
+        def shares(a, b):
+            sa, sb = series.get(a) or {"*"}, series.get(b) or {"*"}
+            return "*" in sa or "*" in sb or bool(sa & sb)
+
         cleared = {b: _batch_is_cleared(by_batch[b]["counts"]) for b in order}
         for i, batch in enumerate(order):
             earlier = order[i + 1:]
-            by_batch[batch]["blocked_by"] = [b for b in earlier if not cleared[b]]
+            by_batch[batch]["blocked_by"] = [b for b in earlier if not cleared[b] and shares(batch, b)]
+            # Other batches on the same Document No. format sitting
+            # Downloaded / In Progress: only one per format may be out.
+            by_batch[batch]["busy_by"] = [
+                b for b in order
+                if b != batch and by_batch[b].get("batch_status") in ("DOWNLOADED", "IN PROGRESS")
+                and shares(batch, b)]
 
         # Returned oldest-first: the batch that needs attention first (to
         # unblock everything newer) leads the list.
         return [by_batch[b] for b in reversed(order)]
     finally:
         conn.close()
+
+
+def _batch_series(cur, batch_names):
+    """{batch: {Document No. format}} - the PO Number Format of each
+    batch's invoices' templates (tracker TemplateKey), else of the template
+    its batch name ends with. A batch whose format can't be told gets
+    {"*"}: it is treated as sharing a format with every batch (the safe,
+    old behaviour). Sample: _batch_series(cur, ["PIIPS_Batch_..._PT_PART_Services_Chennai"])
+    -> {"PIIPS_Batch_..._PT_PART_Services_Chennai": {"PIIPSPO-2627-"}}"""
+    if not batch_names:
+        return {}
+    cur.execute("SELECT TemplateKey, ISNULL(PONumberFormat, '') FROM dbo.tbl_Template")
+    fmt_by_key = {k: (f or "").strip() for k, f in cur.fetchall() if k}
+    cur.execute(
+        "SELECT DISTINCT pt.BatchName, ISNULL(pt.TemplateKey, '') FROM dbo.tbl_Purchase_Tracker pt WITH (NOLOCK) "
+        "WHERE pt.BatchName IN (SELECT [value] FROM OPENJSON(?))",
+        json.dumps(list(batch_names)))
+    out = {b: set() for b in batch_names}
+    unresolved = set()
+    for batch, key in cur.fetchall():
+        fmt = fmt_by_key.get(key)
+        if fmt:
+            out.setdefault(batch, set()).add(fmt)
+        else:
+            unresolved.add(batch)
+    # Invoices with no (or an unknown) template: fall back to the batch
+    # name's template suffix ("..._PT_PART_Services_Chennai"), longest first.
+    by_suffix = sorted(((k.replace("\\", "_"), f) for k, f in fmt_by_key.items() if f),
+                       key=lambda kv: -len(kv[0]))
+    for batch in batch_names:
+        if out[batch] and batch not in unresolved:
+            continue
+        hit = next((f for suffix, f in by_suffix if batch.endswith(suffix)), None)
+        if hit:
+            out[batch].add(hit)
+        else:
+            out[batch] = {"*"}
+    return out
 
 
 def is_batch_locked(batch_name):

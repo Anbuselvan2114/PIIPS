@@ -1,0 +1,32 @@
+PIIPS - publish to LIVE (\\10.0.1.218\E$\Source\piips)
+=====================================================================
+Run in PowerShell, ONE AT A TIME, in this order. Stop the PIIPS_Backend
+service on live first. Exit code 0-7 = success, 8 or more = failure.
+
+---------------------------------------------------------------------
+1. Back up live's format_model.json (keeps live's current template training)
+---------------------------------------------------------------------
+New-Item -ItemType Directory "\\10.0.1.218\E$\Source\piips\model_backups" -Force | Out-Null; Copy-Item "\\10.0.1.218\E$\Source\piips\format_model.json" "\\10.0.1.218\E$\Source\piips\model_backups\format_model_live_20261220.json"   # 1. back up live format_model.json
+
+---------------------------------------------------------------------
+2. DRY RUN - copies nothing. Check the *EXTRA File / *EXTRA Dir lines:
+   only live's old root .py files (app.py, processor.py, ...) should be
+   listed for deletion. If anything with PDFs, uploads or settings is
+   listed, add its folder to /XD before step 3.
+---------------------------------------------------------------------
+robocopy "D:\WorkSpace\Projects\Python\PIIPS" "\\10.0.1.218\E$\Source\piips" /E /Z /R:3 /W:5 /PURGE /L /XD "venv" ".venv" "__pycache__" ".git" ".claude" "node_modules" "logs" "output" "New_Format" "model_backups" "old" "announcement_media" "sample_input" "tools" "manuals" /XF "config.json" "PIIPS.sql" "*.log" "*.pyc"   # 2. DRY RUN - list only
+
+---------------------------------------------------------------------
+3. REAL COPY (also copies local's format_model.json over live's)
+---------------------------------------------------------------------
+robocopy "D:\WorkSpace\Projects\Python\PIIPS" "\\10.0.1.218\E$\Source\piips" /E /Z /R:3 /W:5 /PURGE /XD "venv" ".venv" "__pycache__" ".git" ".claude" "node_modules" "logs" "output" "New_Format" "model_backups" "old" "announcement_media" "sample_input" "tools" "manuals" /XF "config.json" "PIIPS.sql" "*.log" "*.pyc"   # 3. LIVE release 20-12-2026
+
+---------------------------------------------------------------------
+After the copy (on the live server, in the live application folder)
+---------------------------------------------------------------------
+.\venv\Scripts\pip install --no-deps pyspellchecker==0.9.1 psutil==7.2.2    # new packages since 16-11
+# SSMS: select PIIPS_LIVE, run sql\PIIPS_Live_OneTime_Update.sql             # templates, statuses, keys
+.\venv\Scripts\python.exe -c "import main; print('OK')"                     # must print OK
+Start-Service PIIPS_Backend                                                  # start the service
+Invoke-RestMethod http://127.0.0.1:8000/health                               # expect Healthy (first start ~30 s)
+# Then: Performance Settings (Automatic), change Sadmin / PBV0030 passwords, smoke test.
