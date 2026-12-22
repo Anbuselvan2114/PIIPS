@@ -1677,37 +1677,56 @@ def _po_number_formats_for_headers(cur, header_ids):
     if not header_ids:
         return {}
     placeholders = ",".join("?" * len(header_ids))
+    # The header's own tracker TemplateKey (set from the folder it was
+    # uploaded into when it was processed) comes first. The same PDF name
+    # can have upload-log rows under several templates (e.g. tried under
+    # Outlocation, then uploaded under Expenses), so a by-file-name lookup
+    # alone could pick the wrong template's Document No. format.
+    has_tkey = bool(_existing_cols(cur, "tbl_Purchase_Tracker", ["TemplateKey"]))
     cur.execute(
-        f"SELECT Purchase_Header_ID, FileName FROM tbl_Purchase_Tracker "
+        f"SELECT Purchase_Header_ID, FileName"
+        f"{', TemplateKey' if has_tkey else ''} FROM tbl_Purchase_Tracker "
         f"WHERE Purchase_Header_ID IN ({placeholders})",
         *header_ids,
     )
-    filename_by_header = {r[0]: r[1] for r in cur.fetchall() if r[1]}
-    if not filename_by_header:
-        return {}
-    filenames = list(set(filename_by_header.values()))
-    fn_placeholders = ",".join("?" * len(filenames))
-    cur.execute(
-        f"SELECT FileName, RelPath FROM tbl_InputFile_Log "
-        f"WHERE FileName IN ({fn_placeholders}) AND RelPath IS NOT NULL",
-        *filenames,
-    )
+    filename_by_header, tkey_by_header = {}, {}
+    for r in cur.fetchall():
+        if r[1]:
+            filename_by_header[r[0]] = r[1]
+        if has_tkey and r[2] and str(r[2]).strip():
+            tkey_by_header[r[0]] = str(r[2]).strip()
+
+    # Fallback for headers with no TemplateKey: the LATEST upload of that
+    # file name (not an arbitrary one).
     relpath_by_filename = {}
-    for fname, relpath in cur.fetchall():
-        relpath_by_filename.setdefault(fname, relpath)
-    if not relpath_by_filename:
+    filenames = list({fn for h, fn in filename_by_header.items() if h not in tkey_by_header})
+    if filenames:
+        fn_placeholders = ",".join("?" * len(filenames))
+        cur.execute(
+            f"SELECT FileName, RelPath FROM tbl_InputFile_Log "
+            f"WHERE FileName IN ({fn_placeholders}) AND RelPath IS NOT NULL "
+            f"ORDER BY InitiatedDatetime DESC, Id DESC",
+            *filenames,
+        )
+        for fname, relpath in cur.fetchall():
+            relpath_by_filename.setdefault(fname, relpath)
+
+    if not tkey_by_header and not relpath_by_filename:
         return {}
     from backend.db import template_store
     current_templates = get_templates_data()
     result = {}
-    for header_id, fname in filename_by_header.items():
-        rel = relpath_by_filename.get(fname)
-        if not rel:
-            continue
-        entity, invoice_type, name = template_store.entity_type_name_from_relpath(rel)
-        if entity is None:
-            continue
-        current = current_templates.get(f"{entity}\\{invoice_type}\\{name}")
+    for header_id in header_ids:
+        key = tkey_by_header.get(header_id)
+        if not key:
+            rel = relpath_by_filename.get(filename_by_header.get(header_id))
+            if not rel:
+                continue
+            entity, invoice_type, name = template_store.entity_type_name_from_relpath(rel)
+            if entity is None:
+                continue
+            key = f"{entity}\\{invoice_type}\\{name}"
+        current = current_templates.get(key)
         if current is None:
             continue
         result[header_id] = current.get("PO_Number_Format", "") or ""
