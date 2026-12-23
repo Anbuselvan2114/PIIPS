@@ -1116,6 +1116,38 @@ def performance_info(user_id: int):
     return {**perf_tuning.server_info(job_manager), **perf_tuning.test_status()}
 
 
+@app.get("/api/performance/sql-memory")
+def performance_sql_memory(user_id: int):
+    """Every database and query by RAM on the SQL Server, highest first (read-only).
+    Sample: GET /api/performance/sql-memory?user_id=1"""
+    from backend.services import perf_tuning
+    _require_developer(user_id)
+    try:
+        return perf_tuning.sql_memory()
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=500, detail=f"Could not read SQL Server memory: {exc}")
+
+
+@app.get("/api/performance/sql-memory/excel")
+def performance_sql_memory_excel(user_id: int):
+    """The SQL Server memory report as an .xlsx (read-only).
+    Sample: GET /api/performance/sql-memory/excel?user_id=1"""
+    import tempfile
+    from backend.services import perf_tuning
+    _require_developer(user_id)
+    name = f"SQL_Server_Memory_{datetime.now():%Y%m%d_%H%M%S}.xlsx"
+    out_path = os.path.join(tempfile.gettempdir(), name)
+    try:
+        perf_tuning.sql_memory_excel(out_path)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=500, detail=f"Could not build the SQL Server memory report: {exc}")
+    return FileResponse(
+        out_path,
+        filename=name,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+
+
 @app.post("/api/performance/plan")
 def performance_plan(payload: PerfModel):
     """What a combination gives on this server and what it risks.

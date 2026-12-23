@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { getPerformance, planPerformance, testPerformance, savePerformance } from "./api";
+import { getPerformance, planPerformance, testPerformance, savePerformance, getSqlMemory, downloadSqlMemoryExcel } from "./api";
 import { DataTable } from "./components";
 
 // Performance Settings (Super Admin only): how many readers read PDFs at the
@@ -229,6 +229,175 @@ export default function PerformanceSettings({ user }) {
         <DataTable columns={columns} rows={results.map((r, i) => ({ ...r, _key: `${r.at}-${r.id}-${i}` }))}
                    empty="No tests yet. Choose a combination and click Test speed." />
       </div>
+
+      <SqlMemoryPanel user={user} />
+    </div>
+  );
+}
+
+// SQL Server memory: which database and which query use the most RAM on the
+// SQL Server PIIPS connects to (shared with other apps), all of them, highest
+// first. Read-only; loaded on open and on Refresh only - reading every query
+// and its plan takes a few seconds.
+const mb = (v) => (v == null ? "—" : v >= 1024 ? `${(v / 1024).toFixed(2)} GB` : `${v} MB`);
+// Copy that also works on plain http (where navigator.clipboard is blocked).
+const copyText = async (text) => {
+  try {
+    if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); return true; }
+  } catch { /* fall back below */ }
+  const ta = document.createElement("textarea");
+  ta.value = text; ta.setAttribute("readonly", ""); ta.style.position = "fixed"; ta.style.opacity = "0";
+  document.body.appendChild(ta); ta.select();
+  let ok = false;
+  try { ok = document.execCommand("copy"); } catch { ok = false; }
+  document.body.removeChild(ta);
+  return ok;
+};
+
+function QueryText({ text }) {
+  const [copied, setCopied] = useState(null);
+  const onCopy = async () => {
+    const ok = await copyText(text);
+    setCopied(ok ? "Copied" : "Copy failed");
+    setTimeout(() => setCopied(null), 1500);
+  };
+  return (
+    <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+      <button className="btn btn-subtle btn-sm" onClick={onCopy} title="Copy the full query">
+        {copied || "Copy"}
+      </button>
+      <span title={text} style={{ fontFamily: "monospace", fontSize: 12 }}>
+        {text.length > 90 ? `${text.slice(0, 90)}…` : text}
+      </span>
+    </span>
+  );
+}
+
+export function SqlMemoryPanel({ user }) {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState(null);
+  const [loading, setLoading] = useState(false);
+
+  const [exporting, setExporting] = useState(false);
+  const onExcel = async () => {
+    setExporting(true); setError(null);
+    try {
+      const { blob, filename } = await downloadSqlMemoryExcel(user?.user_id);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url; a.download = filename;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
+    } catch (e) { setError(e.message); }
+    finally { setExporting(false); }
+  };
+
+  const load = () => {
+    setLoading(true); setError(null);
+    getSqlMemory(user?.user_id)
+      .then((r) => (r.error ? setError(r.error) : setData(r)))
+      .catch((e) => setError(e.message))
+      .finally(() => setLoading(false));
+  };
+  useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const s = data?.server;
+  const dbCols = [
+    { key: "_rank", label: "#" },
+    { key: "database", label: "Database" },
+    { key: "ram_mb", label: "RAM (cached data)", render: (r) => mb(r.ram_mb) },
+  ];
+  const runCols = [
+    { key: "database", label: "Database" },
+    { key: "login", label: "Login" },
+    { key: "host", label: "Host" },
+    { key: "granted_mb", label: "Granted", render: (r) => (r.granted_mb == null ? "Waiting" : mb(r.granted_mb)) },
+    { key: "requested_mb", label: "Requested", render: (r) => mb(r.requested_mb) },
+    { key: "waiting_s", label: "Running for", render: (r) => `${r.waiting_s} s` },
+    { key: "query", label: "Query", sortable: false, render: (r) => <QueryText text={r.query} /> },
+  ];
+  const qCols = [
+    { key: "_rank", label: "#" },
+    { key: "database", label: "Database" },
+    { key: "procedure", label: "Procedure", render: (r) => r.procedure || <span className="muted">Ad hoc query</span> },
+    { key: "max_mb", label: "Max RAM", render: (r) => <b>{mb(r.max_mb)}</b> },
+    { key: "used_mb", label: "Really used", render: (r) => mb(r.used_mb) },
+    { key: "last_mb", label: "Last run", render: (r) => mb(r.last_mb) },
+    { key: "runs", label: "Runs" },
+    { key: "last_run_sort", label: "Last run at", render: (r) => r.last_run },
+    { key: "reasons", label: "Why so much RAM", sortable: false, render: (r) => (
+      <ul style={{ margin: 0, paddingLeft: 16, minWidth: 280 }}>
+        {(r.reasons || []).map((x) => <li key={x} style={{ fontSize: 12 }}>{x}</li>)}
+      </ul>
+    ) },
+    { key: "query", label: "Query", sortable: false, render: (r) => <QueryText text={r.query} /> },
+  ];
+  const ranked = (rows) => (rows || []).map((r, i) => ({ ...r, _rank: i + 1, _key: i }));
+
+  return (
+    <div className="card">
+      <div className="card-title-row">
+        <h3>SQL Server memory</h3><div style={{ flex: 1 }} />
+        {data && <span className="muted" style={{ marginRight: 10 }}>As of {data.at}</span>}
+        <button className="btn btn-subtle btn-sm" disabled={loading} onClick={load}>{loading ? "Loading…" : "Refresh"}</button>
+      </div>
+      {error && <div className="alert alert-danger">{error}</div>}
+      {s && (
+        <>
+          <div style={{ display: "flex", gap: 28, flexWrap: "wrap", marginBottom: 6 }}>
+            <div><div className="muted">SQL Server</div><b>{s.name}</b></div>
+            <div><div className="muted">Server RAM</div><b>{s.ram_total_gb} GB</b></div>
+            <div><div className="muted">Free now</div><b>{s.ram_free_gb} GB</b></div>
+            <div><div className="muted">Used by SQL Server</div><b>{s.sql_used_gb} GB</b></div>
+            <div><div className="muted">SQL Server limit</div>
+              <b style={{ color: s.max_server_memory_gb == null ? "var(--danger, #dc2626)" : undefined }}>
+                {s.max_server_memory_gb == null ? "No limit" : `${s.max_server_memory_gb} GB`}
+              </b></div>
+          </div>
+          {s.max_server_memory_gb == null && (
+            <div className="muted" style={{ color: "var(--danger, #dc2626)" }}>
+              ⚠ No memory limit is set, so SQL Server can keep taking RAM until little is left for other programs.
+              A DBA can set "max server memory".
+            </div>
+          )}
+          <p className="muted">
+            SQL Server keeps data it has read in RAM and doesn't give it back on its own, so high use is normal.
+            This server is shared - other applications' databases show here too. Nothing is changed by this page.
+          </p>
+
+          <h4>All databases by RAM ({data.databases.length}) - data kept in RAM now</h4>
+          <p className="muted" style={{ marginTop: 0 }}>
+            Table data SQL Server has read and keeps in RAM for reuse. It stays until SQL Server needs the room.
+          </p>
+          <DataTable columns={dbCols} rows={ranked(data.databases)} empty="No data."
+                     searchKeys={["database"]} pageSize={10} pageSizeOptions={[10, 20, 50, "all"]} />
+
+          <h4 style={{ marginTop: 16 }}>Queries running now ({data.running.length})</h4>
+          <DataTable columns={runCols} rows={ranked(data.running)} empty="No query is holding memory right now."
+                     searchKeys={["database", "login", "host", "query"]} pageSize={10} pageSizeOptions={[10, 20, 50, "all"]} />
+
+          <div className="card-title-row" style={{ marginTop: 16 }}>
+            <h4 style={{ margin: 0 }}>All queries by RAM ({data.queries.length}) - working memory reserved for one run, latest run first</h4>
+            <div style={{ flex: 1 }} />
+            <button className="btn btn-subtle btn-sm" disabled={exporting} onClick={onExcel}
+                    title="Download as Excel: every query with its procedure, reasons and full text (plus the database list)">
+              {exporting ? "Preparing…" : "⬇ Download Excel"}
+            </button>
+          </div>
+          <p className="muted" style={{ marginTop: 0 }}>
+            Extra memory a query reserves while it runs (for sorts, DISTINCT, joins) and gives back when it ends - the
+            highest seen since SQL Server last cleared its query statistics. Click a column heading (e.g. Max RAM) to sort by it. A different measure from the database list
+            above, so the order of the two lists can differ.
+          </p>
+          <DataTable columns={qCols} rows={ranked(data.queries)} empty="No data."
+                     searchKeys={["database", "procedure", "query"]} defaultSortKey="last_run_sort" defaultSortDir="desc" pageSize={20} pageSizeOptions={[10, 20, 50, 100, "all"]} />
+          <p className="hint" style={{ marginBottom: 0 }}>
+            Max RAM = the most memory SQL Server set aside for one run of the query. Really used = how much of it that run
+            actually needed; a big gap means SQL Server over-estimated. "Why so much RAM" is read from SQL Server's
+            own statistics and saved plan for the query. Hover a query to see its full text, or Copy it.
+          </p>
+        </>
+      )}
     </div>
   );
 }

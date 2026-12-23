@@ -302,3 +302,227 @@ def _run_test(job_manager, p, fresh_sample):
     finally:
         if pool is not None:
             pool.shutdown(wait=False, cancel_futures=True)
+
+
+# ---- SQL Server memory (read-only) -----------------------------------------
+# Every database and every query by RAM, highest first on the SQL Server PIIPS
+# connects to. Reads SQL Server's own statistics views only (needs the
+# VIEW SERVER STATE permission) - nothing is changed. The server is shared,
+# so other applications' databases show here too.
+
+_SQL_TOP_DATABASES = """
+SELECT ISNULL(DB_NAME(database_id), 'Internal'), COUNT_BIG(*) * 8 / 1024.0
+FROM sys.dm_os_buffer_descriptors
+GROUP BY database_id
+ORDER BY 2 DESC"""
+
+_SQL_RUNNING = """
+SELECT DB_NAME(r.database_id), g.session_id, s.login_name, s.host_name,
+       g.granted_memory_kb / 1024.0, g.requested_memory_kb / 1024.0,
+       DATEDIFF(SECOND, g.request_time, GETDATE()),
+       SUBSTRING(t.text, 1, 4000)
+FROM sys.dm_exec_query_memory_grants g
+LEFT JOIN sys.dm_exec_requests r ON r.session_id = g.session_id AND r.request_id = g.request_id
+LEFT JOIN sys.dm_exec_sessions s ON s.session_id = g.session_id
+OUTER APPLY sys.dm_exec_sql_text(g.sql_handle) t
+WHERE g.session_id <> @@SPID
+ORDER BY ISNULL(g.granted_memory_kb, g.requested_memory_kb) DESC"""
+
+_SQL_TOP_QUERIES = """
+SELECT DB_NAME(CONVERT(INT, pa.value)),
+       qs.max_grant_kb / 1024.0, qs.last_grant_kb / 1024.0, qs.max_used_grant_kb / 1024.0,
+       qs.execution_count, qs.last_execution_time,
+       SUBSTRING(st.text, (qs.statement_start_offset / 2) + 1,
+                 ((CASE qs.statement_end_offset WHEN -1 THEN DATALENGTH(st.text)
+                   ELSE qs.statement_end_offset END - qs.statement_start_offset) / 2) + 1),
+       OBJECT_SCHEMA_NAME(st.objectid, st.dbid), OBJECT_NAME(st.objectid, st.dbid),
+       qs.max_spills, qs.max_dop, qs.total_logical_reads / NULLIF(qs.execution_count, 0), qs.max_rows,
+       (SELECT query_plan FROM sys.dm_exec_text_query_plan(
+            qs.plan_handle, qs.statement_start_offset, qs.statement_end_offset))
+FROM sys.dm_exec_query_stats qs
+CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) st
+CROSS APPLY sys.dm_exec_plan_attributes(qs.plan_handle) pa
+WHERE pa.attribute = 'dbid' AND qs.max_grant_kb > 0
+ORDER BY qs.last_execution_time DESC, qs.max_grant_kb DESC"""
+
+
+def _gb_or_mb(mb_value):
+    return f"{mb_value / 1024:.1f} GB" if mb_value >= 1024 else f"{mb_value:.0f} MB"
+
+
+def _memory_reasons(max_mb, used_mb, spills, dop, reads_per_run, rows, text, plan):
+    """Plain-language reasons a query reserved a lot of memory, from its
+    statistics and its cached plan (SQL Server's own warnings).
+    Sample: _memory_reasons(1993, 34, 0, 1, 6391, 2, "SELECT DISTINCT ...", "<ShowPlanXML ...>")"""
+    import re
+    from collections import Counter
+    plan = plan or ""
+    reasons = []
+    if max_mb and used_mb is not None and used_mb < max_mb * 0.25:
+        reasons.append(f"Over-estimated: reserved {_gb_or_mb(max_mb)} but needed only {_gb_or_mb(used_mb)} "
+                       f"- SQL Server expected far more rows than it got"
+                       + (f" (only {rows} row{'s' if rows != 1 else ''} returned)" if rows is not None and rows < 1000 else ""))
+    converts = re.findall(r'<PlanAffectingConvert ConvertIssue="([^"]+)" Expression="([^"]+)"', plan)
+    if converts:
+        expr = converts[0][1].replace("&gt;", ">").replace("&lt;", "<")
+        reasons.append(f"Data type conversion ({expr}) - {converts[0][0].lower()} goes wrong"
+                       + (f", {len(converts)} places" if len(converts) > 1 else ""))
+    missing = re.findall(r'<MissingIndexGroup Impact="([\d.]+)"', plan)
+    if missing:
+        tables = re.findall(r'<MissingIndex Database="[^"]*" Schema="[^"]*" Table="\[([^\]]+)\]"', plan)
+        reasons.append(f"Missing index (SQL Server suggests one, {float(max(missing, key=float)):.0f}% gain)"
+                       + (f" on {', '.join(dict.fromkeys(tables))}" if tables else ""))
+    if spills:
+        reasons.append(f"Spilled to tempdb ({spills} pages) - memory given was still too small")
+    ops = Counter(re.findall(r'PhysicalOp="([^"]+)"', plan))
+    scans = ops.get("Clustered Index Scan", 0) + ops.get("Table Scan", 0) + ops.get("Index Scan", 0)
+    if scans >= 5:
+        reasons.append(f"Reads whole tables {scans} times (index/table scans)")
+    memory_ops = []
+    if ops.get("Sort"):
+        memory_ops.append(f"{ops['Sort']} sort{'s' if ops['Sort'] > 1 else ''}")
+    if ops.get("Hash Match"):
+        memory_ops.append(f"{ops['Hash Match']} hash join/group{'s' if ops['Hash Match'] > 1 else ''}")
+    if memory_ops:
+        cause = [w for w in ("DISTINCT", "ORDER BY", "GROUP BY", "UNION") if w in (text or "").upper()]
+        reasons.append(f"{' and '.join(memory_ops)} need working memory"
+                       + (f" ({', '.join(cause)})" if cause else ""))
+    if ops.get("Table Spool") or ops.get("Index Spool"):
+        reasons.append("Builds temporary spools of rows in memory")
+    if reads_per_run and reads_per_run * 8 / 1024 >= 100:
+        reasons.append(f"Reads about {_gb_or_mb(reads_per_run * 8 / 1024)} of data per run")
+    if dop and dop > 1:
+        reasons.append(f"Runs in parallel ({dop} threads), which multiplies memory")
+    if re.search(r'<Warnings[^>]*NoJoinPredicate="true"', plan):
+        reasons.append("A join has no join condition")
+    return reasons or ["Large rows or many rows in sorts/joins - no specific warning in the plan"]
+
+
+def _mb(v):
+    return round(float(v), 1) if v is not None else None
+
+
+def _sql_text(v):
+    return " ".join(str(v or "").split())
+
+
+def sql_memory():
+    """Every database (highest RAM first) and every query (latest run first) on the SQL Server.
+    Sample: sql_memory() -> {"server": {...}, "databases": [...], "running": [...], "queries": [...]}"""
+    from backend.db import database
+    conn = database.get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW SERVER STATE')")
+        if not cur.fetchone()[0]:
+            return {"error": "The PIIPS SQL login has no VIEW SERVER STATE permission, "
+                             "so SQL Server memory can't be read."}
+        cur.execute("SELECT @@SERVERNAME, physical_memory_in_use_kb / 1024.0 FROM sys.dm_os_process_memory")
+        name, used_mb = cur.fetchone()
+        cur.execute("SELECT total_physical_memory_kb / 1024.0, available_physical_memory_kb / 1024.0 "
+                    "FROM sys.dm_os_sys_memory")
+        total_mb, free_mb = cur.fetchone()
+        cur.execute("SELECT CONVERT(BIGINT, value_in_use) FROM sys.configurations "
+                    "WHERE name = 'max server memory (MB)'")
+        max_mb = cur.fetchone()[0]
+        server = {
+            "name": name,
+            "ram_total_gb": round(float(total_mb) / 1024, 1),
+            "ram_free_gb": round(float(free_mb) / 1024, 1),
+            "sql_used_gb": round(float(used_mb) / 1024, 1),
+            # 2147483647 = SQL Server's default "no limit".
+            "max_server_memory_gb": None if max_mb >= 2147483647 else round(max_mb / 1024, 1),
+        }
+
+        cur.execute(_SQL_TOP_DATABASES)
+        databases = [{"database": r[0], "ram_mb": _mb(r[1])} for r in cur.fetchall()]
+
+        cur.execute(_SQL_RUNNING)
+        running = [{"database": r[0], "session_id": r[1], "login": r[2], "host": r[3],
+                    "granted_mb": _mb(r[4]), "requested_mb": _mb(r[5]), "waiting_s": r[6],
+                    "query": _sql_text(r[7])} for r in cur.fetchall()]
+
+        cur.execute(_SQL_TOP_QUERIES)
+        queries = []
+        for r in cur.fetchall():
+            max_mb, used_mb = _mb(r[1]), _mb(r[3])
+            queries.append({
+                "database": r[0], "max_mb": max_mb, "last_mb": _mb(r[2]), "used_mb": used_mb,
+                "runs": r[4], "last_run": r[5].strftime("%d-%m-%Y %H:%M") if r[5] else "",
+                "last_run_sort": r[5].strftime("%Y%m%d%H%M%S") if r[5] else "",
+                "query": _sql_text(r[6]),
+                "procedure": f"{r[7]}.{r[8]}" if r[8] else "",
+                "reasons": _memory_reasons(max_mb or 0, used_mb, r[9], r[10], r[11], r[12], r[6], r[13]),
+            })
+        return {"server": server, "databases": databases, "running": running, "queries": queries,
+                "at": datetime.now().strftime("%d-%m-%Y %H:%M:%S")}
+    finally:
+        conn.close()
+
+
+def sql_memory_excel(out_path):
+    """Write the SQL Server memory report (same data as the panel) to an
+    .xlsx: Summary, Databases, Running now, Queries (full query text and
+    reasons). Returns out_path. Sample: sql_memory_excel("C:/temp/sql_memory.xlsx")"""
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    data = sql_memory()
+    if data.get("error"):
+        raise ValueError(data["error"])
+
+    font, bold = Font(name="Arial", size=10), Font(name="Arial", size=10, bold=True)
+    head_fill = PatternFill("solid", fgColor="DDE7F3")
+    wrap = Alignment(wrap_text=True, vertical="top")
+    top = Alignment(vertical="top")
+    cell_max = 32000  # Excel holds up to 32,767 characters in a cell
+
+    def sheet(ws, headers, rows, widths, wrap_cols=()):
+        ws.append(headers)
+        for c in ws[1]:
+            c.font, c.fill = bold, head_fill
+        for r in rows:
+            ws.append([v[:cell_max] if isinstance(v, str) else v for v in r])
+        for row in ws.iter_rows(min_row=2):
+            for c in row:
+                c.font = font
+                c.alignment = wrap if c.column in wrap_cols else top
+        for i, w in enumerate(widths, start=1):
+            ws.column_dimensions[ws.cell(row=1, column=i).column_letter].width = w
+        ws.freeze_panes = "A2"
+
+    wb = Workbook()
+    s = data["server"]
+    ws = wb.active
+    ws.title = "Summary"
+    sheet(ws, ["Item", "Value"], [
+        ["Report taken at", data["at"]],
+        ["SQL Server", s["name"]],
+        ["Server RAM (GB)", s["ram_total_gb"]],
+        ["Free now (GB)", s["ram_free_gb"]],
+        ["Used by SQL Server (GB)", s["sql_used_gb"]],
+        ["SQL Server memory limit (GB)",
+         "No limit" if s["max_server_memory_gb"] is None else s["max_server_memory_gb"]],
+        ["Note", "Read-only report from SQL Server's own statistics. The server is shared, so other "
+                 "applications' databases are included. Query statistics count since SQL Server last "
+                 "cleared them (restart or plan cache clear)."],
+    ], [32, 90], wrap_cols=(2,))
+
+    sheet(wb.create_sheet("Databases"), ["#", "Database", "RAM (MB, cached data)"],
+          [[i, d["database"], d["ram_mb"]] for i, d in enumerate(data["databases"], 1)], [6, 34, 22])
+
+    sheet(wb.create_sheet("Running now"),
+          ["Database", "Session", "Login", "Host", "Granted (MB)", "Requested (MB)", "Running for (s)", "Query"],
+          [[r["database"], r["session_id"], r["login"], r["host"], r["granted_mb"], r["requested_mb"],
+            r["waiting_s"], r["query"]] for r in data["running"]] or [["No query is holding memory right now."]],
+          [20, 9, 20, 20, 13, 15, 15, 100], wrap_cols=(8,))
+
+    sheet(wb.create_sheet("Queries"),
+          ["#", "Database", "Procedure", "Max RAM (MB)", "Really used (MB)", "Last run (MB)", "Runs",
+           "Last run at", "Why so much RAM", "Query"],
+          [[i, q["database"], q["procedure"] or "Ad hoc query", q["max_mb"], q["used_mb"], q["last_mb"],
+            q["runs"], q["last_run"], "\n".join(f"- {x}" for x in q["reasons"]), q["query"]]
+           for i, q in enumerate(data["queries"], 1)],
+          [5, 16, 40, 13, 15, 13, 8, 17, 70, 100], wrap_cols=(9, 10))
+
+    wb.save(out_path)
+    return out_path

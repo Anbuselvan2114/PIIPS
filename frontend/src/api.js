@@ -494,6 +494,23 @@ const perfPost = (path, payload) => request(path, { method: "POST", body: JSON.s
 export const planPerformance = (payload) => perfPost("/api/performance/plan", payload);
 export const testPerformance = (payload) => perfPost("/api/performance/test", payload);
 export const savePerformance = (payload) => perfPost("/api/performance/save", payload);
+export const getSqlMemory = (user_id) => request(`/api/performance/sql-memory?user_id=${user_id || ""}`);
+export const downloadSqlMemoryExcel = async (user_id) => {
+  let res;
+  try {
+    res = await fetch(withToken(`${API_BASE}/api/performance/sql-memory/excel?user_id=${encodeURIComponent(user_id || "")}`),
+                      { headers: authHeaders() });
+  } catch {
+    throw new Error("Could not reach the server. Check your connection and try again.");
+  }
+  if (!res.ok) {
+    endSessionIfExpired(res, !!getToken());
+    throw new Error(await errorMessageFor(res));
+  }
+  const blob = await res.blob();
+  const match = (res.headers.get("Content-Disposition") || "").match(/filename="?([^"]+)"?/);
+  return { blob, filename: match ? match[1] : "SQL_Server_Memory.xlsx" };
+};
 
 export const getMailSettings = (user_id) =>
   request(`/api/mail-settings${user_id != null ? `?user_id=${user_id}` : ""}`);
