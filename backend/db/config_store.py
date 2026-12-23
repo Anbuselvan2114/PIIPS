@@ -335,7 +335,7 @@ def folders(create=True):
 
 # Reserved subfolders under the Folder Path that are NOT invoice-status folders
 # and must never be searched/overwritten when relocating a processed PDF.
-_RESERVED_SUBDIRS = {"INPUT", "NEW_FORMAT", "OUTPUT", "TRAINED_FORMAT", "ALL_INVOICES"}
+_RESERVED_SUBDIRS = {"INPUT", "NEW_FORMAT", "OUTPUT", "TRAINED_FORMAT", "ALL_INVOICES", "ORIGINAL_UPLOADS"}
 
 # Fixed folder names under the Folder Path, all in capitals (the Folder Path
 # itself is named by the user). Older installs used "Input"/"New_Format"/
@@ -349,11 +349,16 @@ TRAINED_FORMAT_DIR = "TRAINED_FORMAT"
 # see copy_pdf_to_all_invoices().
 ALL_INVOICES_DIR = "ALL_INVOICES"
 
+# A PDF holding several invoices is split into one PDF per invoice when it
+# is processed; the file as uploaded is kept here (not a status folder).
+ORIGINAL_UPLOADS_DIR = "ORIGINAL_UPLOADS"
+
 
 def _skip_dir(name):
     """Folders under the Folder Path never searched for an invoice PDF
     (case-insensitive: older installs have "Output", newer "OUTPUT")."""
-    return str(name).upper() in {NEW_FORMAT_DIR, OUTPUT_DIR, TRAINED_FORMAT_DIR, ALL_INVOICES_DIR}
+    return str(name).upper() in {NEW_FORMAT_DIR, OUTPUT_DIR, TRAINED_FORMAT_DIR, ALL_INVOICES_DIR,
+                                 ORIGINAL_UPLOADS_DIR}
 
 
 def _safe_folder(name):
@@ -442,7 +447,8 @@ def ensure_structure(template_keys=(), status_names=()):
         _capitalise_folder(base, name)
     f = {"input": os.path.join(base, INPUT_DIR), "output": os.path.join(base, OUTPUT_DIR)}
     wanted += [f["input"], f["output"], os.path.join(base, NEW_FORMAT_DIR),
-               os.path.join(base, TRAINED_FORMAT_DIR), os.path.join(base, ALL_INVOICES_DIR)]
+               os.path.join(base, TRAINED_FORMAT_DIR), os.path.join(base, ALL_INVOICES_DIR),
+               os.path.join(base, ORIGINAL_UPLOADS_DIR)]
     for key in template_keys or ():
         parts = [p for p in str(key).replace("\\", "/").split("/") if p]
         if len(parts) >= 3:
@@ -482,11 +488,31 @@ def find_pdf(filename):
             dirs[:] = [d for d in dirs if not _skip_dir(d)]
         if filename in files:
             return os.path.join(root, filename)
-    all_invoices = os.path.join(base, ALL_INVOICES_DIR)
-    candidate = os.path.join(all_invoices, filename)
-    if os.path.isfile(candidate):
-        return candidate
+    for archive in (ALL_INVOICES_DIR, ORIGINAL_UPLOADS_DIR):
+        candidate = os.path.join(base, archive, filename)
+        if os.path.isfile(candidate):
+            return candidate
     return ""
+
+
+def move_pdf_to_original_uploads(src_path):
+    """Keep a multi-invoice PDF, as uploaded, in <Folder Path>/ORIGINAL_UPLOADS
+    once it has been split into one PDF per invoice. An older copy of the
+    same name there is replaced. Returns the destination path, or "".
+    Sample: move_pdf_to_original_uploads(r"D:\\PIIPS\\INPUT\\PT\\EXPENSES\\X\\bills.pdf")"""
+    base = (load_config().get("folder_path") or "").strip()
+    if not base or not src_path or not os.path.isfile(src_path):
+        return ""
+    target = os.path.join(base, ORIGINAL_UPLOADS_DIR)
+    dest = os.path.join(target, os.path.basename(src_path))
+    try:
+        os.makedirs(target, exist_ok=True)
+        if os.path.exists(dest):
+            os.remove(dest)
+        shutil.move(src_path, dest)
+    except OSError:
+        return ""
+    return dest
 
 
 _REASONS_FILE = "_reasons.json"

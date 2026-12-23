@@ -418,6 +418,11 @@ def _pincode(*texts):
         split = re.search(r"\b([1-8]\d{2})\s(\d{3})\b", text)
         if split:
             return split.group(1) + split.group(2)
+        # OCR dropped the space after the PIN, gluing it to the state name
+        # ("Mathura UP)281121Uttar Pradesh").
+        glued = re.search(r"(?<![0-9A-Za-z])([1-8]\d{5})(?=[A-Za-z])", text)
+        if glued:
+            return glued.group(1)
     return ""
 
 
@@ -2715,6 +2720,10 @@ def build_invoice_json(result, pdf_path=""):
         # database.py's _invoice_list and app.py's /api/invoices/pdf.
         "_page_start": result.get("PageStart") or 1,
         "_page_end": result.get("PageEnd") or 1,
+        # Set only for an invoice of a multi-invoice file (see ocr_engine's
+        # read_pdf): pages for its own PDF, and its own scan-clarity verdict.
+        "_attach_pages": result.get("AttachPages") or [],
+        "_scan_not_clear": bool(result.get("ScanNotClear")) if "AttachPages" in result else None,
     }
 
     if gstin_notes:

@@ -459,8 +459,19 @@ def _is_document_title(text):
     """A line made up ONLY of document-title vocabulary ("Invoice Cum
     Delivery Challan", "Tax Invoice / Bill of Supply", "Cash Memo") - a
     title banner, never a company name. Needs at least one strong title
-    word so a name that merely contains "Service" or "Sales" isn't caught."""
-    words = re.findall(r"[a-z]+", (text or "").lower())
+    word so a name that merely contains "Service" or "Sales" isn't caught.
+    OCR sometimes drops the space between two title words ("BILLOF SUPPLY"
+    for "BILL OF SUPPLY"), so a word that splits cleanly into two title
+    words counts as those two words."""
+    words = []
+    for w in re.findall(r"[a-z]+", (text or "").lower()):
+        if w not in _TITLE_WORDS:
+            split = next(((w[:i], w[i:]) for i in range(1, len(w))
+                          if w[:i] in _TITLE_WORDS and w[i:] in _TITLE_WORDS), None)
+            if split:
+                words.extend(split)
+                continue
+        words.append(w)
     return (bool(words)
             and all(w in _TITLE_WORDS for w in words)
             and any(w in _TITLE_ANCHOR_WORDS for w in words))

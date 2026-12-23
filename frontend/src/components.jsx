@@ -504,8 +504,15 @@ export function HeaderProgress({ user, onScheduledChange }) {
     const reading = segs.length >= 3 ? segs.slice(1, -1).filter((v) => v > 0 && v < 100).length : 0;
     const count = files && !isPreparing(job)
       ? ` · ${Math.min(job.processed, files)} of ${files} done${reading ? `, ${reading} reading` : ""}` : "";
+    // The page each file being read is on, just before the percent:
+    // "file 780: page 2 of 22" (first 3 files, then "+N more").
+    const rp = isPreparing(job) ? [] : (job.reading_pages || []);
+    const pages = rp.length
+      ? ` · ${rp.slice(0, 3).map((r) => `${files > 1 ? `file ${r.file_no}: ` : ""}page ${r.page} of ${r.pages}`).join(", ")}`
+        + (rp.length > 3 ? ` +${rp.length - 3} more` : "")
+      : "";
     const elapsed = job.elapsed_seconds != null ? ` · ${fmtElapsed(job.elapsed_seconds)}` : "";
-    return `${who}${count} · ${fmtPct(runPercent(job))}%${elapsed}`;
+    return `${who}${count}${pages} · ${fmtPct(runPercent(job))}%${elapsed}`;
   };
   return (
     <>

@@ -36,13 +36,15 @@ def extract_one(path, allow_scanned):
             from backend.reading.ocr_engine import OCREngine
             _engine = OCREngine()
 
-        last = [-1]
+        last = [None]
 
         def report(fraction):
+            # Percent and the page being read ("page 2 of 22") for the label.
             pct = int(fraction * 100)
-            if _progress_queue is not None and pct != last[0]:
-                last[0] = pct
-                _progress_queue.put((path, pct))
+            pos = _engine.page_pos
+            if _progress_queue is not None and (pct, pos) != last[0]:
+                last[0] = (pct, pos)
+                _progress_queue.put((path, pct, pos))
 
         return "ok", _engine.read_pdf(path, allow_scanned=allow_scanned, progress=report)
     except Exception as exc:  # noqa: BLE001 - reported back per file

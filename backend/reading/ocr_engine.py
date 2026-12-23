@@ -477,11 +477,36 @@ def _scan_not_clear(result):
     poor scan gives a complete but wrong invoice number ("R/2627/07461" for
     "RJ/2627/07461"). A clear scan of an untrained layout has normal
     confidence and still goes to NEW TEMPLATE."""
-    scores = [b["confidence"] for page in result["Pages"] for b in page.get("Boxes") or []
-              if b.get("confidence") is not None]
+    scores = [b["confidence"] for page in result["Pages"] for b in _text_boxes(page)]
     if not scores:
         return False
     return sum(sc < 0.80 for sc in scores) / len(scores) >= _UNCLEAR_LOW_CONFIDENCE_SHARE
+
+
+# A signature scribble or logo mark is read as a stray 1-3 character piece
+# ("O", "V", "NOW") far taller than the page's printed text. It is not
+# invoice text, so it does not count for or against the scan's clarity - on
+# a one-line bill those few pieces alone were over the 6% limit (RKS
+# INFOTECH, 2026-12-23) while every invoice field was read cleanly.
+_MARK_MAX_CHARS = 3
+_MARK_MIN_HEIGHT_RATIO = 1.5
+
+
+def _text_boxes(page):
+    """The page's boxes that are printed text: every box with a confidence,
+    except signature/logo marks (see _MARK_MAX_CHARS)."""
+    boxes = [b for b in page.get("Boxes") or [] if b.get("confidence") is not None]
+    heights = sorted(b.get("height") or 0 for b in boxes if b.get("height"))
+    if not heights:
+        return boxes
+    normal = heights[len(heights) // 2]
+
+    def is_mark(b):
+        chars = re.sub(r"[^0-9A-Za-z]", "", str(b.get("text") or ""))
+        return (len(chars) <= _MARK_MAX_CHARS
+                and (b.get("height") or 0) >= normal * _MARK_MIN_HEIGHT_RATIO)
+
+    return [b for b in boxes if not is_mark(b)]
 
 
 # Calibrated against a real survey of ~2,900 OCR'd text boxes across the
@@ -712,6 +737,15 @@ _UOM_AMOUNT_CLUSTER_RE = re.compile(
     r"(?i)\b(?:(?:nos|pcs|pc|set|sets|box|boxes|unit|units|qty)\s*[\d,]+\.\d{2}\s*)+"
     r"(?:nos|pcs|pc|set|sets|box|boxes|unit|units|qty)?\b"
 )
+
+# Unit words dropped from a line's description only when the word sits under
+# the Quantity/Rate/Per/Amount/Total column ("1 set", "3,500.00 set") - the
+# same word inside the Description column ("bottom cover set") is kept.
+_COLUMN_UNIT_WORDS = frozenset({
+    "no", "nos", "pcs", "pc", "set", "sets", "box", "boxes", "unit", "units",
+    "qty", "each", "ea", "pair", "pairs", "pkt", "pkts", "pack", "roll",
+    "rolls", "mtr", "mtrs", "kg", "kgs", "ltr", "ltrs", "lot", "job",
+})
 
 # A "Financial Year" marker on its own continuation/spec line ("AMC FOR
 # NSDL EQUITY ISIN: INE2PP801014 FOR FY 2026-27") sometimes loses BOTH
@@ -1346,6 +1380,9 @@ class OCREngine:
     # that range the page currently being processed covers.
     _progress_cb = None
     _page_span = (0.0, 1.0)
+    # (page being read, pages in the file) while read_pdf runs, for the
+    # "page 2 of 22" on the progress label. None before the pages are known.
+    page_pos = None
 
     def _report(self, fraction):
         """Report progress within the current page (0..1), mapped into the
@@ -2680,11 +2717,13 @@ class OCREngine:
 
         self._progress_cb = progress
         self._page_span = (0.0, 1.0)
+        self.page_pos = None
         if progress:
             progress(0.02)
 
         self._letterhead_image = False
         page_inputs = self._page_inputs(pdf_path)
+        self.page_pos = (0, len(page_inputs))
         if progress:
             progress(0.15)
 
@@ -2784,8 +2823,14 @@ class OCREngine:
         groups = []
 
         def _new_group():
+            # "pages": pages whose content this invoice uses; "attach": every
+            # page that belongs in this invoice's own PDF (its pages plus its
+            # duplicate copies, e-Way Bill and wrapper pages) - used only
+            # when a file holds more than one invoice (processor.py splits
+            # it into one PDF per invoice).
             return {"text": [], "fields": [], "items": [], "tax": [], "invoice_no": "",
-                     "invoice_no_votes": [], "page_start": None, "page_end": None}
+                     "invoice_no_votes": [], "page_start": None, "page_end": None,
+                     "pages": [], "attach": []}
 
         for page_no, (boxes, image, _is_broken_font) in enumerate(
             page_inputs,
@@ -2793,6 +2838,7 @@ class OCREngine:
         ):
 
 
+            self.page_pos = (page_no, len(page_inputs))
             # This page's slice of the 0.25 .. 0.97 stretch of the bar.
             self._page_span = (
                 0.25 + 0.72 * (page_no - 1) / len(page_inputs),
@@ -2850,6 +2896,14 @@ class OCREngine:
                 )
                 and not re.search(r"original\s+(for|copy)", page_text, re.IGNORECASE)
             ):
+                # Still no data from it - but it belongs in its own
+                # invoice's PDF: the group with the same invoice no.,
+                # else the current one.
+                copy_no = ((page.get("Header") or {}).get("Fields", {}) or {}).get("Invoice No.") or ""
+                copy_no = copy_no.strip()
+                owner = next((g for g in groups if copy_no and g["invoice_no"]
+                              and not _invoice_no_differs(copy_no, g["invoice_no"])), groups[-1])
+                owner["attach"].append(page_no)
                 continue
 
             page_fields = (page.get("Header") or {}).get("Fields", {}) or {}
@@ -2893,9 +2947,11 @@ class OCREngine:
             if group["page_start"] is None:
                 group["page_start"] = page_no
             group["page_end"] = page_no
+            group["attach"].append(page_no)
 
             if is_eway_bill_page or is_pure_wrapper_page:
                 continue
+            group["pages"].append(page_no)
 
             if is_text_only_page:
                 # Its own Fields/Items are never trustworthy (see note
@@ -2985,10 +3041,33 @@ class OCREngine:
         for g in groups:
             g["invoice_no"] = _resolve_consensus_value(g["invoice_no_votes"])
 
+        # Several invoices in one file only: the same invoice printed twice
+        # (a second original further on) is kept once - the first copy's
+        # data, with the later copy's pages added to its own PDF.
+        if len(groups) > 1:
+            kept = []
+            for g in groups:
+                same = next((k for k in kept if g["invoice_no"] and k["invoice_no"]
+                             and not _invoice_no_differs(g["invoice_no"], k["invoice_no"])), None)
+                if same is None:
+                    kept.append(g)
+                else:
+                    same["attach"].extend(g["attach"])
+            groups = kept
+
         if progress:
             progress(0.97)
 
         result["Invoices"] = [self._merge_group(g) for g in groups]
+        if len(groups) > 1:
+            # Each invoice of a multi-invoice file is judged on its own pages
+            # (processor.py); a single-invoice file keeps the file-level
+            # ScanNotClear below.
+            for g, inv in zip(groups, result["Invoices"]):
+                own = [result["Pages"][n - 1] for n in g["pages"] if 0 < n <= len(result["Pages"])]
+                inv["PageList"] = list(g["pages"])
+                inv["AttachPages"] = sorted(set(g["attach"]))
+                inv["ScanNotClear"] = bool(rasterised) and bool(own) and _scan_not_clear({"Pages": own})
         # True when nothing was read from a picture: every character is the
         # PDF's own text, so it can be kept exactly as printed.
         text_layer = bool(page_inputs) and all(
@@ -4380,6 +4459,15 @@ class OCREngine:
                         and (is_number(t) or number_with_unit(t) is not None)
                     ):
                         continue
+                    # A unit word is_unit doesn't list ("set", "box",
+                    # "pair") printed in the Quantity ("1 set") or per-unit
+                    # column ("3,500.00 set") is the unit, not description
+                    # text (1786.pdf: "CAN DRC 240 ROLLER KIT set set
+                    # Import"). Only by position: the same word inside the
+                    # Description column ("bottom cover set") is kept.
+                    if (col in ("Quantity", "Rate", "Per", "Amount", "Total")
+                            and t.lower().strip(".,)") in _COLUMN_UNIT_WORDS):
+                        continue
                 out.append((w, t))
             if not out:
                 return ""
@@ -5566,6 +5654,14 @@ class OCREngine:
                         # Direct 0 % 6 AP Warranty 35B04F0685" bled in
                         # both this way.
                         if col in ("Discount", "Warranty", "RateIncl"):
+                            continue
+
+                        # A bare unit word under the Quantity/Rate/Per/
+                        # Amount/Total column ("1 set", "3,500.00 set") is
+                        # the line's unit, not description text (1786.pdf:
+                        # "CAN DRC 240 ROLLER KIT set set Import").
+                        if (col in ("Quantity", "Rate", "Per", "Amount", "Total")
+                                and txt.lower().strip(".,)") in _COLUMN_UNIT_WORDS):
                             continue
 
                         # Numbers under other columns are ignored; free
@@ -6932,6 +7028,16 @@ class OCREngine:
                     )
                     if first_word and not is_unit_word and not any(c.islower() for c in first_word):
                         match = None
+
+                # A quantity printed with its unit ("1 set", "2 Nos") further
+                # along the row is the Quantity cell, not a serial + text:
+                # split, its unit word was moved to the description start
+                # (1786.pdf: "CAN DRC 240 ROLLER KIT set ..."). Only the
+                # row's first box can be a serial ("03 QTY" total row).
+                if (match and re.fullmatch(r"\d+\s*[A-Za-z]+\.?", text)
+                        and match.group(2).lower().strip(".,)") in _COLUMN_UNIT_WORDS
+                        and any(o is not word and o["x"] < word["x"] for o in row)):
+                    match = None
 
                 if match:
 

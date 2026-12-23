@@ -42,6 +42,7 @@ from backend.services import service_api
 from backend.reading import proof
 from backend.reading import vendor_code
 from backend.reading import buyer_order
+from backend.reading import gl_code as gl_code_lib
 
 # On a scanned/OCR'd page, a missing PDF-sourced field is normally left as
 # DATA MISMATCH (see _save_batch_to_db) - far more likely this one
@@ -118,6 +119,7 @@ class ProcessingJob:
         self.file_total = 0              # files only
         self.file_order = []             # source paths, in the order the pieces are drawn
         self.file_progress = {}          # path -> 0..100 (that file's own bar)
+        self.file_page = {}              # path -> (page being read, pages in the file)
         self.sync_progress = 0           # 0..100 of the final Service First sync / save piece
         self.processed = 0
         self.current_file = ""
@@ -158,12 +160,27 @@ class ProcessingJob:
             return 100 if self.status == "completed" else min(pct, 99)
         return round(self.processed / self.total * 100, 2)
 
-    def set_file_progress(self, path, pct):
+    def set_file_progress(self, path, pct, page_pos=None):
         """Record one file's own progress (never backwards, 99 max until its
-        extraction has actually finished). Sample: job.set_file_progress(p, 40)"""
+        extraction has actually finished), and the page being read, as
+        (page, pages). Sample: job.set_file_progress(p, 40, (2, 22))"""
         with self._lock:
             if path in self.file_progress and self.file_progress[path] < 100:
                 self.file_progress[path] = max(self.file_progress[path], min(int(pct), 99))
+                if page_pos and page_pos[1]:
+                    self.file_page[path] = (int(page_pos[0]), int(page_pos[1]))
+
+    def _reading_pages(self):
+        """Files being read right now and the page each is on, in bar order:
+        [{"file_no": 780, "file": "a.pdf", "page": 2, "pages": 22}].
+        Caller holds the lock."""
+        out = []
+        for i, p in enumerate(self.file_order, start=1):
+            if 0 < self.file_progress.get(p, 0) < 100 and p in self.file_page:
+                page, pages = self.file_page[p]
+                out.append({"file_no": i, "file": os.path.basename(p),
+                            "page": max(1, min(page, pages)), "pages": pages})
+        return out
 
     def finish_file(self, path):
         with self._lock:
@@ -242,6 +259,8 @@ class ProcessingJob:
                     1 for v in self.file_progress.values() if 0 < v < 100
                 ),
                 "current_file": self.current_file,
+                # each file being read now and its page: "page 2 of 22"
+                "reading_pages": self._reading_pages(),
                 "stage": self.stage,
                 "error": self.error,
                 "export_file": self.export_file,
@@ -784,6 +803,8 @@ class JobManager:
                     rec["reason"] = verdict["reason"]
                 if ctx.get("_reprocess_into_header_id"):
                     rec["_reprocess_into_header_id"] = ctx["_reprocess_into_header_id"]
+                if ctx.get("split_path"):
+                    rec["split_path"] = ctx["split_path"]
                 return rec
 
             last_chunk = {k: c for k, _files, c in file_groups}
@@ -831,7 +852,9 @@ class JobManager:
 
                         else:
 
-                            if ocr_result.get("ScanNotClear"):
+                            # A file of several invoices is judged invoice by
+                            # invoice instead (each one's own pages - below).
+                            if ocr_result.get("ScanNotClear") and len(ocr_result.get("Invoices") or [ocr_result]) <= 1:
                                 raise ValueError(
                                     f"{proof.POOR_PDF} - the scan is not clear. "
                                     "Please upload a clearer PDF."
@@ -871,7 +894,36 @@ class JobManager:
                                 # uploaded (Airtel's 1-page account summary
                                 # without its tax invoice pages).
                                 raise ValueError(proof.INCOMPLETE_INVOICE)
-                            if fmt_name is not None and ocr_result.get("IsScanned"):
+                            # Several invoices in one file: each is judged on its
+                            # own - a failing one becomes its own UNSUPPORTED
+                            # record, the others go on (group_reject, used in
+                            # the loop below). One invoice: the whole file is
+                            # rejected, as before.
+                            group_reject = {}
+                            if multi:
+                                for idx, data in enumerate(group_data):
+                                    reason = None
+                                    if data.get("_scan_not_clear"):
+                                        reason = (f"{proof.POOR_PDF} - the scan is not clear. "
+                                                  "Please upload a clearer PDF.")
+                                    elif fmt_name is not None and ocr_result.get("IsScanned"):
+                                        doubtful = self._unproven_fields(
+                                            job, src_path, [data], ocr_result, vendor_history)
+                                        if doubtful:
+                                            reason = proof.poor_pdf_reason(doubtful)
+                                    if reason is None and fmt_name is not None:
+                                        history = vendor_history.get(data.get("seller_gstin") or "")
+                                        if proof.invoice_no_off_pattern(data, history):
+                                            joined = proof.join_split_invoice_no(
+                                                data.get("invoice_no"), ocr_result.get("Pages"),
+                                                proof.vendor_invoice_no_shapes(data.get("seller_gstin"), fmt_name))
+                                            if joined:
+                                                data["invoice_no"] = joined
+                                        if proof.invoice_no_off_pattern(data, history):
+                                            reason = proof.OFF_PATTERN_REASON.format(number=data.get("invoice_no"))
+                                    if reason:
+                                        group_reject[idx] = reason
+                            if not multi and fmt_name is not None and ocr_result.get("IsScanned"):
                                 doubtful = self._unproven_fields(
                                     job, src_path, group_data, ocr_result, vendor_history)
                                 if doubtful:
@@ -879,7 +931,7 @@ class JobManager:
                             # Every bill, original or scanned: an invoice No. that
                             # is not one of its vendor's own shapes (see
                             # proof.invoice_no_off_pattern) is not saved.
-                            if fmt_name is not None:
+                            if not multi and fmt_name is not None:
                                 for data in group_data:
                                     # "GST 25-26/4119" read as "GST": the rest
                                     # of the number from this same PDF.
@@ -894,6 +946,19 @@ class JobManager:
                                             data, vendor_history.get(data.get("seller_gstin") or "")):
                                         raise ValueError(proof.OFF_PATTERN_REASON.format(
                                             number=data.get("invoice_no")))
+
+                            # Several invoices in one file: one PDF each (its
+                            # pages + duplicate copies + e-Way Bill), and the
+                            # file's G/L code for an EXPENSES invoice that has
+                            # none of its own - only when the whole file has
+                            # exactly one G/L code.
+                            split_files, file_gl_codes = {}, []
+                            if multi:
+                                for page in ocr_result.get("Pages") or []:
+                                    for code in gl_code_lib.find_gl_codes(page.get("Text") or ""):
+                                        if code not in file_gl_codes:
+                                            file_gl_codes.append(code)
+                                split_files = self._split_pdf(job, src_path, filename, group_data)
 
                             for group_idx, data in enumerate(group_data):
 
@@ -990,6 +1055,21 @@ class JobManager:
                                     "src_path": src_path, "inv_no": inv_no,
                                     "static": static, "tkey": tkey,
                                 }
+                                # Its own split PDF (several invoices in one
+                                # file): the record, status folder and viewer
+                                # use that file - the whole of it, so no page
+                                # range. `rel` stays the uploaded file's, which
+                                # is what links the upload log.
+                                if group_idx in split_files:
+                                    ctx["filename"] = os.path.basename(split_files[group_idx])
+                                    ctx["src_path"] = ctx["split_path"] = split_files[group_idx]
+                                    data["_page_start"] = data["_page_end"] = None
+                                if group_idx in group_reject:
+                                    records.append(_finish_group(ctx, {
+                                        "status": "UNSUPPORTED", "is_active": False,
+                                        "is_synced": False, "reason": group_reject[group_idx],
+                                    }))
+                                    continue
 
                                 # Already saved (any batch) - matched by
                                 # (Invoice No., vendor/format, Buyer's Order No.)
@@ -1040,7 +1120,7 @@ class JobManager:
                                 if (match_key not in invoice_map
                                         and (invoice_map.get(untrained_key) or {}).get("reprocessable")
                                         and (invoice_map[untrained_key].get("filename") or "").lower()
-                                        == filename.lower()):
+                                        == ctx["filename"].lower()):
                                     lookup_key = untrained_key
                                 # A PART invoice parked at BUYER ORDER NO DOESN'T
                                 # EXIST, uploaded again (usually with the PO typed
@@ -1297,7 +1377,8 @@ class JobManager:
                                     # form) is how this one gets fixed.
                                     gl_code_verdict = None
                                     if invoice_type == "EXPENSES":
-                                        gl_codes = data.get("_gl_codes") or []
+                                        gl_codes = data.get("_gl_codes") or (
+                                            file_gl_codes if len(file_gl_codes) == 1 else [])
                                         # An empty items list already routed to
                                         # NEW TEMPLATE via no_real_items above -
                                         # items is never empty here.
@@ -1363,6 +1444,12 @@ class JobManager:
                                     # queue it for the one batched lookup after
                                     # every file in this run has been extracted.
                                     pending.append(ctx)
+
+                            # Split into one PDF per invoice: the file as
+                            # uploaded is kept in ORIGINAL_UPLOADS.
+                            if split_files:
+                                from backend.db import config_store
+                                config_store.move_pdf_to_original_uploads(src_path)
 
                     except Exception as exc:  # noqa: BLE001 - report, keep going
 
@@ -1776,12 +1863,13 @@ class JobManager:
         """Feed the workers' per-file progress messages into the running job."""
         while True:
             try:
-                path, pct = queue.get()
+                msg = queue.get()
             except Exception:  # noqa: BLE001 - queue closed
                 return
+            path, pct = msg[0], msg[1]
             job = cls._path_jobs.get(path)
             if job is not None:
-                job.set_file_progress(path, pct)
+                job.set_file_progress(path, pct, msg[2] if len(msg) > 2 else None)
 
     @classmethod
     def _get_pool(cls, workers):
@@ -1882,7 +1970,7 @@ class JobManager:
                     engine.append(OCREngine())
                 return engine[0].read_pdf(
                     path, allow_scanned=allow_fn(path),
-                    progress=lambda f, p=path: job.set_file_progress(p, int(f * 100)),
+                    progress=lambda f, p=path: job.set_file_progress(p, int(f * 100), engine[0].page_pos),
                 )
 
         workers = self._worker_count(len(source_files))
@@ -2395,11 +2483,54 @@ class JobManager:
                 status = r.get("_status") or "EXTRACTED"
                 rel = r.get("rel") or r.get("file")
                 src = os.path.join(job.source_folder, rel.replace("/", os.sep)) if rel else None
+                if r.get("split_path"):
+                    src = r["split_path"]      # one invoice of a split file
                 moved = config_store.move_pdf_to_status(r.get("file"), status, src_path=src)
                 if moved and status == "UNSUPPORTED" and r.get("reason"):
                     config_store.save_unsupported_reason(r.get("file"), r["reason"])
         except Exception:  # noqa: BLE001 - best-effort file organisation
             traceback.print_exc()
+
+    @staticmethod
+    def _split_pdf(job, src_path, filename, group_data):
+        """One PDF per invoice of a multi-invoice file: its own pages plus its
+        duplicate copies and e-Way Bill pages (data["_attach_pages"]), named
+        <Invoice No.><original name>. Written to a folder of this run's own
+        (not Input, so a failed run never leaves them to be read as new
+        uploads); _move_by_status moves each to its status folder.
+        Returns {group index: path}; {} when the file can't be split (not a
+        PDF, or no page list), so it is handled as one file as before.
+        Sample: _split_pdf(job, "D:/.../bills.pdf", "bills.pdf", group_data)"""
+        if not str(src_path).lower().endswith(".pdf"):
+            return {}
+        if not all(d.get("_attach_pages") for d in group_data):
+            return {}
+        import fitz  # pymupdf
+        import tempfile
+        out_dir = getattr(job, "_split_dir", None)
+        if not out_dir:
+            out_dir = job._split_dir = tempfile.mkdtemp(prefix=f"piips_split_{job.job_id}_")
+        paths, used = {}, set()
+        try:
+            with fitz.open(src_path) as src:
+                for idx, data in enumerate(group_data):
+                    no = re.sub(r'[\\/:*?"<>|\s]+', "-", str(data.get("invoice_no") or "").strip()).strip("-.")
+                    name = f"{no or f'Invoice{idx + 1}'}{filename}"
+                    while name.lower() in used:
+                        name = f"{os.path.splitext(name)[0]}-{idx + 1}{os.path.splitext(name)[1]}"
+                    used.add(name.lower())
+                    part = fitz.open()
+                    for page_no in sorted(set(data["_attach_pages"])):
+                        if 1 <= page_no <= src.page_count:
+                            part.insert_pdf(src, from_page=page_no - 1, to_page=page_no - 1)
+                    path = os.path.join(out_dir, name)
+                    part.save(path)
+                    part.close()
+                    paths[idx] = path
+        except Exception:  # noqa: BLE001 - can't split: handled as one file, as before
+            traceback.print_exc()
+            return {}
+        return paths
 
     @staticmethod
     def _unproven_fields(job, src_path, group_data, ocr_result, vendor_history):
