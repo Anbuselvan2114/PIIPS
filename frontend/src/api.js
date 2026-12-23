@@ -41,6 +41,13 @@ const endSessionIfExpired = (res, sentToken) => {
   }
 };
 
+// 502/503/504 with no PIIPS message in the body come from the web server in
+// front of PIIPS when it can't reach the PIIPS service (restarting, network
+// drop) - its own text ("Bad Gateway") means nothing to a user. A PIIPS
+// message sent with one of these codes is still shown as it is.
+const NETWORK_ISSUE = "Network issue: could not connect to the PIIPS server. Please try again in a moment.";
+const isGatewayError = (res) => [502, 503, 504].includes(res.status);
+
 // Shared by request() and downloadBatchFile(): pull a clean message out of
 // a non-ok response's {"detail": ...} body (FastAPI's error shape).
 async function errorMessageFor(res) {
@@ -48,6 +55,7 @@ async function errorMessageFor(res) {
   try {
     detail = (await res.json()).detail;
   } catch {
+    if (isGatewayError(res)) return NETWORK_ISSUE;
     detail = res.statusText;
   }
   const message =
@@ -544,7 +552,10 @@ export const createAnnouncement = async ({ title, body_text, video_url, end_date
   if (!res.ok) {
     endSessionIfExpired(res, !!getToken());
     let detail;
-    try { detail = (await res.json()).detail; } catch { detail = res.statusText; }
+    try { detail = (await res.json()).detail; } catch {
+      if (isGatewayError(res)) throw new Error(NETWORK_ISSUE);
+      detail = res.statusText;
+    }
     throw new Error((typeof detail === "string" ? detail : detail?.message) || `Request failed (${res.status})`);
   }
   return res.json();
@@ -593,6 +604,7 @@ export const uploadInputFiles = async (fileList, subpath = "", user_id) => {
     try {
       detail = (await res.json()).detail;
     } catch {
+      if (isGatewayError(res)) throw new Error(NETWORK_ISSUE);
       detail = res.statusText;
     }
     throw new Error(
