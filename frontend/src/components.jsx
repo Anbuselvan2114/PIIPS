@@ -385,10 +385,11 @@ export function runPercent(job) {
   return job?.status === "completed" ? 100 : Math.min(pct, 99);
 }
 
-// Soft, natural tones along one smooth path (blue -> teal -> sage -> olive
-// -> ochre -> clay): the templates of a run are spread evenly along it, so
-// each colour flows gently into the next instead of contrasting with it.
-const TEMPLATE_PATH = [[91, 141, 184], [94, 158, 158], [110, 159, 134], [142, 154, 98], [194, 155, 95], [176, 128, 112]];
+// Soft, natural tones along one smooth path (sage green -> teal -> blue ->
+// slate -> muted violet -> dusty rose): the templates of a run are spread
+// evenly along it, so each colour flows gently into the next instead of
+// contrasting with it.
+const TEMPLATE_PATH = [[110, 159, 134], [94, 158, 158], [91, 141, 184], [112, 128, 184], [140, 120, 170], [168, 118, 140]];
 export function templateColour(i, count) {
   if (!count || count < 2) return undefined;
   const t = (i / (count - 1)) * (TEMPLATE_PATH.length - 1) * Math.min(1, (count - 1) / 5);
