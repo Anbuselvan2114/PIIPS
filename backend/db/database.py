@@ -657,6 +657,11 @@ def template_key_from_rel(rel):
     three folders. Sample: template_key_from_rel("PT/EXPENSES/Services_Chennai/a.pdf")
     -> "PT\\EXPENSES\\Services_Chennai"; "" when the path has no template folders."""
     parts = [p for p in str(rel or "").replace("\\", "/").split("/") if p]
+    # A GST-unregistered vendor template is one level deeper:
+    # "PT/SERVICE/UnRegistered/Outlocation/a.pdf" -> "PT\\SERVICE\\UnRegistered\\Outlocation".
+    # Only that exact third folder; registered paths are read as before.
+    if len(parts) >= 5 and parts[2].lower() == "unregistered":
+        return "\\".join(parts[:4])
     return "\\".join(parts[:3]) if len(parts) >= 4 else ""
 
 
@@ -4865,6 +4870,12 @@ _MENU_TABLE_DDL = [
     # starting point the old per-type toggles had.
     "IF COL_LENGTH('dbo.tbl_Template','AllowScannedPdfs') IS NULL "
     "ALTER TABLE dbo.tbl_Template ADD AllowScannedPdfs BIT NOT NULL DEFAULT 0",
+    # The template's vendors are not GST registered (no GSTIN) - ticked on
+    # the Template screen; such a template lives under an "UnRegistered"
+    # level (PT\SERVICE\UnRegistered\Outlocation). Off by default: every
+    # existing template stays a GST-registered vendor template.
+    "IF COL_LENGTH('dbo.tbl_Template','GstUnregistered') IS NULL "
+    "ALTER TABLE dbo.tbl_Template ADD GstUnregistered BIT NOT NULL DEFAULT 0",
     # Template static values (child of tbl_Template) — normalized one row
     # per (template, sheet, column).
     """
@@ -5292,7 +5303,8 @@ _MENU_PROC_DDL = [
         @UserId         INT = NULL,
         @InvoiceType    NVARCHAR(20) = NULL,
         @OldTemplateKey NVARCHAR(500) = NULL,
-        @AllowScannedPdfs BIT = 0
+        @AllowScannedPdfs BIT = 0,
+        @GstUnregistered BIT = 0
     AS
     BEGIN
         SET NOCOUNT ON;
@@ -5313,8 +5325,8 @@ _MENU_PROC_DDL = [
         IF @TemplateId IS NULL
         BEGIN
             INSERT INTO dbo.tbl_Template
-                (Entity, Name, TemplateKey, PONumberFormat, InvoiceType, CreatedById, CreatedDatetime, IsActive, AllowScannedPdfs)
-            VALUES (@Entity, @Name, @TemplateKey, @PONumberFormat, @InvoiceType, @UserId, GETDATE(), 1, @AllowScannedPdfs);
+                (Entity, Name, TemplateKey, PONumberFormat, InvoiceType, CreatedById, CreatedDatetime, IsActive, AllowScannedPdfs, GstUnregistered)
+            VALUES (@Entity, @Name, @TemplateKey, @PONumberFormat, @InvoiceType, @UserId, GETDATE(), 1, @AllowScannedPdfs, @GstUnregistered);
             SET @TemplateId = SCOPE_IDENTITY();
         END
         ELSE
@@ -5322,6 +5334,7 @@ _MENU_PROC_DDL = [
             UPDATE dbo.tbl_Template
                SET Entity = @Entity, Name = @Name, TemplateKey = @TemplateKey, PONumberFormat = @PONumberFormat,
                    InvoiceType = @InvoiceType, AllowScannedPdfs = @AllowScannedPdfs,
+                   GstUnregistered = @GstUnregistered,
                    IsActive = 1, ModifiedById = @UserId, ModifiedDatetime = GETDATE()
              WHERE Id = @TemplateId;
         END
@@ -6165,7 +6178,7 @@ _MENU_PROC_DDL = [
         -- must only ever see ACTIVE templates (invoice processing itself)
         -- filters IsActive on the Python side, never relies on this
         -- proc excluding inactive rows.
-        SELECT Id, TemplateKey, PONumberFormat, IsActive, AllowScannedPdfs
+        SELECT Id, TemplateKey, PONumberFormat, IsActive, AllowScannedPdfs, GstUnregistered
         FROM dbo.tbl_Template WITH (NOLOCK);
 
         SELECT sv.TemplateId, sv.SheetName, sv.ColumnName, sv.StaticValue
@@ -7066,9 +7079,10 @@ def get_templates_data():
         cur.execute("EXEC dbo.usp_GetTemplates")
 
         temps, id_to_key = {}, {}
-        for tid, key, po, is_active, allow_scanned in cur.fetchall():
+        for tid, key, po, is_active, allow_scanned, gst_unreg in cur.fetchall():
             temps[key] = {"PO_Number_Format": po or "", "IsActive": bool(is_active),
-                          "AllowScannedPdfs": bool(allow_scanned)}
+                          "AllowScannedPdfs": bool(allow_scanned),
+                          "GstUnregistered": bool(gst_unreg)}
             id_to_key[tid] = key
 
         if cur.nextset():
@@ -7260,7 +7274,7 @@ def template_incomplete_batches(entity, invoice_type, name):
 
 
 def save_template(entity, name, template_key, po_format, static, user_id=None, invoice_type=None,
-                   old_template_key=None, allow_scanned_pdfs=False):
+                   old_template_key=None, allow_scanned_pdfs=False, gst_unregistered=False):
     """Upsert one template header and MERGE its static values in bulk.
     `old_template_key`, when given and different from `template_key`, is a
     RENAME: the row is found by the OLD key and its Name/TemplateKey are
@@ -7280,10 +7294,11 @@ def save_template(entity, name, template_key, po_format, static, user_id=None, i
     try:
         cur = conn.cursor()
         cur.execute(
-            "EXEC dbo.usp_SaveTemplate ?, ?, ?, ?, ?, ?, ?, ?, ?",
+            "EXEC dbo.usp_SaveTemplate ?, ?, ?, ?, ?, ?, ?, ?, ?, ?",
             entity, name, template_key, (po_format or None), rows, user_id, invoice_type,
             old_template_key if old_template_key and old_template_key != template_key else None,
             1 if allow_scanned_pdfs else 0,
+            1 if gst_unregistered else 0,
         )
         conn.commit()
     finally:

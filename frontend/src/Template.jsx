@@ -70,7 +70,7 @@ export default function Template({ user }) {
             return { _key: key, template: key, entity: key.split("\\")[0],
                      invoiceType: key.split("\\")[1],
                      po: t.PO_Number_Format || "", statics: count, isActive,
-                     allowScanned: !!t.AllowScannedPdfs };
+                     allowScanned: !!t.AllowScannedPdfs, gstUnregistered: !!t.GstUnregistered };
           })}
           searchKeys={["template", "entity", "invoiceType", "po"]} empty="No templates yet."
           defaultSortKey="invoiceType"
@@ -85,6 +85,10 @@ export default function Template({ user }) {
             { key: "invoiceType", label: "Invoice Type" },
             { key: "po", label: "PO Number Format" },
             { key: "statics", label: "Static values" },
+            { key: "gstUnregistered", label: "GST",
+              render: (r) => <span style={{ fontWeight: 600, color: r.gstUnregistered ? "var(--warning, #b45309)" : "var(--muted)" }}>
+                                {r.gstUnregistered ? "Unregistered" : "Registered"}
+                              </span> },
             { key: "allowScanned", label: "Scanned/Photocopied",
               render: (r) => <span style={{ fontWeight: 600, color: r.allowScanned ? "var(--success)" : "var(--muted)" }}>
                                 {r.allowScanned ? "Allowed" : "Not allowed"}
@@ -139,7 +143,16 @@ function TemplateEdit({ data, sources, editKey, user, onBack }) {
 
   const [entity, setEntity] = useState(editKey ? editKey.split("\\")[0] : entities[0] || "");
   const [invoiceType, setInvoiceType] = useState(editKey ? editKey.split("\\")[1] : (invoiceTypes || [])[0] || "");
-  const [name, setName] = useState(editKey ? editKey.split("\\").slice(2).join("\\") : "");
+  // An unregistered vendor template is saved under the UnRegistered level
+  // (PT\\SERVICE\\UnRegistered\\Outlocation); the name box shows only the
+  // plain name and the tick below says which level it lives under.
+  const [gstUnregistered, setGstUnregistered] = useState(!!existing?.GstUnregistered);
+  const [name, setName] = useState(() => {
+    if (!editKey) return "";
+    const plain = editKey.split("\\").slice(2).join("\\");
+    return existing?.GstUnregistered ? plain.replace(/^unregistered[\\/]+/i, "") : plain;
+  });
+  const fullKey = `${entity}\\${invoiceType}\\${gstUnregistered ? "UnRegistered\\" : ""}${name.trim()}`;
   const [poFormat, setPoFormat] = useState(existing?.PO_Number_Format || "");
   // Default when creating a new template, every invoice type: unchecked.
   // A Super Admin can still turn it on per template - this is just the
@@ -240,6 +253,7 @@ function TemplateEdit({ data, sources, editKey, user, onBack }) {
         entity, invoice_type: invoiceType, name, po_format: poFormat, static: staticObj,
         user_id: user?.user_id, original_key: currentKey || undefined,
         allow_scanned_pdfs: allowScannedPdfs,
+        gst_unregistered: gstUnregistered,
       });
       setMessage({ ok: true, text: currentKey && currentKey !== r.key ? `Renamed to "${r.key}".` : `Saved "${r.key}".` });
       setCurrentKey(r.key);
@@ -275,6 +289,18 @@ function TemplateEdit({ data, sources, editKey, user, onBack }) {
             <label className="label">PO Number Format</label>
             <input value={poFormat} onChange={(e) => setPoFormat(e.target.value)} placeholder="PO-2627-" />
           </div>
+        </div>
+        <div className="field" style={{ marginTop: 10 }}>
+          <label style={{ display: "inline-flex", alignItems: "center", gap: 10, cursor: "pointer" }}>
+            <input type="checkbox" checked={gstUnregistered}
+                   onChange={(e) => setGstUnregistered(e.target.checked)} />
+            <span>GST Unregistered vendor template</span>
+          </label>
+          <p className="hint" style={{ marginTop: 4 }}>
+            Tick for vendors with no GST number. The template is kept under its own
+            UnRegistered level, apart from the GST-registered templates.
+            Template path: <b className="mono">{fullKey}</b>
+          </p>
         </div>
         {isSuperAdmin && (
           <div className="field" style={{ marginTop: 10 }}>

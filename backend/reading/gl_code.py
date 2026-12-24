@@ -121,7 +121,8 @@ _LABEL_RE = re.compile(r"(?i)\bg[\s/.]*[lt]?\s*code(?:\b|(?=\d[:;\-]))")
 # The second form is a handwritten "G/L" run straight into "code" with its
 # stroke read as a letter ("GrC0de-40301014" for "G/L Code:-40301014").
 # "s" is excluded so a "GST Code" caption never counts.
-_GARBLED_LABEL_RE = re.compile(r"(?i)^(?:.{0,4}\b|g[^\ss]{1,2})c[o0]de\b")
+_GARBLED_LABEL_RE = re.compile(r"(?i)^(?!\W*(?:pin|zip|post(?:al)?)\s*c[o0]de\b)(?:.{0,4}\b|g[^\ss]{1,2})c[o0]de\b")
+# ("Pin Code- 785612" is an address pin code, never a GL Code caption.)
 
 # A numbered-list entry: "1.", "1)", "1 -", ... followed by a run of
 # digits (or confusable letters - see _normalize_digits) - the Nth entry

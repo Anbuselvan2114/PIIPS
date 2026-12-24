@@ -1467,6 +1467,16 @@ def extract(header_rows, footer_rows, page_width):
         )
         if m:
             fields["Dated"] = m.group(1).strip()
+    # Same "Dt" label with an all-digit date ("Dt : 22.10.26",
+    # "Dt : 24-12-2026") - freelancer bills print it this way.
+    if "Dated" not in fields:
+        m = re.search(
+            r"\bDT\s*[:\-]?\s*(\d{1,2}[./-]\d{1,2}[./-](?:\d{4}|\d{2}))(?![\d./-])",
+            "\n".join(_row_text(row) for row in rows),
+            re.IGNORECASE,
+        )
+        if m:
+            fields["Dated"] = m.group(1).strip()
 
     # A franchise letterhead carries the parent brand on top and names the
     # business actually billing on its own "FRANCHISEE:- <name>" row.
@@ -2705,6 +2715,7 @@ def extract(header_rows, footer_rows, page_width):
     _apply_recipient_block(fields, rows, divider)
     _apply_stacked_captions(fields, rows, divider)
     _apply_left_column_pair(fields, rows, divider)
+    _apply_unregistered_letterhead(fields, rows)
     if fields.get("Seller Address"):
         fields["Seller Address"] = "\n".join(
             ln for ln in fields["Seller Address"].split("\n")
@@ -2937,6 +2948,36 @@ def _apply_left_column_pair(fields, rows, divider):
         if len(lines) >= 2 and _PIN_LINE_RE.search(lines[-1]) and not lines[0][:1].isdigit():
             fields[f"{section} Name"] = lines[0]
             fields[f"{section} Address"] = "\n".join(lines[1:])
+
+
+def _apply_unregistered_letterhead(fields, rows):
+    """A GST-unregistered freelancer's own letter-style bill: no GSTIN, the
+    payee's centered letterhead above a bare "To," salutation - its first
+    line is the name, the lines below it (to the "To,") the address, less
+    its phone/e-mail lines. Without this the town line glues onto the name
+    ("BISHAL BHUMIJ DIBRUGARH -Assam") and "Mail ID ..." becomes the address.
+    Never fires when any GSTIN was read or no "To," row exists."""
+    if fields.get("Seller GSTIN/UIN") or fields.get("Buyer GSTIN/UIN"):
+        return
+    texts = [_row_text(r).strip() for r in rows]
+    to_row = next((i for i, t in enumerate(texts)
+                   if re.fullmatch(r"to\s*[,:.\-]*", t, re.IGNORECASE)), None)
+    if not to_row:
+        return
+    head = [t for t in texts[:to_row] if re.search(r"[A-Za-z]{2}", t)]
+    if len(head) < 2:
+        return
+    name = re.sub(r"(?i)^.{0,25}\bname\s*[:\-]\s*", "", head[0]).strip(" .,:;-")
+    address = []
+    for t in head[1:]:
+        if ("@" in t or _looks_like_phone_line(t)
+                or re.match(r"(?i)\W*(?:mail|e-?mail|ph(?:one)?|mob(?:ile)?|tel)\b", t)):
+            continue
+        address.append(re.sub(r"(?i)^address\s*[:\-]\s*", "", t).strip())
+    if not name or any(c.isdigit() for c in name) or not address:
+        return
+    fields["Seller Name"] = name
+    fields["Seller Address"] = "\n".join(a for a in address if a)
 
 
 def _split_embedded_buyer_block(fields):

@@ -22,6 +22,7 @@ shape used by the API and the processor is unchanged:
 """
 
 import os
+import re
 
 from backend.db import config_store
 
@@ -34,6 +35,23 @@ ENTITIES = ["PI", "PT", "PB"]
 INVOICE_TYPES = ["PART", "SERVICE", "EXPENSES"]
 
 SHEETS = ["Purchase Header", "Purchase Line", "Reservation Entry"]
+
+# Folder level a GST-unregistered vendor template lives under:
+# PT\SERVICE\UnRegistered\Outlocation (a registered one stays
+# PT\SERVICE\Outlocation - unchanged).
+UNREGISTERED_DIR = "UnRegistered"
+
+
+def unregistered_name(name, gst_unregistered):
+    """The template name as stored. A registered vendor template keeps its
+    name exactly as typed (existing templates and folders never change).
+    An unregistered one gets the UnRegistered level in front - never
+    doubled when the name was typed with it already.
+    Sample: unregistered_name('Outlocation', True) -> 'UnRegistered\\Outlocation'"""
+    if not gst_unregistered:
+        return name
+    rest = re.sub(r"(?i)^(?:unregistered\s*[\\/]+\s*)+", "", (name or "").strip())
+    return f"{UNREGISTERED_DIR}\\{rest}" if rest else ""
 
 
 def load():
@@ -64,7 +82,7 @@ def folder_for(entity, invoice_type, name):
 
 
 def save_template(entity, invoice_type, name, po_format, static, user_id=None, original_key=None,
-                   allow_scanned_pdfs=False):
+                   allow_scanned_pdfs=False, gst_unregistered=False):
     """`original_key`, when given and different from the key this call
     computes, is a RENAME (Template Edit screen's Template name field,
     admin-editable): the existing folder is moved to the new name and the
@@ -73,10 +91,12 @@ def save_template(entity, invoice_type, name, po_format, static, user_id=None, o
     this is written generically off `original_key` in case that ever
     changes. `allow_scanned_pdfs`: whether a scanned/photocopied invoice
     under this template is OCR-extracted instead of rejected outright -
-    see processor.py's _allow_scanned_for."""
+    see processor.py's _allow_scanned_for. `gst_unregistered`: the
+    template's vendors have no GSTIN - the template goes under the
+    UnRegistered level (PT\\SERVICE\\UnRegistered\\Outlocation)."""
     entity = (entity or "").strip()
     invoice_type = (invoice_type or "").strip()
-    name = (name or "").strip().strip("/\\ ")
+    name = unregistered_name((name or "").strip().strip("/\\ "), gst_unregistered)
 
     if entity not in ENTITIES:
         raise ValueError(f"Entity must be one of {', '.join(ENTITIES)}.")
@@ -151,7 +171,8 @@ def save_template(entity, invoice_type, name, po_format, static, user_id=None, o
     try:
         database.save_template(entity, name, key, po_format or "", clean_static, user_id, invoice_type,
                                 old_template_key=original_key if is_rename else None,
-                                allow_scanned_pdfs=allow_scanned_pdfs)
+                                allow_scanned_pdfs=allow_scanned_pdfs,
+                                gst_unregistered=gst_unregistered)
     except Exception as exc:  # noqa: BLE001 - most likely UQ_Template on a stale/inactive key
         if is_rename:
             raise ValueError(f'Could not rename to "{name}" - that key may already be in use: {exc}')
@@ -183,6 +204,12 @@ def entity_type_name_from_relpath(rel):
         return None, None, None
 
     entity, invoice_type = parts[0], parts[1]
+    # A GST-unregistered vendor template sits one level deeper, under
+    # UnRegistered (PT/SERVICE/UnRegistered/Outlocation/inv.pdf), and is
+    # stored as "UnRegistered\\Outlocation". Only that exact third folder;
+    # every registered path is read exactly as before.
+    if len(parts) >= 5 and parts[2].lower() == UNREGISTERED_DIR.lower():
+        return entity, invoice_type, UNREGISTERED_DIR + "\\" + "/".join(parts[3:-1])
     name = "/".join(parts[2:-1])   # everything between invoice_type and filename
     return entity, invoice_type, name
 

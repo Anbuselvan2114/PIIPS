@@ -391,6 +391,8 @@ _MAJOR_CITY_TO_STATE_CODE = {
     "mumbai": "27", "pune": "27", "nagpur": "27",
     "bangalore": "29", "bengaluru": "29",
     "hyderabad": "36", "delhi": "07", "new delhi": "07",
+    # Freelancer bills that print only the town (user-approved 2026-12-24).
+    "ameerpet": "36", "kurnool": "37",
     # Some address blocks print "NEWDELHI" glued as one word (no space) -
     # "new delhi"/"delhi" above are word-boundary matches, so neither
     # substring-matches "newdelhi" at all (e.g. "421 FREE..pdf": "Plot No
@@ -1816,6 +1818,190 @@ def _gst_amount_from_text(text):
 _TRAILING_CAPTION_RE = re.compile(r"(?i)\s+G\.?\s*R\.?\s*/\s*R\.?\s*R\b.*$")
 _TRAILING_DATE_RE = re.compile(r"\s+\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\s*$")
 
+# A GST-unregistered freelancer bill lists the payee's own identity/bank
+# details as numbered rows of the SAME table, right under the billed rows
+# ("3 Beneficiary Name", "4 PAN Number", "5 Aadhar No.", "7 Bank a/c No.",
+# "8 IFSC code"). Everything from the first such caption on is not a line.
+_PAYEE_DETAIL_RE = re.compile(
+    r"(?i)(?:(?<=\s)|^)(?:\d{1,2}\s+)?(?:beneficiary\s*name|pan\s*(?:number|no\b|card)"
+    r"|aadh?aa?r\b|bank\s*(?:a/?c|&|name|account)|ifsc\b|against\s+which\s+employee)")
+# An SF call reference ("INS/2026/12/02-900840") opening a billed row.
+_CALL_REF_RE = re.compile(r"I?NS/\d{4}/\d{1,2}/\d{1,2}-\s?\d{4,}")
+# A stray serial cell mark ("1`") glued into the description by OCR.
+_SERIAL_TICK_RE = re.compile(r"(?:(?<=\s)|^)\d{1,2}[`'’](?=\s|$)")
+
+
+def _logo_word_dropped(name):
+    """A seller name with the logo's own brand word in front of the printed
+    name dropped: the logo prints the same word in different letter case
+    ("Global SRI GLOBAL TECHNOLOGIES 25-26" -> "SRI GLOBAL TECHNOLOGIES 25-26").
+    Sample: _logo_word_dropped("Global SRI GLOBAL TECH") -> "SRI GLOBAL TECH"
+    """
+    words = str(name or "").split()
+    if len(words) >= 3 and words[0].isalpha() and not words[0].isupper():
+        later = [w for w in words[1:] if w.lower() == words[0].lower()]
+        if later and all(w != words[0] for w in later):
+            return " ".join(words[1:])
+    return name
+
+
+def _logo_lead_dropped(line, name):
+    """An address line with a logo's misread tagline word in front of it
+    dropped - the word is (a misreading of) a word of the seller's own name
+    ("Technoogie #114, 1st Floor" under "SRI GLOBAL TECHNOLOGIES").
+    Sample: _logo_lead_dropped("Technoogie #114, 1st", "SRI GLOBAL TECHNOLOGIES") -> "#114, 1st"
+    """
+    m = re.match(r"([A-Za-z]{6,})\s+(?=\S)", str(line or ""))
+    if not m:
+        return line
+    first = m.group(1).lower()
+    for w in re.findall(r"[A-Za-z]{6,}", str(name or "")):
+        w = w.lower()
+        if w != first and difflib.SequenceMatcher(None, first, w).ratio() >= 0.8 \
+                and first[:4] == w[:4]:
+            return line[m.end():]
+    return line
+
+
+def _valueless_charge_folded(ocr_items, text, stated_tax):
+    """A "charge" line with no Rate/Amount at all that is really the
+    last wrapped line of the item above it ("OS LOADING PNT" under "SUPPLY
+    OF SERVICE / 17 MOTHER BOARDS") folded back into that item - only when
+    the items' amounts plus the stated tax equal a total printed on the page,
+    which proves no charge amount is missing. A 6-digit SAC code ("99xxxx")
+    left inside a service line's description becomes its HSN/SAC.
+    Sample: [{"Description": "SUPPLY 998713", "Amount": "900"}, {"Description": "OS LOADING",
+             "charge": True}], "Total 1,062.00", 162 -> [{"Description": "SUPPLY OS LOADING",
+             "HSN": "998713", "Amount": "900"}]"""
+    def blank(it):
+        # (A charge row always gets Quantity 1 - only Rate/Amount count.)
+        return all(_num(it.get(k)) is None for k in ("Rate", "Amount"))
+
+    out = []
+    if any(it.get("charge") and blank(it) for it in ocr_items) and stated_tax:
+        total = sum(_num(it.get("Amount")) or 0 for it in ocr_items) + stated_tax
+        printed = {round(_num(m.group()) or 0, 2)
+                   for m in re.finditer(r"\d[\d,]*\.\d{2}", text or "")}
+        proven = total > 0 and round(total, 2) in printed
+    else:
+        proven = False
+    for it in ocr_items:
+        if (proven and it.get("charge") and blank(it) and out
+                and not out[-1].get("charge") and _num(out[-1].get("Amount")) is not None):
+            prev = dict(out[-1])
+            prev["Description"] = (str(prev.get("Description") or "") + " "
+                                   + str(it.get("Description") or "")).strip()
+            out[-1] = prev
+            continue
+        out.append(it)
+    for i, it in enumerate(out):
+        if it.get("charge") or it.get("HSN"):
+            continue
+        codes = re.findall(r"(?<![\d/.-])99\d{4}(?![\d/.-])", str(it.get("Description") or ""))
+        if len(codes) == 1:
+            desc = re.sub(r"\s{2,}", " ", str(it["Description"]).replace(codes[0], " ")).strip()
+            out[i] = dict(it, HSN=codes[0], Description=desc)
+    return out
+
+
+def _case_log_values(text):
+    """(qty, amount) of a freelancer CASE ID bill whose one billed row's
+    Rate/Qty/Amount are printed at the TOP of a tall case-list cell, read
+    from the page text's own Rate/Qty/Amount columns - only when the
+    printed Rate x Qty equals the Amount (else (None, None), so it stays
+    missing rather than guessed).
+    Sample: header 'S. No CASEID Date Rate UOM Qty Amount', rows
+            '... 1000/11   11' / '... 11000/-' -> (11.0, 11000.0)"""
+    lines = (text or "").splitlines()
+    for i, line in enumerate(lines):
+        low = line.lower()
+        if not ("case" in low and re.search(r"\bamount\b", low) and re.search(r"\bqty\b", low)
+                and re.search(r"\brate\b", low)):
+            continue
+        cols = {}
+        for name in ("rate", "qty", "amount"):
+            m = re.search(rf"\b{name}\b", low)
+            cols[name] = (m.start() + m.end()) / 2
+        found = {}
+        for later in lines[i + 1:]:
+            if _PAYEE_DETAIL_RE.search(later):
+                break
+            for m in re.finditer(r"\S+", later):
+                centre = (m.start() + m.end()) / 2
+                for name, c in cols.items():
+                    if name in found or abs(centre - c) > 8:
+                        continue
+                    tok = re.sub(r"[/=]-?$", "", m.group(0)).replace(",", "")
+                    if name == "rate":
+                        tok = tok.split("/")[0]
+                    if re.fullmatch(r"\d+(?:\.\d+)?", tok):
+                        found[name] = float(tok)
+        if len(found) == 3 and found["qty"] and abs(found["rate"] * found["qty"] - found["amount"]) < 0.01:
+            return found["qty"], found["amount"]
+        return None, None
+    return None, None
+
+
+def _unregistered_bill_items(ocr_items):
+    """Lines of a GST-unregistered (no seller GSTIN) bill: the payee's
+    identity/bank rows cut off (see _PAYEE_DETAIL_RE), and a row with no
+    Quantity/Rate/Amount at all joined onto the billed row it belongs to
+    (these bills print the figures on the LAST row of a wrapped cell, so
+    the rows above it come out as value-less lines of their own).
+    Sample: [{"Description": "Support", }, {"Description": "closed 4 PAN Number X",
+             "Amount": "6000"}, {"Description": "Aadhar No", "Rate": "3321"}]
+            -> [{"Description": "Support closed", "Amount": "6000"}]"""
+
+    def has_value(it):
+        return any(_num(it.get(k)) is not None for k in ("Quantity", "Rate", "Amount"))
+
+    out, ended = [], False
+    for it in ocr_items:
+        it = dict(it)
+        desc = str(it.get("Description") or "")
+        m = _PAYEE_DETAIL_RE.search(desc)
+        if ended or m:
+            if ended or not desc[:m.start()].strip():
+                # A payee-detail row (its "value" is an Aadhar/account no.).
+                ended = True
+                continue
+            it["Description"] = desc[:m.start()].strip()
+            for k in ("_description_raw",):
+                raw = str(it.get(k) or "")
+                mr = _PAYEE_DETAIL_RE.search(raw)
+                if mr:
+                    it[k] = raw[:mr.start()].strip()
+            ended = True
+        out.append(it)
+
+    merged = []
+    lead = ""
+    for it in out:
+        if not has_value(it) and not it.get("charge"):
+            lead = (lead + " " + str(it.get("Description") or "")).strip()
+            continue
+        if lead:
+            desc = str(it.get("Description") or "")
+            carry = ""
+            # The billed row of a call-ref-led lead-in ends where the NEXT
+            # call reference starts: the rows below it are the next line's.
+            nxt = _CALL_REF_RE.search(desc)
+            if _CALL_REF_RE.match(lead) and nxt and nxt.start() > 0:
+                desc, carry = desc[:nxt.start()].strip(), desc[nxt.start():].strip()
+            it["Description"] = (lead + " " + desc).strip()
+            it["_description_raw"] = it["Description"]
+            lead = carry
+        merged.append(it)
+    if lead and merged:
+        merged[-1]["Description"] = (str(merged[-1].get("Description") or "") + " " + lead).strip()
+    elif lead:
+        return ocr_items
+    for it in merged:
+        for k in ("Description", "_description_raw"):
+            if it.get(k) and _SERIAL_TICK_RE.search(str(it[k])):
+                it[k] = re.sub(r"\s{2,}", " ", _SERIAL_TICK_RE.sub("", str(it[k]))).strip()
+    return merged
+
 
 # ---------------------------------------------------------------------------
 # Main mapper
@@ -2010,6 +2196,7 @@ def build_invoice_json(result, pdf_path=""):
         consignee_addr, consignee_state_name,
         fields.get("Consignee Name", "") or fields.get("Buyer Name", ""))
 
+    seller_a1 = _logo_lead_dropped(seller_a1, fields.get("Seller Name", ""))
     seller_pin = _pincode(seller_addr, seller_a1, seller_a2)
     buyer_pin = _pincode(buyer_addr)
     consignee_pin = _pincode(consignee_addr)
@@ -2252,6 +2439,18 @@ def build_invoice_json(result, pdf_path=""):
     )
 
     # ---- items -----------------------------------------------------------
+
+    ocr_items = _valueless_charge_folded(
+        ocr_items, result.get("Text", ""), _tax_amount(tax_total)
+        if _tax_amount(tax_total) is not None else _gst_amount_from_text(result.get("Text", "")))
+    if not str(seller_gstin_raw or "").strip():
+        ocr_items = _unregistered_bill_items(ocr_items)
+        if (re.search(r"(?i)\bcase\s*id\b", result.get("Text", "") or "") and len(ocr_items) == 1
+                and _num(ocr_items[0].get("Amount")) is None):
+            cq, ca = _case_log_values(result.get("Text", ""))
+            if ca is not None:
+                # The row's own Rate was a case-ID fragment, not a price.
+                ocr_items[0] = dict(ocr_items[0], Quantity=cq, Amount=ca, Rate=None)
 
     items = []
     for i, it in enumerate(ocr_items, start=1):
@@ -2638,6 +2837,7 @@ def build_invoice_json(result, pdf_path=""):
     doc_text = result.get("Text", "")
     seller_name_v, buyer_name_v, consignee_name_v = (
         _tidy_name(n, doc_text) for n in (seller_name_v, buyer_name_v, consignee_name_v))
+    seller_name_v = _logo_word_dropped(seller_name_v)
 
     data = {
         "invoice_no": invoice_no_v,

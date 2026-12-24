@@ -3107,6 +3107,9 @@ class TemplateModel(BaseModel):
     # Template name field) - the key it's being renamed FROM.
     original_key: Optional[str] = None
     allow_scanned_pdfs: bool = False
+    # The template's vendors are not GST registered: saved under the
+    # UnRegistered level (PT\\SERVICE\\UnRegistered\\Outlocation).
+    gst_unregistered: bool = False
 
 
 class TemplateKeyModel(BaseModel):
@@ -3145,6 +3148,7 @@ def save_template(payload: TemplateModel):
             payload.entity, payload.invoice_type, payload.name, payload.po_format,
             payload.static, payload.user_id, original_key=payload.original_key,
             allow_scanned_pdfs=payload.allow_scanned_pdfs,
+            gst_unregistered=payload.gst_unregistered,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
