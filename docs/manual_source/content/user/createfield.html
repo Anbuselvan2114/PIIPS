@@ -1,0 +1,63 @@
+<h2>Create Field</h2>
+<p>This screen decides which columns the NAV Excel file has on each sheet, and in which order.</p>
+<p><b>Who can use it:</b> Admin and Super Admin.</p>
+
+<h3>What this screen shows</h3>
+<p>The NAV Excel has three sheets: <b>Purchase Header</b>, <b>Purchase Line</b> and <b>Reservation Entry</b>. Each sheet is a tab at the top of the screen, with the number of columns in brackets, for example "Purchase Header (63)". Click a tab to see that sheet's columns.</p>
+<p>The columns are listed in the order they appear in the Excel. Each row shows the position number, the column name, where its value comes from (the <b>Source</b>) and a red <b>×</b> to delete it.</p>
+<figure data-shot="createfield" data-caption="The Create Field screen"></figure>
+<p>Changes here apply to the Excel of every template. Values for the columns are set elsewhere: on the <b>Field Mapping</b> menu (values read from the invoice) and on the <b>Template</b> menu (fixed values).</p>
+
+<h3>The Source of a column</h3>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>PDF</td><td>The value is read from the invoice PDF.</td></tr>
+  <tr><td>Service First</td><td>The value comes from Service First (PART invoices).</td></tr>
+  <tr><td>System</td><td>PIIPS works the value out itself, for example a line number or a date rule.</td></tr>
+  <tr><td>Template</td><td>At least one template has a fixed value for this column.</td></tr>
+  <tr><td>None</td><td>Nothing fills this column at the moment.</td></tr>
+</table>
+<p>Only <b>Template</b> and <b>None</b> columns can be deleted. PDF, Service First and System columns are needed by other parts of PIIPS, so their <b>×</b> is greyed out. Point at it to see the reason.</p>
+
+<h3>Add a column</h3>
+<ol>
+  <li>Click the tab of the sheet you want, for example <b>Purchase Line</b>.</li>
+  <li>Type the name in the <b>New column name</b> box. Use the exact column name NAV expects.</li>
+  <li>Click <b>Add field</b> (or press Enter). The new column is added at the end of the list with the Source <b>None</b>.</li>
+  <li>Drag it to the right place if needed (see below).</li>
+  <li>Click <b>Save Fields</b>.</li>
+</ol>
+
+<h3>Change the order of columns</h3>
+<ol>
+  <li>Point at a column row. The pointer changes to a hand.</li>
+  <li>Hold the mouse button down and drag the row up or down.</li>
+  <li>Let go where the column should be. The numbers change to the new order.</li>
+  <li>Click <b>Save Fields</b>.</li>
+</ol>
+
+<h3>Delete a column</h3>
+<ol>
+  <li>Click the red <b>×</b> at the end of the row.</li>
+  <li>The question "Delete column "..." from ...?" appears. Click <b>Delete</b>, or <b>Cancel</b> to keep it.</li>
+  <li>Click <b>Save Fields</b>. The column is only really removed when you save.</li>
+</ol>
+
+<h3>Reset a sheet</h3>
+<ol>
+  <li>Open the sheet's tab.</li>
+  <li>Click <b>Reset to template</b>.</li>
+  <li>Confirm with <b>Reset</b>. The sheet's columns go back to the standard NAV column list that PIIPS came with.</li>
+  <li>Click <b>Save Fields</b> to keep the reset, or leave the screen without saving to undo it.</li>
+</ol>
+
+<h3>Buttons and messages</h3>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>Add field</td><td>Adds the typed column name to the open sheet.</td></tr>
+  <tr><td>Reset to template</td><td>Puts the open sheet back to the standard column list.</td></tr>
+  <tr><td>Save Fields</td><td>Saves the columns of all three sheets.</td></tr>
+  <tr><td>Fields saved.</td><td>Your changes are saved. The next Excel downloads use the new columns.</td></tr>
+  <tr><td>"..." already exists on this sheet.</td><td>A column with that name is already on this sheet. Use a different name.</td></tr>
+</table>
+<p>If you leave the screen without clicking <b>Save Fields</b>, your changes are lost.</p>

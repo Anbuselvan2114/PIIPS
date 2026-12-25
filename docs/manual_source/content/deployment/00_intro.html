@@ -1,0 +1,50 @@
+<h2>Overview</h2>
+
+<p>This guide covers getting PIIPS running on a new UAT or production (Live) server, and keeping an
+existing server in sync with a new release. It is written for a Super Admin or the person who looks
+after the servers. It does not cover the application's internals (see the Developer Manual) or the
+day-to-day screens (see the User Manuals).</p>
+
+<p>Three pieces move independently:</p>
+<ul>
+<li><strong>The git branch (code).</strong> UAT builds from the <code>Development</code> branch; Live
+promotes the <code>uat</code> branch.</li>
+<li><strong>The staged build.</strong> The Super Admin <em>Publish</em> menu builds the frontend and
+copies code into a local staging folder on the build machine. It does <em>not</em> touch any remote
+server.</li>
+<li><strong>The actual server</strong> (IIS reverse proxy in front of the <code>PIIPS_Backend</code>
+Windows service). Moving a staged build onto the server and restarting it there is a manual step.</li>
+</ul>
+
+<h3>1.1 Environments</h3>
+<table>
+<thead><tr><th>Environment</th><th>Git branch it is built from</th><th>Typical server path</th><th>IIS port (example)</th></tr></thead>
+<tbody>
+<tr><td>UAT</td><td><code>Development</code></td><td><code>E:\PIIPS_Application</code></td><td>8080</td></tr>
+<tr><td>Live</td><td><code>uat</code></td><td><code>E:\Source\piips</code> (<code>\\10.0.1.218\E$\Source\piips</code>)</td><td>8010</td></tr>
+</tbody>
+</table>
+
+<p>Publish-to-UAT always deploys the latest local work: it first commits and pushes any uncommitted
+edits onto <code>Development</code> (a safety net so local edits are never silently dropped), then
+builds from there. Publish-to-Live is a pure promotion of whatever the <code>uat</code> branch already
+has; it never touches <code>Development</code>, so something has to merge Development's work into
+<code>uat</code> before Live will ever see it.</p>
+
+<div class="role-note" data-roles="superadmin"><p>The whole of this guide is Super Admin material. The
+<em>Publish</em>, <em>Database Configuration</em>, <em>Performance Settings</em> and
+<em>API Configuration</em> screens referred to below are visible only to a Super Admin.</p></div>
+
+<h3>1.2 The server pieces at a glance</h3>
+<table>
+<thead><tr><th>Piece</th><th>What it is</th><th>Notes</th></tr></thead>
+<tbody>
+<tr><td><code>PIIPS_Backend</code> Windows service</td><td>Uvicorn running <code>main:app</code> on <code>127.0.0.1:8000</code> (loopback only), installed with NSSM.</td><td>The browser never reaches this port directly.</td></tr>
+<tr><td>IIS site (e.g. <code>PIIPS_AI</code>)</td><td>Reverse proxy that forwards the site's public port to <code>127.0.0.1:8000</code>.</td><td>Needs URL Rewrite + Application Request Routing.</td></tr>
+<tr><td>SQL Server database</td><td><code>PIIPS_LIVE</code> (live) or the UAT database. Reached through ODBC Driver 17.</td><td>One database per environment.</td></tr>
+<tr><td>Folder Path</td><td>The working-folder tree on the server (Input, status folders, templates, uploads).</td><td>Set in Folder Configuration; per server.</td></tr>
+<tr><td><code>config.json</code></td><td>Per-server settings: database connection, auth secret, performance, PIIPS GPT link.</td><td>Never copied between servers; never overwritten by a publish.</td></tr>
+<tr><td><code>format_model.json</code></td><td>The trained invoice formats this server has learned.</td><td>Git-ignored; copied by hand; never overwritten by a publish.</td></tr>
+<tr><td>PIIPS GPT (optional)</td><td>A <em>separate</em> application on the same server that powers the chat button. See the last chapter.</td><td>PIIPS only calls it; it is independent.</td></tr>
+</tbody>
+</table>

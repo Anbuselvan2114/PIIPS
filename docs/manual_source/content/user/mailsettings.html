@@ -1,0 +1,48 @@
+<h2>Mail Server Configuration</h2>
+<p>Use this screen to set the email account PIIPS sends its emails from.</p>
+<p><b>Who can use it:</b> Super Admin only.</p>
+
+<h3>Which emails PIIPS sends</h3>
+<p>PIIPS sends emails to users at these times:</p>
+<ul>
+  <li>When a new account is created (the welcome email with the first sign-in details).</li>
+  <li>When a password is reset, either by the user on the Forgot password page or by an Admin.</li>
+  <li>When an account is switched off or given access again.</li>
+</ul>
+<p>All of these are sent from the account set on this screen. If it is wrong, no emails go out, and new users and users who forgot their password cannot get in.</p>
+<p>The password is stored <b>encrypted</b> on the server and is never shown on screen. Saving always <b>tests</b> the connection first, so a mistake is caught straight away instead of quietly stopping every email.</p>
+
+<h3>What the screen shows</h3>
+<p>The card is titled <b>Mail server setting</b>.</p>
+<figure data-shot="mailsettings" data-caption="The Mail Server Configuration screen"></figure>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>Display name</td><td>The sender name people see on the email.</td></tr>
+  <tr><td>Email address</td><td>The email account PIIPS sends from. PIIPS also signs in to the mail server with this address.</td></tr>
+  <tr><td>SMTP host</td><td>The name of your company's outgoing mail server. Ask IT for it.</td></tr>
+  <tr><td>SMTP port</td><td>The port number of the mail server, often 587. Ask IT for it.</td></tr>
+  <tr><td>Password</td><td>The password of the email account. When one is already saved, the box shows "(unchanged)" and the hint "Leave blank to keep the current password." The eye button shows or hides what you type.</td></tr>
+  <tr><td>Test &amp; Save</td><td>Connects to the mail server and signs in with these details. If that works, the settings are saved. It is greyed out until every box is filled in (the password may stay blank if one is already saved).</td></tr>
+</table>
+
+<h3>Set or change the mail account</h3>
+<ol>
+  <li>Get the mail server details and the account password from your IT team.</li>
+  <li>Click <b>Mail Server Configuration</b> in the sidebar.</li>
+  <li>Fill in <b>Display name</b>, <b>Email address</b>, <b>SMTP host</b> and <b>SMTP port</b>.</li>
+  <li>Type the <b>Password</b> only if it is new or has changed. Leave it blank to keep the saved password.</li>
+  <li>Click <b>Test &amp; Save</b>. The button shows "Testing &amp; saving…" while PIIPS connects.</li>
+  <li>If it works, "Connection tested and saved." appears in green next to the button.</li>
+  <li>If it fails, a red message explains why and nothing is changed.</li>
+</ol>
+<p>Remember to come back here whenever the email account's password is changed, otherwise PIIPS stops sending emails.</p>
+
+<h3>Messages</h3>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>Connection tested and saved.</td><td>PIIPS signed in to the mail server and saved the settings.</td></tr>
+  <tr><td>Username, email, SMTP host and port are required.</td><td>A box is empty. Fill in every box.</td></tr>
+  <tr><td>Password is required.</td><td>No password is saved yet. Type the account password.</td></tr>
+  <tr><td>Could not connect: ...</td><td>PIIPS could not reach the mail server or sign in. Check the host, port, email address and password. Nothing was changed.</td></tr>
+  <tr><td>Super Admin access required.</td><td>Only a Super Admin can read or change these settings.</td></tr>
+</table>

@@ -1461,7 +1461,8 @@ def extract(header_rows, footer_rows, page_width):
     # "Invoice No.").
     if "Dated" not in fields:
         m = re.search(
-            r"\bDT\s*[:\-]?\s*(\d{1,2}\s*[A-Za-z]{3,9}\.?\s*\d{2,4})\b",
+            # dots/spaces before the year: "15 Oct. 26", "15 Oct. .26", "26 Oct .26"
+            r"\bDT\s*[:\-]?\s*(\d{1,2}\s*[A-Za-z]{3,9}[.\s]*\d{2,4})\b",
             "\n".join(_row_text(row) for row in rows),
             re.IGNORECASE,
         )

@@ -1696,13 +1696,27 @@ _ITEM_FOOTER_RE = re.compile(
 _CASE_ID_RE = re.compile(r"\b[A-Za-z]{2,6}/\d{4}/\d{2}/\d{2}-\d{4,8}")
 
 
+_CASE_ID_LOOKALIKE_RE = re.compile(r"(?<![A-Za-z0-9])([A-Za-z01]{2,6})(/\d{4}/\d{2}/\d{2}-\d{4,8})")
+
+
 def _case_ids_as_description(desc, has_case_id_column):
+    """Sample: "INS/2026/10/07-889253 07/10/2026 1NS/2026/10/07-889249"
+            -> "INS/2026/10/07-889253,INS/2026/10/07-889249" - a "1"/"0" read
+            for "I"/"O" in the prefix is restored only when it then matches
+            the prefix of the bill's other case IDs."""
     if not has_case_id_column:
         return None
+    found = [(m.start(), m.group(1), m.group(2)) for m in _CASE_ID_LOOKALIKE_RE.finditer(desc or "")]
+    prefixes = {p for _, p, _ in found if p.isalpha()}
     ids = []
-    for m in _CASE_ID_RE.finditer(desc or ""):
-        if m.group(0) not in ids:
-            ids.append(m.group(0))
+    for _, prefix, rest in found:
+        if not prefix.isalpha():
+            fixed = prefix.replace("1", "I").replace("0", "O")
+            if not fixed.isalpha() or fixed.upper() not in {q.upper() for q in prefixes}:
+                continue
+            prefix = next(q for q in prefixes if q.upper() == fixed.upper())
+        if prefix + rest not in ids:
+            ids.append(prefix + rest)
     return ",".join(ids) if ids else None
 
 
@@ -1922,7 +1936,7 @@ def _case_log_values(text):
         for name in ("rate", "qty", "amount"):
             m = re.search(rf"\b{name}\b", low)
             cols[name] = (m.start() + m.end()) / 2
-        found = {}
+        found, rate_parts = {}, []
         for later in lines[i + 1:]:
             if _PAYEE_DETAIL_RE.search(later):
                 break
@@ -1933,10 +1947,17 @@ def _case_log_values(text):
                         continue
                     tok = re.sub(r"[/=]-?$", "", m.group(0)).replace(",", "")
                     if name == "rate":
-                        tok = tok.split("/")[0]
+                        # "1000/11" (rate/qty) or "1/1000", "8/1000" (calls/rate):
+                        # the side that times Qty gives the Amount is the rate.
+                        parts = [t for t in tok.split("/") if re.fullmatch(r"\d+(?:\.\d+)?", t)]
+                        if parts:
+                            rate_parts = [float(t) for t in parts]
+                            found[name] = rate_parts[0]
+                        continue
                     if re.fullmatch(r"\d+(?:\.\d+)?", tok):
                         found[name] = float(tok)
-        if len(found) == 3 and found["qty"] and abs(found["rate"] * found["qty"] - found["amount"]) < 0.01:
+        if len(found) == 3 and found["qty"] and any(
+                abs(r * found["qty"] - found["amount"]) < 0.01 for r in rate_parts or [found["rate"]]):
             return found["qty"], found["amount"]
         return None, None
     return None, None
@@ -2446,9 +2467,11 @@ def build_invoice_json(result, pdf_path=""):
     if not str(seller_gstin_raw or "").strip():
         ocr_items = _unregistered_bill_items(ocr_items)
         if (re.search(r"(?i)\bcase\s*id\b", result.get("Text", "") or "") and len(ocr_items) == 1
-                and _num(ocr_items[0].get("Amount")) is None):
+                and (_num(ocr_items[0].get("Amount")) is None
+                     or _num(ocr_items[0].get("Quantity")) is None)):
             cq, ca = _case_log_values(result.get("Text", ""))
-            if ca is not None:
+            read_amount = _num(ocr_items[0].get("Amount"))
+            if ca is not None and (read_amount is None or abs(read_amount - ca) < 0.01):
                 # The row's own Rate was a case-ID fragment, not a price.
                 ocr_items[0] = dict(ocr_items[0], Quantity=cq, Amount=ca, Rate=None)
 

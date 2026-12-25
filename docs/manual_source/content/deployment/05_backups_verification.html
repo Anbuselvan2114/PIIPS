@@ -1,0 +1,45 @@
+<h2>Backups, verification and common problems</h2>
+
+<h3>6.1 Back up the trained formats</h3>
+<p><code>format_model.json</code> holds each server's own trained invoice formats, learned from that
+server's real invoices. It is git-ignored, copied by hand, and never overwritten by a publish, so it is
+the one file a publish cannot restore for you. Back it up before any Live release:</p>
+<pre><code>New-Item -ItemType Directory "&lt;server&gt;\model_backups" -Force | Out-Null
+Copy-Item "&lt;server&gt;\format_model.json" "&lt;server&gt;\model_backups\format_model_live_YYYYMMDD.json"</code></pre>
+<p>Inside the app, the <em>Model Training</em> screen also keeps dated model backups and can restore one
+(Super Admin only). The database itself is backed up by the normal SQL Server backup schedule; a schema
+upgrade only adds, it never drops data.</p>
+
+<h3>6.2 Verification / smoke test</h3>
+<pre><code>Get-Service PIIPS_Backend                                   # expect Running
+Get-Website -Name "PIIPS_AI"                                 # expect Started
+Invoke-RestMethod http://127.0.0.1:8000/health              # expect {"status":"Healthy"}
+Invoke-WebRequest http://localhost:8080/health -UseBasicParsing   # expect HTTP 200
+Test-NetConnection &lt;server-ip&gt; -Port 8080                    # from a DIFFERENT machine</code></pre>
+<p>Then open the site in a browser, sign in, and confirm Database Configuration, Folder Configuration and
+the Mail Server Setting password, and process one sample PDF end to end.</p>
+
+<h3>6.3 Common problems</h3>
+<table>
+<thead><tr><th>Symptom</th><th>Fix</th></tr></thead>
+<tbody>
+<tr><td>502.3 right after a (re)start</td><td>Uvicorn/PaddleOCR is still initialising (10&ndash;30 s). Wait and retry.</td></tr>
+<tr><td>502.3 persistently</td><td>ARR proxy not enabled, or the backend is not listening on the port <code>web.config</code> targets. Re-run the ARR-enable commands (Chapter 3), and check <code>Invoke-RestMethod http://127.0.0.1:8000/health</code> directly.</td></tr>
+<tr><td>404.4 (StaticFile, 0x8007007b) on the site's own port</td><td>Same root cause: ARR proxy is not enabled, so the rewrite target is treated as a file path.</td></tr>
+<tr><td>"Method Not Allowed" when saving any form</td><td>The WebDAV module is intercepting non-GET verbs. See the <code>web.config</code> note in Chapter 3.</td></tr>
+<tr><td>Login fails: "db_connection is not configured"</td><td><code>config.json</code>'s connection string is empty (normal on a fresh deploy) or holds another machine's undecryptable DPAPI blob. Re-enter it via Database Configuration, or edit <code>config.json</code> by hand (Chapter 4) and restart.</td></tr>
+<tr><td>"Data source name not found" (pyodbc)</td><td>ODBC Driver 17 for SQL Server is not installed. The app hard-codes that exact driver name; version 18 will not match.</td></tr>
+<tr><td>Site loads on the server but times out from elsewhere</td><td>No inbound firewall rule for the site's port (Chapter 3.4).</td></tr>
+<tr><td>"New-Website ... used by another process"</td><td>The chosen port is already bound. Find it with <code>netstat -ano | findstr :&lt;port&gt;</code> and check reserved ranges with <code>netsh interface ipv4 show excludedportrange protocol=tcp</code>. Pick a free port or rebind the existing site.</td></tr>
+<tr><td>First PDF fails, DNS error for <code>paddleocr.bj.bcebos.com</code></td><td>NSSM runs as Local System, whose model cache is separate from any interactive profile. Let it download once, or pre-seed <code>...\systemprofile\.paddleocr</code>.</td></tr>
+<tr><td>poppler/pdfinfo error</td><td>Poppler's <code>Library\bin</code> is not on the <em>system</em> PATH. Add it and restart the service.</td></tr>
+</tbody>
+</table>
+
+<h3>6.4 Day-to-day command reference</h3>
+<pre><code>Get-Service PIIPS_Backend
+Restart-Service PIIPS_Backend
+Get-Website -Name "PIIPS_AI"
+Restart-WebItem "IIS:\Sites\PIIPS_AI"
+Get-Content $AppPath\logs\service_stdout.log -Tail 50
+Get-Content $AppPath\logs\service_stderr.log -Tail 50</code></pre>

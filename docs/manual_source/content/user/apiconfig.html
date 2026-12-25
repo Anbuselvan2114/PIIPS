@@ -1,0 +1,42 @@
+<h2>API Configuration</h2>
+<p>Use this screen to set the web address of Service First, which PIIPS asks for purchase order (reservation) and HSN details while reading PART invoices.</p>
+<p><b>Who can use it:</b> Admin and Super Admin.</p>
+
+<h3>What the Service First link is for</h3>
+<p>For PART invoices, PIIPS looks up the Buyer's Order No. (the SPRPUR number) in Service First. It fetches the spare-purchase reservation and the HSN details and checks each invoice line against them. This link is how PIIPS reaches Service First.</p>
+<ul>
+  <li>If the address is right, PART invoices are checked against Service First as normal.</li>
+  <li>If the address is left blank, the lookup is skipped. Invoices are still read, but without the reservation details.</li>
+  <li>If the address is wrong or Service First is down, the lookups fail and PART invoices cannot be checked.</li>
+</ul>
+<p>SERVICE and EXPENSES invoices do not use Service First.</p>
+
+<h3>What the screen shows</h3>
+<p>The card is titled <b>API configuration</b>.</p>
+<figure data-shot="apiconfig" data-caption="The API Configuration screen"></figure>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>Service First API URL</td><td>The base web address of the Service First / NAV system, starting with http:// or https://. Leave it blank to skip the lookup.</td></tr>
+  <tr><td>Save</td><td>Saves the address. PIIPS uses it for the next invoices it reads.</td></tr>
+  <tr><td>History</td><td>Shows every change made to the address (Super Admin only).</td></tr>
+</table>
+
+<h3>Set or change the Service First address</h3>
+<ol>
+  <li>Get the correct Service First address from your IT team.</li>
+  <li>Click <b>API Configuration</b> in the sidebar.</li>
+  <li>In <b>Service First API URL</b>, type the address, including http:// or https://.</li>
+  <li>Click <b>Save</b>. The button shows "Saving…" for a moment.</li>
+  <li>The message "API configuration saved." appears.</li>
+</ol>
+<p>PIIPS does not test the address when you save. After a change, process one PART invoice and check on the Dashboard that it was checked against Service First as expected.</p>
+
+<h3>Messages</h3>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>API configuration saved.</td><td>The new address is saved.</td></tr>
+  <tr><td>A red error message</td><td>The address could not be saved or loaded. Try again. If it keeps failing, ask your Super Admin.</td></tr>
+</table>
+
+<div class="role-note" data-roles="superadmin"><p>Click <b>History</b> at the top right of the card to open the <b>API Configuration History</b> window. Each entry shows what was done, the date and time, who did it, and the old and new address. Every save is recorded, even one that keeps the same address. If nothing has been saved yet you see "No changes recorded yet."</p></div>
+<div class="role-note" data-roles="admin"><p>As Admin you can change the address. The History button is shown to Super Admin only.</p></div>

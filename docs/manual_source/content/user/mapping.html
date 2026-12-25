@@ -1,0 +1,36 @@
+<h2>Field Mapping</h2>
+<p>This screen links each NAV Excel column to the invoice detail it should be filled from.</p>
+<p><b>Who can use it:</b> Super Admin (other roles only if a Super Admin adds it for them on the Screen Access menu).</p>
+
+<h3>How mapping works</h3>
+<p>When PIIPS reads an invoice it picks out details such as the vendor name, the invoice number, the dates and the item lines. Each detail has a field name, for example Pay_to_Name or Pay_to_City. On this screen you tell PIIPS which of these fields goes into which Excel column.</p>
+<ul>
+  <li>A column that is mapped here is filled from the invoice, so it is hidden on the Template menu.</li>
+  <li>A column left blank here can get a fixed value on the Template menu instead.</li>
+  <li>The columns themselves are added, removed and ordered on the <b>Create Field</b> menu.</li>
+</ul>
+
+<h3>What this screen shows</h3>
+<p>The line under the title shows how many columns are mapped, for example "52/126 columns mapped across all sheets". Below it is one table with every column of every sheet.</p>
+<figure data-shot="mapping" data-caption="The Field Mapping screen"></figure>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>Search</td><td>Finds rows by sheet name, Excel column or mapped field.</td></tr>
+  <tr><td>Sheet name</td><td>The Excel sheet: Purchase Header, Purchase Line or Reservation Entry.</td></tr>
+  <tr><td>Excel column</td><td>The column in the NAV Excel.</td></tr>
+  <tr><td>JSON field</td><td>The invoice detail that fills this column. "— (blank)" means the column is not mapped.</td></tr>
+  <tr><td>Prev / Next</td><td>Moves between pages of the table.</td></tr>
+  <tr><td>Save Mapping</td><td>Saves all your changes.</td></tr>
+</table>
+<p>For Purchase Header columns you can choose from the <b>Header fields</b> (details printed once per invoice). For Purchase Line and Reservation Entry columns you can also choose from the <b>Item fields</b> (details of each item line).</p>
+
+<h3>Map a column</h3>
+<ol>
+  <li>Find the column. Type part of its name in the <b>Search</b> box to find it quickly.</li>
+  <li>In the <b>JSON field</b> list on that row, choose the invoice detail it should be filled from.</li>
+  <li>To stop filling a column from the invoice, choose <b>— (blank)</b>.</li>
+  <li>Repeat for any other columns. You can change rows on several pages before saving.</li>
+  <li>Click <b>Save Mapping</b>. The message "Mapping saved." appears.</li>
+</ol>
+<p>The mapping applies to every template and is used for every invoice processed after you save. Change it with care: a wrong mapping puts wrong values into the NAV Excel for all vendors.</p>
+<p>If you leave the screen without clicking <b>Save Mapping</b>, your changes are lost.</p>

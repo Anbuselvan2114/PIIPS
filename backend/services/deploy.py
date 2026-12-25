@@ -42,7 +42,7 @@ BRANCH_FOR_ENV = {"uat": "Development", "live": "uat"}
 _ROBOCOPY_XD = [
     ".git", ".claude", "venv", ".venv", "__pycache__", "node_modules",
     "logs", "output", "New_Format", "model_backups", "old",
-    "sample_input", "manuals", "announcement_media", "tools",
+    "sample_input", "manuals", "announcement_media", "tools", "sandbox",
 ]
 # format_model.json holds each environment's own trained-format knowledge
 # (learned from THAT environment's own real invoices) - same category of

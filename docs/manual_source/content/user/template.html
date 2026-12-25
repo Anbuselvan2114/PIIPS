@@ -1,0 +1,128 @@
+<h2>Template</h2>
+<p>A template tells PIIPS which company, invoice type and vendor group a set of PDFs belongs to, which Document No. format its batches use, and which fixed (static) values go into the NAV Excel for those invoices.</p>
+<p><b>Who can use it:</b> Admin and Super Admin.</p>
+
+<h3>What a template is</h3>
+<p>Every template has three parts: the <b>Entity</b> (the company, for example PT), the <b>Invoice Type</b> (PART, SERVICE or EXPENSES) and a <b>Template name</b> (for example Services_Chennai). Together they make the template path, for example <b>PT\PART\Services_Chennai</b>.</p>
+<p>When you save a new template, PIIPS also creates a matching folder under the Input folder (Input\PT\PART\Services_Chennai). PDFs uploaded or placed in that folder are read with this template. Each template has its own batches, so several teams can process their own templates side by side.</p>
+
+<h3>The Templates list</h3>
+<p>When you open the menu you see every template, grouped by invoice type (EXPENSES, PART, SERVICE). Type in the <b>Search</b> box to find a template by its path, entity, invoice type or PO Number Format.</p>
+<figure data-shot="template" data-caption="The Templates list, grouped by invoice type"></figure>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>New Template</td><td>Opens an empty template form to create a new template.</td></tr>
+  <tr><td>Template</td><td>The template path. Click it to open the template and change it.</td></tr>
+  <tr><td>Entity</td><td>The company the template belongs to.</td></tr>
+  <tr><td>Invoice Type</td><td>PART, SERVICE or EXPENSES.</td></tr>
+  <tr><td>PO Number Format</td><td>The start of the Document No. used for this template's invoices in NAV, for example PIIPSPO-2627-.</td></tr>
+  <tr><td>Static values</td><td>How many fixed values are set on this template.</td></tr>
+  <tr><td>GST</td><td><b>Registered</b> for normal vendors, <b>Unregistered</b> for a template made for vendors with no GST number.</td></tr>
+  <tr><td>Scanned/Photocopied</td><td><b>Allowed</b> if scanned or photocopied PDFs are read for this template, <b>Not allowed</b> if they are sent to Unsupported.</td></tr>
+  <tr><td>Status</td><td><b>Active</b> templates are used for processing. <b>Inactive</b> templates are kept but never used.</td></tr>
+  <tr><td>Deactivate / Activate</td><td>Switches the template off or back on (see below).</td></tr>
+  <tr><td>History</td><td>Shows who created, renamed, activated or deactivated the template, and when.</td></tr>
+</table>
+
+<h3>Create a new template</h3>
+<ol>
+  <li>Click <b>New Template</b>.</li>
+  <li>Choose the <b>Entity</b> and the <b>Invoice Type</b>.</li>
+  <li>Type the <b>Template name</b>, for example Services_Chennai. You can use a slash to make a sub-level, for example trichy/service.</li>
+  <li>Type the <b>PO Number Format</b>, for example PO-2627-. This is the start of the Document No. that NAV expects for this template.</li>
+  <li>If the vendors of this template have no GST number, tick <b>GST Unregistered vendor template</b> (see below).</li>
+  <li>Add the static values this template needs (see "Static values" below).</li>
+  <li>Click <b>Save Template</b>. The message <i>Saved "PT\PART\Services_Chennai".</i> appears and the folder is created under Input.</li>
+  <li>Click <b>Back</b> to return to the list.</li>
+</ol>
+<p>The Save Template button stays greyed out until Entity, Invoice Type and Template name are filled in.</p>
+<figure data-shot="template__edit" data-caption="The template form"></figure>
+
+<h3>GST Unregistered vendor template</h3>
+<p>Some vendors, such as freelancers, have no GST number. Their bills are kept apart from the GST-registered ones.</p>
+<ul>
+  <li>Tick <b>GST Unregistered vendor template</b> on the template form.</li>
+  <li>The template is then kept under its own UnRegistered level. The hint under the box shows the full path, for example <b>PT\SERVICE\UnRegistered\Outlocation</b>.</li>
+  <li>Its folder is also created one level deeper: Input\PT\SERVICE\UnRegistered\Outlocation.</li>
+  <li>In the list, the GST column shows <b>Unregistered</b> for this template.</li>
+</ul>
+<p>Templates for GST-registered vendors are not affected by this box.</p>
+
+<h3>Allow scanned/photocopied PDFs</h3>
+<p>By default, a scanned or photocopied invoice (a PDF that is only a picture, with no text inside) is sent to Unsupported instead of being read. For a template whose vendor layout is already trained, a Super Admin can switch this on so that such PDFs are read too. A photo taken by hand with a phone is still refused either way. New templates start with this box unticked for every invoice type.</p>
+<div class="role-note" data-roles="superadmin"><p>As Super Admin you see the box <b>Allow scanned/photocopied PDFs for this template</b> on the template form. Tick it and click <b>Save Template</b> to allow scanned PDFs for that template only.</p></div>
+<div class="role-note" data-roles="admin"><p>As Admin you can see in the Scanned/Photocopied column whether a template allows scanned PDFs, but only a Super Admin can change it.</p></div>
+
+<h3>Static values</h3>
+<p>Some Excel columns are the same on every invoice of a template, for example the Location Code or the Vendor Posting Group. You type these once here. Columns that are filled from the invoice itself, from Service First or by PIIPS are not shown, because a fixed value cannot change them.</p>
+<p>The template form has one box per Excel sheet: <b>Purchase Header</b>, <b>Purchase Line</b> and <b>Reservation Entry</b>. Reservation Entry is shown only for PART templates, because SERVICE and EXPENSES invoices do not use Service First.</p>
+<ol>
+  <li>In the sheet's box, choose a column from <b>Add a field…</b>.</li>
+  <li>Click <b>+ Add</b>. The column appears in the list.</li>
+  <li>Type the value in the <b>Static value</b> box.</li>
+  <li>To take a value away, click <b>Remove</b> on its row.</li>
+  <li>Click <b>Save Template</b>. Nothing is kept until you save.</li>
+</ol>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>Column</td><td>The Excel column name.</td></tr>
+  <tr><td>Source</td><td>Where the value comes from. <b>Template</b> means the value typed here is used. <b>None</b> means nothing fills it yet.</td></tr>
+  <tr><td>Static value</td><td>The fixed value written into the Excel for every invoice of this template.</td></tr>
+  <tr><td>Remove</td><td>Removes the column from this template (after you save).</td></tr>
+  <tr><td>(n configured)</td><td>Next to each sheet name: how many columns have a value.</td></tr>
+</table>
+<p>A few columns work in a special way:</p>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>Purchase Line Description (fixed description)</td><td>Normally the description is read from each invoice line. If a vendor's printed description is messy, you can set one clean fixed Description here. The real description from the invoice is not lost: it goes into the <b>Narration</b> column instead. Because of this, once Description or Narration is set, the other one is no longer offered in the list. Leave it unset and nothing changes.</td></tr>
+  <tr><td>Location GST Reg. No.</td><td>The GST number of your receiving location. It is used only when the bill itself does not print it. If the vendor prints it, the printed number wins.</td></tr>
+  <tr><td>Purchase Line No. (SERVICE only)</td><td>For SERVICE templates the item number is a fixed value set here, because SERVICE invoices are not checked in Service First.</td></tr>
+</table>
+
+<h3>PO Number Format and batches</h3>
+<p>The PO Number Format is used as the Document No. format for the template's batches.</p>
+<ul>
+  <li>A batch's Excel can only be downloaded if its Document No. comes from the template's PO Number Format. Otherwise the download stops with an error, so check this field when you set up a template.</li>
+  <li>Only one batch per Document No. format can be Downloaded or In Progress at a time. Templates with different formats (for example the PART, SERVICE and EXPENSES teams) can download side by side.</li>
+</ul>
+
+<h3>Change or rename a template</h3>
+<ol>
+  <li>Click the template path in the list. The form opens with the title <b>Edit: </b> and the template path.</li>
+  <li>Change the PO Number Format, the GST Unregistered box or the static values as needed. Entity and Invoice Type cannot be changed.</li>
+  <li>To rename, change the <b>Template name</b>.</li>
+  <li>Click <b>Save Template</b>. You see <i>Saved "..."</i>, or <i>Renamed to "..."</i> after a rename. The template's folder under Input is renamed too.</li>
+</ol>
+<p>A template can only be renamed while it has no batches at all. As soon as any invoice has been processed under it, even one still in progress, renaming is refused. This protects the saved data of those invoices.</p>
+
+<h3>Deactivate and activate a template</h3>
+<p>Templates are never deleted. You switch them off instead, and you can switch them back on at any time.</p>
+<ol>
+  <li>In the list, click <b>Deactivate</b> on the template's row.</li>
+  <li>Confirm with <b>Deactivate</b> in the question box.</li>
+  <li>The Status changes to <b>Inactive</b>. PIIPS no longer uses this template for processing.</li>
+  <li>To switch it back on, click <b>Activate</b> and confirm.</li>
+</ol>
+<p>A template cannot be deactivated while any of its batches has not yet reached Completed. This includes files that are only waiting in its Input folder and have not been started yet. PIIPS lists the batches that are still open. Finish them first, then deactivate the template.</p>
+
+<h3>History</h3>
+<ol>
+  <li>Click <b>History</b> on a template's row.</li>
+  <li>A window titled <b>History — </b> and the template path opens. Each entry shows the action, the date and time, the person who did it and a short detail.</li>
+  <li>Close the window when you are done.</li>
+</ol>
+<p>If nothing has been recorded yet you see "No activate/deactivate history recorded for this template yet."</p>
+<figure data-shot="template__history" data-caption="A template's History window"></figure>
+
+<h3>Messages you may see</h3>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>Template name is required.</td><td>Type a template name.</td></tr>
+  <tr><td>Folder Path is not configured. Save it under Configuration first.</td><td>The main PIIPS folder is not set. Ask the person who looks after Folder Configuration to set it, then try again.</td></tr>
+  <tr><td>A template named "..." already exists.</td><td>An active template already has this name. Choose another name, or use the existing template.</td></tr>
+  <tr><td>You cannot create a template with the name "..." - one template with the name is in inactive status. Kindly activate it.</td><td>An inactive template has this name. Click <b>Activate</b> on that template in the list instead of creating a new one.</td></tr>
+  <tr><td>Can't rename this template - it already has invoices/batches processed under it. Only a template with no batches yet can be renamed.</td><td>Renaming is not possible any more. Keep the current name.</td></tr>
+  <tr><td>Can't rename: a folder already exists at ...</td><td>A folder with the new name is already in the Input folder. Choose another name, or ask your Admin to check the folder.</td></tr>
+  <tr><td>Could not create the template folder: ...</td><td>PIIPS could not create the folder under Input. Ask your Admin to check the folder and its permissions.</td></tr>
+  <tr><td>Can't deactivate - the following batches are not yet Completed: ...</td><td>The listed batches must reach Completed first. Then deactivate the template.</td></tr>
+</table>

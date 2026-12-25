@@ -2,31 +2,41 @@ import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { invoicePdfUrl, getActiveAnnouncements, announcementImageUrl, getActiveJobs } from "./api";
 
-// PIIPS logo (source: assets/logo/PIIPS-logo.svg; the previous logo is kept in
-// assets/logo/old_logo_2026-12-24/) - a "P" whose bowl is a document with text
-// lines and a green "checked" tick, on a teal-to-blue badge. The gradient id is
+// PIIPS logo - the Precision Group gem (traced from the company header logo,
+// source: assets/logo/PIIPS-logo.svg). Its colour follows the selected theme:
+// each facet takes one of four tones mixed from --gem-base (index.css, set per
+// theme). Earlier logos are kept in assets/logo/old_logo_*/. Gradient ids are
 // suffixed with useId() so several <Logo>s on one page never collide.
+const GEM_FACETS = [
+  [0, "263,486 280,358 431,408"],
+  [0, "356,28 269,114 176,21"],
+  [1, "253,369 238,492 79,417"],
+  [1, "245,120 83,173 150,33"],
+  [2, "493,218 447,389 296,341"],
+  [2, "22,206 56,225 52,380"],
+  [2, "89,198 251,149 257,314"],
+  [2, "293,125 383,38 487,173"],
+  [3, "72,225 241,340 71,390"],
+  [3, "278,315 284,152 479,194"],
+  [3, "129,40 66,174 24,181"]
+];
 export function Logo({ size = 40 }) {
-  const uid = useId();
-  const bg = `piips-bg-${uid}`;
+  const uid = useId().replace(/:/g, "");
   return (
-    <svg width={size} height={size} viewBox="0 0 512 512"
+    <svg className="piips-gem" width={size} height={size} viewBox="0 0 512 512"
          xmlns="http://www.w3.org/2000/svg" role="img" aria-label="PIIPS">
       <defs>
-        <linearGradient id={bg} x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
-          <stop offset="0" stopColor="#0e7490" /><stop offset="1" stopColor="#1d4ed8" />
-        </linearGradient>
+        {GEM_FACETS.map(([tone], i) => (
+          <linearGradient key={i} id={`gem-${uid}-${i}`} x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0" style={{ stopColor: `var(--gem-hi${tone})` }} />
+            <stop offset="1" style={{ stopColor: `var(--gem-lo${tone})` }} />
+          </linearGradient>
+        ))}
       </defs>
-      <rect x="16" y="16" width="480" height="480" rx="112" fill={`url(#${bg})`} />
-      <path fill="#ffffff" fillRule="evenodd" d="M156 112 H300 A100 100 0 0 1 300 312 H228 V384 A16 16 0 0 1 212 400 H172 A16 16 0 0 1 156 384 Z
-            M228 176 V248 H296 A36 36 0 0 0 296 176 Z" />
-      <g fill="#5eead4">
-        <rect x="250" y="196" width="44" height="10" rx="5" />
-        <rect x="250" y="218" width="30" height="10" rx="5" />
-      </g>
-      <circle cx="340" cy="372" r="44" fill="#22c55e" stroke="#ffffff" strokeWidth="10" />
-      <path d="M320 372 L334 386 L362 358" fill="none" stroke="#ffffff" strokeWidth="12"
-            strokeLinecap="round" strokeLinejoin="round" />
+      {GEM_FACETS.map(([, points], i) => (
+        <polygon key={i} points={points} fill={`url(#gem-${uid}-${i})`}
+                 stroke={`url(#gem-${uid}-${i})`} strokeWidth="23" strokeLinejoin="round" />
+      ))}
     </svg>
   );
 }

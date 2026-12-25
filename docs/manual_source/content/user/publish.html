@@ -1,0 +1,39 @@
+<h2>Publish</h2>
+<p>This screen prepares a new copy of the PIIPS program, ready to be moved onto the UAT (test) or Live server.</p>
+<p><b>Who can use it:</b> Super Admin only.</p>
+
+<h3>What Publish does</h3>
+<p>Publish gets the latest approved version of the PIIPS program, builds it, and copies it into a folder on this machine. Each environment gets its own sub-folder: <b>uat</b> for the test server and <b>live</b> for the live server.</p>
+<ul>
+  <li>Publish only prepares the files. Moving the prepared copy onto the real UAT or Live server, and restarting PIIPS there, is still done by hand by the person who looks after the servers.</li>
+  <li>The prepared copy never includes this machine's own settings, trained invoice formats, logs, output or training folders. So publishing never overwrites the settings or trained formats of the target server, and never changes invoice data.</li>
+  <li><b>UAT</b> is prepared from the development version, including the latest changes on this machine. <b>Live</b> is prepared from the version that has already been approved on UAT.</li>
+</ul>
+<figure data-shot="publish" data-caption="The Publish screen"></figure>
+
+<h3>Set the root path (once)</h3>
+<ol>
+  <li>In <b>Root path (local)</b>, type the folder on this machine where prepared copies should be placed.</li>
+  <li>Click <b>Save root path</b>. The message "Root path saved." appears.</li>
+</ol>
+<p>You only need to do this once, or when the folder changes.</p>
+
+<h3>Publish to UAT or Live</h3>
+<ol>
+  <li>Choose the <b>Environment</b>: <b>UAT</b> or <b>Live</b>.</li>
+  <li>Click <b>Publish to UAT</b> (or <b>Publish to LIVE</b>).</li>
+  <li>A progress bar shows the stage it is at: Checking out branch, Pulling latest, Installing frontend dependencies, Building frontend, Copying files. This takes a few minutes. The bar is an estimate; it jumps to the end when the work is really finished.</li>
+  <li>When it finishes, the message "Publish complete." appears, with a log of what was done.</li>
+  <li>A line under the button shows when the chosen environment was last published, by whom, and whether it succeeded.</li>
+  <li>Ask the person who looks after the servers to move the new copy onto the server.</li>
+</ol>
+<p>Publish only when nobody needs this machine's PIIPS for a few minutes, and only when you were asked to. Publish to Live only after the changes have been checked on UAT.</p>
+
+<h3>Messages you may see</h3>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>Root path saved.</td><td>The folder is saved.</td></tr>
+  <tr><td>Root path is required.</td><td>Type a folder before clicking Save root path.</td></tr>
+  <tr><td>Publish complete.</td><td>The new copy is ready in the environment's folder. The log below shows the details.</td></tr>
+  <tr><td>Publish failed.</td><td>Something went wrong. The log below shows the step that failed. Nothing is moved onto any server. Send the log to the PIIPS support team.</td></tr>
+</table>

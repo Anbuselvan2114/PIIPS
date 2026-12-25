@@ -1,0 +1,107 @@
+<h2>Performance Settings</h2>
+<p>Use this screen to decide how many invoices PIIPS reads at the same time and how much of the server's memory it may use, to test how fast each choice is, and to see how much memory SQL Server is using.</p>
+<p><b>Who can use it:</b> Super Admin only. This menu cannot be given to any other role on Screen Access.</p>
+
+<h3>Words used on this screen</h3>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>Reader</td><td>A worker that reads one PDF at a time. More readers means more files read at once. Each reader needs up to 2 GB of memory.</td></tr>
+  <tr><td>OCR threads per reader</td><td>How many CPU cores one reader may use to read scanned pages. More threads make one scan faster, but all readers share the same cores.</td></tr>
+  <tr><td>RAM budget</td><td>The most memory PIIPS may use for its readers. If the budget is too small for the readers you ask for, PIIPS runs fewer readers. When left empty, PIIPS uses about 30% of the server's memory.</td></tr>
+  <tr><td>Automatic</td><td>PIIPS chooses the value itself to suit the server.</td></tr>
+</table>
+<p>The server is shared with other programs, so faster is not always better. A good setting reads quickly and still leaves enough memory and CPU for everything else.</p>
+<figure data-shot="performance" data-caption="The Performance Settings screen"></figure>
+
+<h3>This machine</h3>
+<p>The first card shows the server PIIPS runs on. It refreshes by itself every 10 seconds (every second while a speed test runs).</p>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>CPU cores</td><td>How many CPU cores the server has.</td></tr>
+  <tr><td>RAM</td><td>The server's total memory.</td></tr>
+  <tr><td>RAM free now</td><td>How much memory is free at this moment.</td></tr>
+  <tr><td>Saved</td><td>The readers, threads and RAM budget saved now ("Automatic" where nothing is set).</td></tr>
+  <tr><td>Saved settings run as</td><td>What the saved settings really give on this server, for example "2 × 4 threads · 5.5 GB budget".</td></tr>
+  <tr><td>Your selection runs as</td><td>What the values you are trying below would give, and the peak memory they could use. Green means safe; red means there is a warning. A small line such as "5 asked - RAM budget allows 2" means the budget is too small for the readers you asked for.</td></tr>
+  <tr><td>Readers running now</td><td>The readers open at this moment and whether they are busy. When no run is going, the readers are closed to free the memory, so this shows "None (closed when idle)".</td></tr>
+</table>
+
+<h3>Try a combination</h3>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>Readers (files read at once)</td><td>Choose Automatic or a number up to the limit shown under the box.</td></tr>
+  <tr><td>OCR threads per reader</td><td>Choose Automatic or a number. With Automatic, the hint shows the number PIIPS will use.</td></tr>
+  <tr><td>RAM budget</td><td>Type an amount, then choose <b>GB</b> or <b>% of RAM</b>. Switching between the two keeps the same amount. Leave it empty for Automatic. The hint shows how many readers fit, or warns if the amount is below the minimum for one reader.</td></tr>
+  <tr><td>⏱ Test speed</td><td>Reads a small set of test files with the values you chose and times it. Greyed out while a processing run or another test is going.</td></tr>
+  <tr><td>Save</td><td>Saves the values. Greyed out if the RAM budget is below the minimum for one reader.</td></tr>
+</table>
+<p>Under the boxes PIIPS explains what your choice does, for example "Will run 2 readers × 4 threads = 8 of 8 CPU cores · peak RAM about 4 GB of a 5.5 GB budget." It then lists:</p>
+<ul>
+  <li>Notes (ℹ), for example that fewer readers will run than you asked for because of the RAM budget, or that only a few CPU cores are used so scans could be read faster.</li>
+  <li>Warnings (⚠) in red, for example more threads than CPU cores (it is not faster and slows other programs), a RAM budget over half of the server's memory, or too little free memory left for other programs, so large scans may fail.</li>
+  <li>"✓ Safe for this machine." in green when there are no warnings.</li>
+</ul>
+<p>The line at the bottom of the card shows the limits: at most 5 readers and 5 threads per reader, and up to 2 GB per reader.</p>
+
+<h3>Change the performance settings</h3>
+<ol>
+  <li>Click <b>Performance Settings</b> in the sidebar.</li>
+  <li>Wait until no processing run is going, so the test times are fair.</li>
+  <li>Under <b>Try a combination</b>, choose the <b>Readers</b>, <b>OCR threads per reader</b> and <b>RAM budget</b>.</li>
+  <li>Read the explanation below the boxes. Avoid any combination with a red warning.</li>
+  <li>Click <b>⏱ Test speed</b> and wait for the test to finish (see Speed tests below).</li>
+  <li>Try two or three other combinations the same way and compare them in the <b>Speed tests</b> table.</li>
+  <li>Click <b>Use this</b> on the best row. Its values are copied into the boxes at the top.</li>
+  <li>Click <b>Save</b>. The message "Saved. Applies from the next run - no restart needed." appears.</li>
+</ol>
+<p>The new settings are used from the next run. A run that is going now keeps its readers until it ends. Nothing needs to be restarted.</p>
+
+<h3>Speed tests</h3>
+<p>Every test reads the same few PDFs that PIIPS has already processed (some scanned, some original), each time in fresh readers, so the times can be compared. Nothing is saved or moved by a test. Starting the readers is not counted in the time. A test uses the same CPU and memory as a real run, so only test when no run is going.</p>
+<p>While a test runs, a box at the top of the card shows its progress, for example "2 readers × 4 threads: Reading the test files (timed) - 3 of 6 files". When it ends it shows "Done: 6 files in 41.2 s", or the reason it failed.</p>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>Test with new files</td><td>Runs a test with a different set of test files.</td></tr>
+  <tr><td>Readers / Threads / reader / RAM budget</td><td>The combination that was tested. "(auto)" means the budget was Automatic.</td></tr>
+  <tr><td>Time</td><td>How long reading the test files took.</td></tr>
+  <tr><td>Files / min</td><td>How many files per minute that is.</td></tr>
+  <tr><td>100 files ≈</td><td>About how many minutes 100 files would take.</td></tr>
+  <tr><td>Peak RAM</td><td>The most memory the readers used during the test.</td></tr>
+  <tr><td>Lowest free RAM</td><td>The least free memory left on the server during the test.</td></tr>
+  <tr><td>CPU avg</td><td>The average CPU use during the test.</td></tr>
+  <tr><td>Result</td><td>"OK", or the first warning in red (point at it to see all of them). The fastest test with no warnings is marked <b>Fastest safe</b>.</td></tr>
+  <tr><td>Use this</td><td>Copies that row's values into the boxes at the top, ready to Save.</td></tr>
+</table>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>A processing run is going: test when no run is going, so the times are fair.</td><td>Wait for the run to finish, then test again.</td></tr>
+  <tr><td>A speed test is already going.</td><td>Wait for the current test to finish.</td></tr>
+  <tr><td>No processed PDFs found in the status folders to test with.</td><td>PIIPS has no processed invoices to test with yet. Process some invoices first.</td></tr>
+  <tr><td>A processing run started during the test - the time is slower than real.</td><td>Someone started a run during the test. Test again later.</td></tr>
+  <tr><td>No tests yet. Choose a combination and click Test speed.</td><td>No test has been run yet.</td></tr>
+</table>
+
+<h3>SQL Server memory</h3>
+<p>The last card shows how much memory the SQL Server that PIIPS uses is taking, and which databases and queries use the most. It only shows information: nothing is changed by this card. The SQL Server is shared, so other applications' databases appear here too.</p>
+<p>The card loads when you open the screen. Reading every query takes a few seconds, so it does not refresh by itself. Click <b>Refresh</b> to read it again. The time it was read is shown next to the button ("As of ...").</p>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>SQL Server</td><td>The name of the SQL Server.</td></tr>
+  <tr><td>Server RAM / Free now</td><td>That server's total memory and the memory free on it now.</td></tr>
+  <tr><td>Used by SQL Server</td><td>How much memory SQL Server is using.</td></tr>
+  <tr><td>SQL Server limit</td><td>The most memory SQL Server is allowed to take. "No limit" in red means no limit is set, so SQL Server can keep taking memory until little is left for other programs. A DBA can set a limit.</td></tr>
+</table>
+<p>SQL Server keeps data it has read in memory and does not give it back on its own, so high use is normal.</p>
+<p>The card has three tables. Each has a Search box, sortable columns and a Rows choice.</p>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>All databases by RAM</td><td>Every database on the server, highest first, with the table data SQL Server keeps in memory for it now (<b>RAM (cached data)</b>).</td></tr>
+  <tr><td>Queries running now</td><td>Queries holding memory at this moment: the <b>Database</b>, <b>Login</b>, <b>Host</b>, memory <b>Granted</b> (or "Waiting"), memory <b>Requested</b>, how long it has been <b>Running for</b>, and the <b>Query</b>.</td></tr>
+  <tr><td>All queries by RAM</td><td>Every saved query with the extra working memory it reserves while it runs, latest run first. Columns: <b>Database</b>, <b>Procedure</b> (or "Ad hoc query"), <b>Max RAM</b>, <b>Really used</b>, <b>Last run</b>, <b>Runs</b>, <b>Last run at</b>, <b>Why so much RAM</b> and <b>Query</b>. Click a heading such as Max RAM to sort by it.</td></tr>
+</table>
+<p><b>Max RAM</b> is the most memory SQL Server set aside for one run of the query. <b>Really used</b> is how much of it that run needed; a big gap means SQL Server over-estimated. <b>Why so much RAM</b> lists the reasons, read from SQL Server's own statistics. The two lists measure different things, so their order can differ.</p>
+<ol>
+  <li>To see a whole query, point at its text. To copy it, click <b>Copy</b> next to it. The button shows "Copied" for a moment (or "Copy failed").</li>
+  <li>To keep or share the full list, click <b>⬇ Download Excel</b> above the All queries table. The button shows "Preparing…" and then the Excel file downloads. It holds every query with its procedure, reasons and full text, plus the database list.</li>
+</ol>
+<p>If SQL Server cannot be read, a red message such as "Could not read SQL Server memory: ..." is shown. Try Refresh later, or ask your DBA.</p>

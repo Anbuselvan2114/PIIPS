@@ -1,0 +1,183 @@
+<h2>Dashboard</h2>
+<p>The Dashboard is your home screen. From here you start processing the invoice PDFs waiting in the Input folder, follow how many invoices are at each status, and download each batch as an Excel file for NAV.</p>
+<p><b>Who can use it:</b> everyone. User, Accounts, Admin and Super Admin can start processing and download batches. Viewers can look at everything but cannot change anything.</p>
+
+<figure data-shot="dashboard" data-caption="The Dashboard"></figure>
+
+<h3>What the Dashboard shows</h3>
+<p>The screen has five parts:</p>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>Pending Files</td><td>A ring chart of the PDFs waiting in the Input folder, one colour per template, with the total in the middle. If some of a template's files are being read right now, the key shows, for example, "12 waiting · 3 being processed". When nothing is waiting it says "No files waiting in the Input folder."</td></tr>
+  <tr><td>Invoices by status</td><td>A pie chart of your invoices by status, with the count and percentage of each. Only statuses that have invoices appear. Click a slice or a line in the key to see those invoices.</td></tr>
+  <tr><td>Start box and Status breakdown (right)</td><td>The template choice, the <b>Start</b> button, and a bar for every status (including those with 0). Click a status to see its invoices.</td></tr>
+  <tr><td>Batches</td><td>One row per batch, with counts per status and the Download button.</td></tr>
+  <tr><td>Run results</td><td>The result of each file from your last run.</td></tr>
+</table>
+<p>Each card has a <b>Refresh</b> button. While a run is going, the charts refresh by themselves every 15 seconds. The Batches and Run results cards update when the run ends.</p>
+<p>If you have ticked some templates (see below), the card titles end with "· selected templates" and every chart and the Batches table show only those templates.</p>
+
+<h3>Choose the templates</h3>
+<p>The box to the left of <b>Start</b> picks which templates to work with. A template is one vendor-group and invoice type, for example "PT / PART / Chennai".</p>
+<ol>
+  <li>Click the template box. A list of the active templates opens.</li>
+  <li>Tick the templates you work on. The box shows the template name, or for example "3 templates".</li>
+  <li>Click anywhere outside the list to close it.</li>
+</ol>
+<p>PIIPS remembers your choice in this browser, so it is still there next time. A template that is switched off is dropped from your choice.</p>
+<div class="role-note" data-roles="user,accounts,viewer"><p>Your box shows "Choose templates" until you tick at least one. You must tick the templates to process before you click Start.</p></div>
+<div class="role-note" data-roles="admin,superadmin"><p>You also have <b>All templates</b> at the top of the list. When nothing is ticked, the box shows "All templates" and Start processes every template's files.</p></div>
+
+<h3>Upload and process invoices</h3>
+<p>PDFs are put into the Input folder from the <b>File Explorer</b> menu (Upload PDFs). The Dashboard then reads them.</p>
+<ol>
+  <li>Upload the invoice PDFs on the File Explorer menu. They appear in the <b>Pending Files</b> chart.</li>
+  <li>On the Dashboard, choose your templates.</li>
+  <li>Click <b>▶ Start</b>. The button changes to "Processing…" and the progress bar in the top bar starts to fill. You can move to other screens while it runs.</li>
+  <li>PIIPS reads each PDF, picks out the invoice details, checks them, and gives each invoice a status. Invoices of each template are saved in their own batch.</li>
+  <li>When the run ends, the <b>Run results</b> and <b>Batches</b> cards update, and the charts show the new counts.</li>
+</ol>
+<p>Several people can run at the same time, each with their own templates. If some of your files are already being read in someone else's run, the top bar says so, and those files are not read twice.</p>
+
+<h3>PDFs that hold several invoices</h3>
+<p>Some vendors send one PDF with several invoices in it. PIIPS splits such a PDF into one PDF per invoice. Each new PDF is named with the invoice number in front of the original file name, for example <i>INV1234</i> followed by the original name. The original PDF is kept unchanged in the ORIGINAL_UPLOADS folder.</p>
+<ul>
+  <li>Each invoice is checked on its own. So one upload can show several invoices on the Dashboard, each with its own status. For example, one can be READY TO LOAD while another is UNSUPPORTED.</li>
+  <li>Duplicate copies and e-Way Bill pages go with their own invoice. An invoice printed twice is kept only once.</li>
+  <li>For EXPENSES, one G/L Code written anywhere on the PDF is used for every invoice in it that has no code of its own.</li>
+</ul>
+
+<h3>Run results</h3>
+<p>After a run, this card lists each file that was read.</p>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>File Name</td><td>The PDF that was read.</td></tr>
+  <tr><td>Result</td><td><b>Success</b> (green) or <b>Failure</b> (orange).</td></tr>
+  <tr><td>Reason</td><td>Why a file failed, for example "Already processed" or "Format not trained".</td></tr>
+  <tr><td>Batch</td><td>The batch the file's invoices were saved in.</td></tr>
+  <tr><td>Excel button</td><td>Downloads the run results as an Excel file.</td></tr>
+  <tr><td>Clear</td><td>Empties the card. The results of the last run stay until you clear them or start another run.</td></tr>
+</table>
+
+<h3>Invoice statuses on the Dashboard</h3>
+<p>The status names are explained fully in the chapter <b>Invoice statuses</b>. On the Dashboard some statuses use a longer screen name:</p>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>LOADED IN NAV</td><td>The invoice has been marked as Loaded into NAV.</td></tr>
+  <tr><td>POSTED IN NAV</td><td>Accounts has marked the invoice as Posted.</td></tr>
+  <tr><td>COMPLETED IN NAV</td><td>The invoice is finished.</td></tr>
+  <tr><td>EXCLUDED IN PIIPS</td><td>The invoice was taken out of its batch's Excel on purpose.</td></tr>
+  <tr><td>Red * after a status</td><td>Invoices at this status can be processed again by uploading the PDF again. This applies to NEW TEMPLATE, UNSUPPORTED, EXCLUDED IN PIIPS, G/L CODE DOESN'T EXIST, PENDING IN SF and BUYER ORDER NO DOESN'T EXIST. For BUYER ORDER NO DOESN'T EXIST you can re-upload the PDF with the PO No. at the end of the file name. Point at the status to see this hint.</td></tr>
+</table>
+<p>Every status always keeps the same colour: problems are red or orange, work in progress is blue, done is green, and set-aside invoices are grey.</p>
+
+<h3>See the invoices of a status</h3>
+<ol>
+  <li>Click a slice of the <b>Invoices by status</b> pie, or a status in the <b>Status breakdown</b>.</li>
+  <li>A window opens, for example "Invoices — DATA MISMATCH (18)", listing those invoices.</li>
+  <li>Use the search box to find an invoice by number, file, vendor, type or status. Choose how many rows to show at the bottom (5, 10, 20, 30 or all).</li>
+  <li>Click the <b>Invoice No.</b> to open the PDF and check it. A split invoice opens at its own pages.</li>
+  <li>Click <b>Fields</b> to see what PIIPS read for that invoice (see below).</li>
+</ol>
+<figure data-shot="dashboard__status_list" data-caption="The invoice list for one status"></figure>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>Invoice No.</td><td>The invoice number. Click it to open the PDF.</td></tr>
+  <tr><td>File</td><td>The PDF's file name.</td></tr>
+  <tr><td>Vendor</td><td>The vendor's name.</td></tr>
+  <tr><td>Invoice Type</td><td>PART, SERVICE or EXPENSES.</td></tr>
+  <tr><td>Status</td><td>The invoice's status.</td></tr>
+  <tr><td>Reason</td><td>Shown when PIIPS has a reason for the status, for example which field is missing.</td></tr>
+  <tr><td>Batch</td><td>The batch the invoice belongs to.</td></tr>
+  <tr><td>Fields</td><td>Opens the field check for the invoice.</td></tr>
+</table>
+
+<h3>Check the fields of an invoice</h3>
+<p>The <b>Fields</b> window shows every value PIIPS will send to NAV for one invoice. Its title shows the invoice number and type.</p>
+<ol>
+  <li>Click <b>Fields</b> on an invoice row.</li>
+  <li>If the invoice is in Data Mismatch, a red box at the top, <b>Why this invoice is in Data Mismatch</b>, lists each problem. Fix these to move the invoice on.</li>
+  <li>A yellow <b>Please check</b> box may list warnings. These do not change the status; the values are kept exactly as printed. Just check them against the PDF.</li>
+  <li>Use the tabs to move between <b>Purchase Header</b>, <b>Purchase Line</b> (one table per line) and <b>Reservation Entry</b> (one table per part). The number in brackets is how many rows there are. SERVICE and EXPENSES invoices have no Reservation Entry tab.</li>
+</ol>
+<figure data-shot="dashboard__fields" data-caption="The Fields window with the Data Mismatch box"></figure>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>Field</td><td>The name of the field.</td></tr>
+  <tr><td>Current Value</td><td>The value PIIPS has for it. A dash means it is empty.</td></tr>
+  <tr><td>Source</td><td>Where the value came from, for example read from the PDF, from the template, or from Service First.</td></tr>
+  <tr><td>Status: OK</td><td>The value is fine.</td></tr>
+  <tr><td>Status: Missing</td><td>A required value is empty. The reason is shown underneath.</td></tr>
+  <tr><td>Status: Check</td><td>The value is there but needs a look. The reason is shown underneath.</td></tr>
+  <tr><td>Status: Optional</td><td>The field may be left empty.</td></tr>
+</table>
+
+<h3>The Batches table</h3>
+<p>Every run saves each template's invoices in its own batch. The newest batch is at the top. Use the search box to find a batch by name.</p>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>Batch Name</td><td>The batch's name. It holds the date and time of the run and the template.</td></tr>
+  <tr><td>Batch Status</td><td>CREATED (not downloaded yet), DOWNLOADED, IN PROGRESS (some invoices taken on in NAV), LOADED, POSTED or COMPLETED. The batch shows the least advanced stage of its invoices.</td></tr>
+  <tr><td>Extracted</td><td>How many invoices are in the batch.</td></tr>
+  <tr><td>Status columns</td><td>New Template, Duplicate, Buyer Order No Doesn't Exist, Excluded in PIIPS, Pending in SF, Data Mismatch, Ready to Load, Loaded in NAV, Rejected by Accounts, Posted in NAV, Completed in NAV and Manually Updated. Click a number to see those invoices.</td></tr>
+  <tr><td>Document No</td><td>Before download: a box for the starting Document No. number (for example 10). After download: the range of Document Nos. given, for example "210-220".</td></tr>
+  <tr><td>Entry No</td><td>The same for the starting Entry No.</td></tr>
+  <tr><td>Download</td><td>Downloads the batch's Excel file for NAV. A dash means the batch cannot be downloaded now. Point at the dash to see why.</td></tr>
+</table>
+
+<h3>Download a batch for NAV</h3>
+<p>The Excel file holds only the batch's invoices that are at READY TO LOAD.</p>
+<ol>
+  <li>Find the batch in the <b>Batches</b> table.</li>
+  <li>If needed, type the starting numbers in <b>Document No</b> and <b>Entry No</b>. PIIPS fills in the numbers used last time, so usually you can leave them.</li>
+  <li>Click <b>Download</b>. The button shows "Downloading…" and the Excel file is saved by your browser.</li>
+  <li>The batch status changes to DOWNLOADED. Load the Excel into NAV, then mark the invoices on the <b>Mark As Loaded</b> menu.</li>
+</ol>
+<p>A batch can be downloaded only when all of these are true. Otherwise the Download button is replaced by a dash:</p>
+<ul>
+  <li>It has at least one invoice at Ready to Load.</li>
+  <li>No invoice in it is at Buyer Order No Doesn't Exist. Fill in the Buyer Order No first on the Buyer Order Entry menu.</li>
+  <li>No invoice in it is at Data Mismatch. Resolve these first.</li>
+  <li>No earlier batch with the same Document No. format is still waiting to be Loaded, Posted or Completed. Batches must clear in the order they were made.</li>
+  <li>No other batch with the same Document No. format is still Downloaded or In Progress. Only one batch per Document No. format can be in progress at a time. Batches with a different format (for example PART and SERVICE) can be downloaded side by side.</li>
+</ul>
+<p>When a batch is in progress, a blue note above the table says, for example: "Batch ... is still Downloaded/In Progress — no other batch with Document No. format ... can be downloaded until it's fully Loaded, Posted, or Completed."</p>
+<p>If only some invoices of a batch were loaded into NAV, you can download the batch again. The new Excel holds only the invoices still at Ready to Load; invoices already loaded keep their numbers.</p>
+
+<h3>Exclude or include an invoice</h3>
+<p>You can take an invoice out of a batch's Excel, for example if it should not be loaded into NAV yet.</p>
+<ol>
+  <li>In the <b>Batches</b> table, click the number under <b>Ready to Load</b>, <b>Pending in SF</b> or <b>Excluded in PIIPS</b>.</li>
+  <li>The window shows an <b>Include / Exclude</b> column. Untick the box to exclude an invoice. It shows <b>Excluded</b> and moves to EXCLUDED IN PIIPS.</li>
+  <li>Tick the box again to include it. It goes back to its earlier status.</li>
+  <li>In the Excluded in PIIPS list, <b>Include All</b> brings back every excluded invoice at once.</li>
+</ol>
+<p>If an invoice cannot be included or excluded (for example because a later batch already depends on this batch), the reason is shown in red at the top of the window.</p>
+
+<h3>Messages</h3>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>Choose the templates to process from the list first.</td><td>You clicked Start with no template ticked. Tick your templates and try again.</td></tr>
+  <tr><td>Template ... is not an active template.</td><td>A ticked template has been switched off. Open the list and choose again.</td></tr>
+  <tr><td>Batch ... has ... invoice(s) with no Buyer Order No. — kindly fill in the Buyer Order No before downloading this batch.</td><td>Fill in the missing Buyer Order Nos on the Buyer Order Entry menu, then download.</td></tr>
+  <tr><td>Batch ... has ... invoice(s) at Data Mismatch — kindly resolve the missing field(s) before downloading this batch.</td><td>Open the Data Mismatch invoices, click Fields, and fix the problems listed.</td></tr>
+  <tr><td>Batch ... can't be downloaded yet — the earlier batch(es) ... must be fully Loaded, Posted, or Completed first.</td><td>Finish the earlier batch first.</td></tr>
+  <tr><td>Batch(es) ... still Downloaded/In Progress — take it to Loaded, Posted, or Completed before downloading ...</td><td>Another batch with the same Document No. format is still in progress. Finish it first.</td></tr>
+  <tr><td>... must be a whole number</td><td>The Document No or Entry No box holds something other than a whole number.</td></tr>
+  <tr><td>No processed invoices yet.</td><td>There are no invoices to show in the pie.</td></tr>
+  <tr><td>Network issue ...</td><td>PIIPS could not reach the server for a moment. Wait and click Refresh.</td></tr>
+</table>
+
+<div class="role-note" data-roles="viewer"><p>Viewers have read-only access. You can see all charts, lists, the Fields window and the PDFs. The <b>Start</b> button and the Include / Exclude boxes are still shown, but pressing them shows "Viewers have read-only access." and nothing changes.</p><p>You also have a <b>History</b> button on each batch row. It opens the batch's <b>Download History</b>: who downloaded the batch, when, and which Document Nos. and Entry Nos. each download gave.</p></div>
+
+<div class="role-note" data-roles="superadmin"><p><b>Super Admin extras on the Dashboard</b></p>
+<ul>
+  <li><b>Green download arrow</b> (first column of the Batches table): exports the batch's Ready to Load invoices exactly as they are now, as a file whose name ends with "_export". Nothing changes: no numbers are given and the batch is not marked as downloaded. Use it to compare with an Excel someone says looks wrong.</li>
+  <li><b>History</b> on each batch row: opens the batch's Download History (who downloaded it, when, and the numbers each download gave).</li>
+  <li><b>Red bin button</b> on each batch row: deletes the batch after you confirm. The data is kept but hidden, and the PDFs move to the DELETED folder (they can be retried from File Explorer).</li>
+  <li><b>Delete All</b> (top of the Batches card): deletes every batch shown, after two confirmations.</li>
+  <li><b>Mark as New Template</b>: in the BUYER ORDER NO DOESN'T EXIST and DATA MISMATCH lists (opened from the pie or the Status breakdown), for an invoice whose real problem is an untrained format. Its PDF goes to the New Template folder and a copy to the New_Format folder for training. Offered only while the invoice's batch is still CREATED.</li>
+  <li><b>Revert</b>: in the NEW TEMPLATE list, undoes Mark as New Template and puts the invoice back to its earlier status. An invoice that came to New Template in the normal way has no earlier status, so Revert shows an error for it.</li>
+</ul>
+<p>Batch delete is not yet switched on for the live site; there you see "Batch delete isn't enabled on live yet." and the bin buttons are hidden.</p>
+<p>You also see every person's runs and scheduled runs in the Pending Files chart and the top bar.</p></div>

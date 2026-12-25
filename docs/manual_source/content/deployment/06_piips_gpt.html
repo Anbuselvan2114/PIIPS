@@ -1,0 +1,63 @@
+<h2>PIIPS GPT (a separate application)</h2>
+
+<p>PIIPS GPT powers the chat button in the bottom-left of PIIPS. It is a <strong>separate
+application</strong> with its own code, its own API and its own data, hosted alongside PIIPS on the same
+server. PIIPS is only a caller: it does not host PIIPS GPT, and PIIPS GPT does not depend on PIIPS. You
+can deploy, restart or upgrade either one without the other &mdash; except that after you re-point one at
+the other (section 7.3), restart both so the link is picked up cleanly.</p>
+
+<h3>7.1 How PIIPS GPT is hosted</h3>
+<p>PIIPS GPT follows the same IIS-reverse-proxy pattern as PIIPS, on its own port:</p>
+<table>
+<thead><tr><th>Piece</th><th>Value</th><th>Notes</th></tr></thead>
+<tbody>
+<tr><td>Backend API process</td><td><code>brain_api.py</code>, listening on <code>127.0.0.1:8770</code> (loopback only)</td><td>Standard-library Python 3 only. Started with <code>pythonw</code> (no console window).</td></tr>
+<tr><td>Kept running by</td><td>A Windows scheduled task named <strong><code>GPT_API</code></strong></td><td>Triggered at logon, runs as the signed-in user, auto-restarts on failure.</td></tr>
+<tr><td>IIS site</td><td><strong><code>GPT</code></strong> on port <strong>8095</strong>, physical path = the GPT backend folder</td><td>Its app pool is also named <code>GPT</code>. Its <code>web.config</code> reverse-proxies to <code>127.0.0.1:8770</code> (URL Rewrite + ARR, exactly like PIIPS).</td></tr>
+<tr><td>Access key</td><td>Header <code>X-Brain-Key</code> on every call except <code>/api/health</code></td><td>IIS does not replace it; the caller must send it.</td></tr>
+</tbody>
+</table>
+<p>The bundled installer <code>backend\install_iis.ps1</code> (run in an admin PowerShell) creates both
+the <code>GPT_API</code> scheduled task and the <code>GPT</code> IIS site in one step. Check it is up with
+<code>Invoke-RestMethod http://localhost:8095/api/health</code>.</p>
+
+<h3>7.2 Per-company keys</h3>
+<p>PIIPS GPT issues one access key per calling company, stored in its own
+<code>backend/data/company_keys.json</code> (for example a <code>"piips"</code> entry). The key is created
+on the PIIPS GPT side; PIIPS never creates it. Each company's key scopes what that caller may see: a PIIPS
+caller is shown only global data and what PIIPS itself has taught the brain &mdash; not another company's
+data. (This is also what lets one PIIPS GPT serve several companies, each limited to its own data.)</p>
+
+<h3>7.3 Linking the PIIPS chat to PIIPS GPT</h3>
+<p>On each PIIPS server, add a <code>gpt_api</code> block to that server's PIIPS
+<code>config.json</code>:</p>
+<pre><code>"gpt_api": {
+    "url": "http://127.0.0.1:8770",
+    "key": "&lt;the PIIPS company key from PIIPS GPT's backend/data/company_keys.json&gt;",
+    "enabled": true
+}</code></pre>
+<p>Notes:</p>
+<ul>
+<li>The <code>url</code> points at the local PIIPS GPT API (loopback). The default, if omitted, is
+<code>http://127.0.0.1:8770</code>.</li>
+<li>The <code>key</code> is the PIIPS entry copied from PIIPS GPT's
+<code>company_keys.json</code>. It never reaches the browser &mdash; PIIPS calls PIIPS GPT
+server-to-server with it.</li>
+<li>Publishing PIIPS never overwrites <code>config.json</code>, so this link survives every update and is
+set per server.</li>
+</ul>
+<p>A Super Admin can turn the chat button on or off for everyone from
+<strong>API Configuration &rarr; PIIPS GPT chat</strong> inside the app (this flips the
+<code>enabled</code> flag). If the key is present but the chat is switched off, users see "The PIIPS GPT
+chat is switched off"; if no key is configured, they see that PIIPS GPT is not set up on this server yet.</p>
+
+<h3>7.4 Order of operations after a change</h3>
+<p>When PIIPS GPT has been updated <em>and</em> the PIIPS chat has just been linked to it (new key or new
+<code>gpt_api</code> block), restart both applications so each reads the other cleanly:</p>
+<ol>
+<li>On the PIIPS GPT server: restart the <code>GPT_API</code> scheduled task (or let its auto-restart run)
+and confirm <code>http://localhost:8095/api/health</code>.</li>
+<li>On the PIIPS server: <code>Restart-Service PIIPS_Backend</code> and confirm
+<code>http://127.0.0.1:8000/health</code>.</li>
+<li>In PIIPS, open the chat and ask a simple question (for example a calculation) to confirm the link.</li>
+</ol>

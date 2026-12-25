@@ -1,0 +1,63 @@
+<h2>Publishing and updating a server</h2>
+
+<p>Updating an existing server has two halves: <em>staging</em> a build (on the build machine) and
+<em>moving</em> it onto the server. The <em>Publish</em> menu does the first half only.</p>
+
+<h3>5.1 What the Publish menu does</h3>
+<p>Publish runs on the machine that hosts the build (today, the dev machine). For the chosen environment
+it checks out the mapped git branch, rebuilds the frontend, and copies the result into a local staging
+folder under <code>D:\WorkSpace\Projects\Python\PIIPS_Published\&lt;uat|live&gt;</code>. It does
+<strong>not</strong> touch any remote server or restart any service.</p>
+<ul>
+<li><strong>Publish to UAT</strong> first commits and pushes any uncommitted edits onto
+<code>Development</code>, then builds from <code>Development</code> &mdash; so UAT always gets the very
+latest local work. It no longer updates the <code>uat</code> git branch.</li>
+<li><strong>Publish to Live</strong> is a pure promotion of whatever the <code>uat</code> branch already
+has. It never touches <code>Development</code>. Something else (a manual merge) must move Development's
+work into <code>uat</code> before Live can see it.</li>
+</ul>
+<p>Staging always leaves out <code>config.json</code> and <code>format_model.json</code> (and
+<code>PIIPS.sql</code>, <code>venv</code>, <code>node_modules</code>, logs and the data folders), so a
+publish copies code and the built <code>dist</code> only.</p>
+
+<h3>5.2 Move a staged build onto the server</h3>
+<p>Copy the staged folder onto the real server &mdash; not the repo root. Use <code>/MIR</code> (mirror),
+not a plain copy, so stale files from an earlier build (old content-hashed JS bundle names in particular)
+are removed in the same pass:</p>
+<pre><code>$StagedBuild = "D:\WorkSpace\Projects\Python\PIIPS_Published\uat"
+$Destination = "E:\PIIPS_Application"    # or \\10.0.1.210\E$\PIIPS_Application over the network
+
+robocopy $StagedBuild $Destination /MIR /XJ /R:2 /W:5 /MT:8 ^
+  /XD "venv" ".venv" "__pycache__" "node_modules" "logs" ^
+  /XF "config.json" "format_model.json" "*.log"</code></pre>
+<p>The exclusions are not optional. <code>/XD</code> protects the server's own <code>venv</code> and
+<code>__pycache__</code> from <code>/MIR</code>'s delete pass (the staged build never contains them, so
+without this they would be wiped and force a full pip reinstall each sync). <code>config.json</code> and
+<code>format_model.json</code> are excluded from both the copy and the delete pass, so the server keeps
+its own connection string and its own trained formats, never overwritten. robocopy exit codes 0&ndash;7
+mean success; 8 or higher is a real failure.</p>
+
+<h3>5.3 Finish the update on the server</h3>
+<pre><code>.\venv\Scripts\pip install --no-deps &lt;any new pinned packages this release added&gt;
+# SSMS: run this release's one-time SQL against the environment's database, if it has one
+.\venv\Scripts\python.exe -c "import main; print('OK')"   # must print OK
+Restart-Service PIIPS_Backend
+Start-Sleep -Seconds 15
+Invoke-RestMethod http://127.0.0.1:8000/health            # expect {"status":"Healthy"}</code></pre>
+<p>Each release lists the packages it added since the last one (for example
+<code>pyspellchecker==0.9.1</code> and <code>psutil==7.2.2</code> were added before the 2.4 go-live).
+Install them with <code>--no-deps</code> for the reasons in Chapter 2.</p>
+<p>Then hard-refresh the browser (Ctrl+F5) or open a private window. PIIPS is a PWA and caches its static
+shell, so if it is still stale, unregister the service worker once
+(F12 &rarr; Application &rarr; Service Workers &rarr; Unregister, or Clear site data).</p>
+
+<h3>5.4 The Live go-live</h3>
+<p>Live publishing is currently done by hand with a robocopy block the operator runs (see
+<code>docs/Publish_Live_Commands.txt</code>), against <code>\\10.0.1.218\E$\Source\piips</code>. The
+sequence is: stop the Live <code>PIIPS_Backend</code> service; back up Live's
+<code>format_model.json</code> into <code>model_backups</code>; a robocopy <strong>dry run</strong>
+(<code>/L</code>) to check the <em>EXTRA</em> lines list only old root <code>.py</code> files for
+deletion; the real <code>/E /PURGE</code> copy (excluding <code>config.json</code>, <code>PIIPS.sql</code>
+and the data folders); then install new packages, run the one-time SQL, verify <code>import main</code>,
+start the service and smoke test. A publish copies code and <code>dist</code> only and must never change
+data or overwrite <code>config.json</code>, <code>format_model.json</code> or uploads.</p>

@@ -1,0 +1,44 @@
+<h2>Completed Invoices</h2>
+<p>Completed Invoices lists every invoice that has finished the whole journey in PIIPS: Loaded, then Posted, then Completed. From here you can open, check and download their PDFs.</p>
+<p><b>Who can use it:</b> Super Admin and Viewer (read only). A Super Admin can give the menu to other roles on Screen Access.</p>
+
+<figure data-shot="completedinvoices" data-caption="The Completed Invoices screen"></figure>
+
+<h3>What the screen shows</h3>
+<p>The list is read fresh from PIIPS each time you open the menu, so it is always up to date. When an invoice is marked Completed, a copy of its PDF is also saved in the ALL_INVOICES folder; the list here matches those invoices. If there are none yet, you see "No completed invoices yet."</p>
+<figure data-shot="completedinvoices__list" data-caption="Completed Invoices with one invoice ticked for download"></figure>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>Tick box</td><td>Selects the invoice for <b>Download Selected</b>. The tick box in the heading selects or clears every invoice in the list.</td></tr>
+  <tr><td>File Name</td><td>The name of the archived copy, made of the Invoice No. and the vendor name, for example <i>3635_A.M.ENTERPRISES.pdf</i>. This is the same name you find in the ALL_INVOICES folder. Click it to open the PDF.</td></tr>
+  <tr><td>Invoice No.</td><td>The vendor's invoice number.</td></tr>
+  <tr><td>Vendor Name</td><td>The vendor on the invoice.</td></tr>
+  <tr><td>Batch</td><td>The batch the invoice was read in.</td></tr>
+  <tr><td>Details</td><td>Shows every NAV field of the invoice in tabs (Purchase Header, Purchase Line and, when there are any, Reservation). PART invoices only.</td></tr>
+  <tr><td>History</td><td>Shows the invoice's timeline: who processed, loaded, posted and completed it, and when.</td></tr>
+  <tr><td>N selected</td><td>How many invoices are ticked.</td></tr>
+  <tr><td>Download Selected</td><td>Downloads the PDFs of the ticked invoices.</td></tr>
+</table>
+<p>There are no Batch Status or File Status columns here, because every invoice on this list is Completed.</p>
+<p>Use the <b>Search…</b> box to find an invoice by any text in the row. Click a column heading to sort. Use <b>Rows</b> to show 10, 20, 30 or All per page, and <b>‹ Prev</b> / <b>Next ›</b> to move between pages.</p>
+
+<h3>Open a PDF</h3>
+<ol>
+  <li>Click the name in the <b>File Name</b> column.</li>
+  <li>The PDF opens in a window inside PIIPS, showing only this invoice's pages.</li>
+  <li>Click <b>Close</b> to go back to the list.</li>
+</ol>
+<p>If the window says "This PDF is no longer available", the file has been moved or deleted from the PIIPS folders. The saved invoice details are not affected. Ask your administrator to put the file back.</p>
+
+<h3>Download several PDFs</h3>
+<ol>
+  <li>Tick the invoices you want. Use the heading tick box to pick all of them on the list.</li>
+  <li>Click <b>Download Selected</b>. The button shows "Downloading…".</li>
+  <li>The PDFs are downloaded one after another, a moment apart, into your browser's Downloads folder.</li>
+  <li>If your browser asks whether to allow several downloads from this site, choose <b>Allow</b>.</li>
+</ol>
+
+<h3>Details and History</h3>
+<p>These work the same way as on the Invoice Search screen. <b>Details</b> lists every field going to NAV, including blank ones (shown as —). <b>History</b> shows each event with its date and time, who did it and the status change, for example "POSTED → COMPLETED". See the Invoice Search chapter for more.</p>
+
+<div class="role-note" data-roles="viewer"><p>As a Viewer you can open this screen, view the PDFs, open Details and History, and download the PDFs. Nothing on this screen changes data.</p></div>

@@ -1,0 +1,74 @@
+<h2>Mark As Loaded</h2>
+<p>Use this screen to tell PIIPS that you have loaded the downloaded Excel into NAV. The invoices move from READY TO LOAD to LOADED IN NAV, so Accounts can check and post them.</p>
+<p><b>Who can use it:</b> User, Admin and Super Admin. Viewers can open it and look, but cannot mark anything.</p>
+
+<h3>Where this step fits</h3>
+<ol>
+  <li>PIIPS reads the invoices. The good ones become <b>READY TO LOAD</b>.</li>
+  <li>On the Dashboard you download the batch Excel. Only READY TO LOAD invoices go into the Excel, and each one gets its Navision Document No. at that moment.</li>
+  <li>You load that Excel into NAV.</li>
+  <li>On this screen you mark the same invoices as loaded. Their status becomes <b>LOADED IN NAV</b>.</li>
+  <li>Accounts then use <b>Mark As Posted</b> and <b>Mark As Completed</b>.</li>
+</ol>
+<p>PIIPS does not load anything into NAV by itself. This screen only records that you have done it.</p>
+
+<h3>What the screen shows</h3>
+<p>The card is titled <b>Load to NAV</b>. Below the title a note says: "Only invoices with a Navision Document No. (already downloaded) are shown. Select invoices and mark as loaded. Rejected rows are listed first."</p>
+<figure data-shot="load" data-caption="The Mark As Loaded screen (Load to NAV)"></figure>
+<p>The list holds two kinds of invoice:</p>
+<ul>
+  <li><b>READY TO LOAD</b> invoices whose batch Excel has already been downloaded (so they have a Navision Document No.). A READY TO LOAD invoice that has not been downloaded yet does not appear here. Download its batch on the Dashboard first.</li>
+  <li><b>REJECTED BY ACCOUNTS</b> invoices. Accounts sent these back from Mark As Posted with a remark. They are always at the top of the list so they are not missed.</li>
+</ul>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>Refresh</td><td>Reloads the list. Use it if someone else has just downloaded a batch or rejected an invoice.</td></tr>
+  <tr><td>Tick box in the heading</td><td>Selects (or clears) every invoice in the list.</td></tr>
+  <tr><td>Tick box on a row</td><td>Selects that one invoice.</td></tr>
+  <tr><td>Invoice No.</td><td>The vendor's invoice number. Click it to open the invoice PDF in a viewer.</td></tr>
+  <tr><td>Document Date</td><td>The invoice date.</td></tr>
+  <tr><td>Navision Document No.</td><td>The document number given to the invoice when its batch Excel was downloaded. This is the number you see in NAV.</td></tr>
+  <tr><td>File</td><td>The PDF file name.</td></tr>
+  <tr><td>Vendor</td><td>The vendor name.</td></tr>
+  <tr><td>Status</td><td>READY TO LOAD or REJECTED BY ACCOUNTS.</td></tr>
+  <tr><td>Batch</td><td>The batch the invoice belongs to.</td></tr>
+  <tr><td>Reject Remark</td><td>Why Accounts rejected the invoice. Shows "—" when it was not rejected.</td></tr>
+  <tr><td>N selected</td><td>How many invoices you have ticked.</td></tr>
+  <tr><td>Mark as Loaded</td><td>Moves the ticked invoices to LOADED IN NAV. It is greyed out until you tick at least one invoice.</td></tr>
+</table>
+<p>Use the <b>Search…</b> box above the table to find an invoice by invoice number, document number, file name, vendor, batch or status. Click a column heading to sort by it. At the bottom you can choose how many <b>Rows</b> to show (10, 20, 30 or All) and move between pages with <b>‹ Prev</b> and <b>Next ›</b>.</p>
+
+<h3>Mark invoices as loaded</h3>
+<ol>
+  <li>Load the downloaded batch Excel into NAV as usual.</li>
+  <li>In PIIPS, click <b>Mark As Loaded</b> in the sidebar.</li>
+  <li>Find the invoices you loaded. Type the batch name or a document number in <b>Search…</b> to narrow the list.</li>
+  <li>Tick each invoice you loaded, or tick the box in the heading to select all of them.</li>
+  <li>Check the number next to <b>selected</b>.</li>
+  <li>Click <b>Mark as Loaded</b>. The button shows "Working…" for a moment.</li>
+  <li>A green message such as "3 invoice(s) → LOADED." appears and the list refreshes. The invoices are gone from this screen and now wait on <b>Mark As Posted</b>.</li>
+</ol>
+<p>PIIPS also moves each invoice PDF into the folder for its new status, so the folders always match the screen.</p>
+<p>Only tick invoices that really are in NAV. If you mark one by mistake, tell Accounts. They can reject it from Mark As Posted, and it comes back here.</p>
+
+<h3>Handle an invoice rejected by Accounts</h3>
+<p>When Accounts find a problem in NAV, they reject the invoice with a remark. It comes back to this screen at the top of the list with the status REJECTED BY ACCOUNTS.</p>
+<ol>
+  <li>Read the <b>Reject Remark</b> to see what is wrong.</li>
+  <li>Click the <b>Invoice No.</b> to open the PDF and compare it with what is in NAV.</li>
+  <li>Correct the invoice in NAV as the remark asks.</li>
+  <li>Tick the invoice and click <b>Mark as Loaded</b> again. It goes back to LOADED IN NAV and Accounts see it again on Mark As Posted.</li>
+</ol>
+
+<h3>Messages</h3>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>N invoice(s) → LOADED.</td><td>The invoices were marked as loaded.</td></tr>
+  <tr><td>Select at least one invoice.</td><td>Nothing is ticked. Tick one or more invoices first.</td></tr>
+  <tr><td>N invoice(s) blocked - Document No. already in use: ... Resolve the duplicate (re-download with a fresh number) before loading.</td><td>Another invoice already uses the same Navision Document No., so these invoices were not marked. The other ticked invoices are still marked. Download the batch again on the Dashboard with a fresh Document No., load it into NAV, then mark it here.</td></tr>
+  <tr><td>No invoices are eligible for this step.</td><td>Nothing is waiting to be marked. Either nothing is READY TO LOAD, or its batch has not been downloaded yet.</td></tr>
+  <tr><td>Viewers have read-only access.</td><td>Shown to a Viewer who clicks Mark as Loaded. Nothing is changed.</td></tr>
+</table>
+
+<div class="role-note" data-roles="viewer"><p>As a Viewer you see the same list as everyone else. You can search, sort and open any PDF. The tick boxes and the Mark as Loaded button still work on the screen, but pressing the button is refused with "Viewers have read-only access." and no invoice moves to LOADED IN NAV.</p></div>
+<div class="role-note" data-roles="admin,superadmin"><p>If someone marked an invoice as loaded by mistake, you can send it back yourself by rejecting it on Mark As Posted.</p></div>

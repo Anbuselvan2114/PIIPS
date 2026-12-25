@@ -1,0 +1,72 @@
+<h2>Mark As Posted</h2>
+<p>Use this screen after checking and posting invoices in NAV. It moves them from LOADED IN NAV to POSTED IN NAV, or sends a wrong one back with a remark.</p>
+<p><b>Who can use it:</b> Accounts, Admin and Super Admin. Viewers can open it and look, but cannot post or reject.</p>
+
+<h3>Where this step fits</h3>
+<ol>
+  <li>A User loads the batch Excel into NAV and marks the invoices on <b>Mark As Loaded</b>. They become <b>LOADED IN NAV</b>.</li>
+  <li>Accounts check each loaded invoice in NAV and post it there.</li>
+  <li>On this screen Accounts mark the posted invoices. They become <b>POSTED IN NAV</b>.</li>
+  <li>If an invoice is wrong, Accounts reject it instead. It becomes <b>REJECTED BY ACCOUNTS</b> and goes back to Mark As Loaded for the User to fix.</li>
+  <li>Posted invoices then wait on <b>Mark As Completed</b>.</li>
+</ol>
+<p>PIIPS does not post anything in NAV by itself. This screen only records what you have done in NAV.</p>
+
+<h3>What the screen shows</h3>
+<p>The card is titled <b>Post in NAV</b>, with the note "Select invoices and mark as posted." The list shows every invoice that is LOADED IN NAV.</p>
+<figure data-shot="post" data-caption="The Mark As Posted screen (Post in NAV)"></figure>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>Refresh</td><td>Reloads the list, for example after a User has just marked more invoices as loaded.</td></tr>
+  <tr><td>Tick box in the heading</td><td>Selects (or clears) every invoice in the list.</td></tr>
+  <tr><td>Tick box on a row</td><td>Selects that one invoice.</td></tr>
+  <tr><td>Invoice No.</td><td>The vendor's invoice number. Click it to open the invoice PDF in a viewer.</td></tr>
+  <tr><td>Document Date</td><td>The invoice date.</td></tr>
+  <tr><td>Navision Document No.</td><td>The document number of the invoice in NAV. Use it to find the invoice in NAV.</td></tr>
+  <tr><td>File</td><td>The PDF file name.</td></tr>
+  <tr><td>Vendor</td><td>The vendor name.</td></tr>
+  <tr><td>Status</td><td>LOADED for every row on this screen (shown elsewhere as LOADED IN NAV).</td></tr>
+  <tr><td>Batch</td><td>The batch the invoice belongs to.</td></tr>
+  <tr><td>Reject Remark</td><td>The remark from an earlier rejection, if the invoice was rejected before and loaded again. Otherwise "—".</td></tr>
+  <tr><td>✕ Reject</td><td>Sends this one invoice back to the User with a remark (see below).</td></tr>
+  <tr><td>N selected</td><td>How many invoices you have ticked.</td></tr>
+  <tr><td>Mark as Posted</td><td>Moves the ticked invoices to POSTED IN NAV. It is greyed out until you tick at least one invoice.</td></tr>
+</table>
+<p>Use the <b>Search…</b> box to find invoices by invoice number, document number, file name, vendor, batch or status. Click a column heading to sort. At the bottom choose how many <b>Rows</b> to show (10, 20, 30 or All) and use <b>‹ Prev</b> and <b>Next ›</b> to change page.</p>
+
+<h3>Mark invoices as posted</h3>
+<ol>
+  <li>Check and post the invoices in NAV as usual. Use the <b>Navision Document No.</b> to find each one.</li>
+  <li>In PIIPS, click <b>Mark As Posted</b> in the sidebar.</li>
+  <li>To check an invoice against the original, click its <b>Invoice No.</b> to open the PDF.</li>
+  <li>Tick each invoice you posted in NAV, or tick the box in the heading to select all of them.</li>
+  <li>Click <b>Mark as Posted</b>. The button shows "Working…" for a moment.</li>
+  <li>A green message such as "5 invoice(s) → POSTED." appears and the list refreshes. The invoices now wait on <b>Mark As Completed</b>.</li>
+</ol>
+<p>PIIPS moves each PDF into the folder for its new status. It also puts a copy of each posted invoice into the <b>ALL_INVOICES</b> folder, named with the invoice number and the vendor name, so every posted invoice can be found in one place.</p>
+
+<h3>Reject an invoice</h3>
+<p>Reject an invoice when it is wrong in NAV and must be corrected before it can be posted. You can reject one invoice at a time, and a remark is required.</p>
+<ol>
+  <li>Find the invoice in the list.</li>
+  <li>Click <b>✕ Reject</b> at the end of its row.</li>
+  <li>The <b>Reject</b> window opens with the invoice number in its title. It says: "This invoice moves back to REJECTED BY ACCOUNTS and reappears on the Load to NAV page."</li>
+  <li>In <b>Remark</b>, type clearly what is wrong, for example "GST amount differs from PDF" or "Wrong vendor". The User will read this remark.</li>
+  <li>Click <b>Reject</b>. The button shows "Rejecting…" for a moment. To leave without rejecting, click <b>Cancel</b>.</li>
+  <li>A green message such as "INV-1001 → REJECTED BY ACCOUNTS." appears. The invoice leaves this list.</li>
+</ol>
+<figure data-shot="post__reject" data-caption="The Reject window with the Remark box"></figure>
+<p>The invoice now appears at the top of <b>Mark As Loaded</b>, with your remark in the <b>Reject Remark</b> column. Once the User has fixed it in NAV and marked it as loaded again, it comes back to this screen.</p>
+
+<h3>Messages</h3>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>N invoice(s) → POSTED.</td><td>The invoices were marked as posted.</td></tr>
+  <tr><td>... → REJECTED BY ACCOUNTS.</td><td>The invoice was rejected and sent back to Mark As Loaded.</td></tr>
+  <tr><td>Select at least one invoice.</td><td>Nothing is ticked. Tick one or more invoices first.</td></tr>
+  <tr><td>A remark is required.</td><td>The Remark box is empty. Type why you are rejecting the invoice. (The Reject button stays greyed out until you type something.)</td></tr>
+  <tr><td>No invoices are eligible for this step.</td><td>No invoice is LOADED IN NAV right now.</td></tr>
+  <tr><td>Accounts, Admin, or Super Admin access required to post.</td><td>Shown in place of the Mark as Posted button to anyone whose role cannot post. There is no Reject button for them either.</td></tr>
+</table>
+
+<div class="role-note" data-roles="viewer"><p>As a Viewer you can see the full list, search it and open any PDF. Unlike most screens, PIIPS does not show you a working button here: the action area simply reads "Accounts, Admin, or Super Admin access required to post." The <b>✕ Reject</b> button is not shown to you either.</p></div>

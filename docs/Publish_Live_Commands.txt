@@ -14,12 +14,12 @@ New-Item -ItemType Directory "\\10.0.1.218\E$\Source\piips\model_backups" -Force
    listed for deletion. If anything with PDFs, uploads or settings is
    listed, add its folder to /XD before step 3.
 ---------------------------------------------------------------------
-robocopy "D:\WorkSpace\Projects\Python\PIIPS" "\\10.0.1.218\E$\Source\piips" /E /Z /R:3 /W:5 /PURGE /L /XD "venv" ".venv" "__pycache__" ".git" ".claude" "node_modules" "logs" "output" "New_Format" "model_backups" "old" "announcement_media" "sample_input" "tools" "manuals" /XF "config.json" "PIIPS.sql" "*.log" "*.pyc"   # 2. DRY RUN - list only
+robocopy "D:\WorkSpace\Projects\Python\PIIPS" "\\10.0.1.218\E$\Source\piips" /E /Z /R:3 /W:5 /PURGE /L /XD "venv" ".venv" "__pycache__" ".git" ".claude" "node_modules" "logs" "output" "New_Format" "model_backups" "old" "announcement_media" "sample_input" "tools" "sandbox" "manuals" /XF "config.json" "PIIPS.sql" "*.log" "*.pyc"   # 2. DRY RUN - list only
 
 ---------------------------------------------------------------------
 3. REAL COPY (also copies local's format_model.json over live's)
 ---------------------------------------------------------------------
-robocopy "D:\WorkSpace\Projects\Python\PIIPS" "\\10.0.1.218\E$\Source\piips" /E /Z /R:3 /W:5 /PURGE /XD "venv" ".venv" "__pycache__" ".git" ".claude" "node_modules" "logs" "output" "New_Format" "model_backups" "old" "announcement_media" "sample_input" "tools" "manuals" /XF "config.json" "PIIPS.sql" "*.log" "*.pyc"   # 3. LIVE release 20-12-2026
+robocopy "D:\WorkSpace\Projects\Python\PIIPS" "\\10.0.1.218\E$\Source\piips" /E /Z /R:3 /W:5 /PURGE /XD "venv" ".venv" "__pycache__" ".git" ".claude" "node_modules" "logs" "output" "New_Format" "model_backups" "old" "announcement_media" "sample_input" "tools" "sandbox" "manuals" /XF "config.json" "PIIPS.sql" "*.log" "*.pyc"   # 3. LIVE release 20-12-2026
 
 ---------------------------------------------------------------------
 After the copy (on the live server, in the live application folder)

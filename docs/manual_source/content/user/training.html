@@ -1,0 +1,52 @@
+<h2>Model Training</h2>
+<p>This screen teaches PIIPS the invoice layouts of new vendors, so that their invoices can be read automatically.</p>
+<p><b>Who can use it:</b> Super Admin only.</p>
+
+<h3>How training works</h3>
+<p>PIIPS recognises a vendor's invoice layout by the seller's GST number (GSTIN) printed on the invoice. Each vendor layout it knows is called a <b>format</b>. When PIIPS meets an invoice from a vendor it does not know yet, the invoice is set to NEW TEMPLATE and its PDF is put in the <b>New_Format</b> folder. Training reads the PDFs in that folder and learns each new layout.</p>
+<ul>
+  <li>New layouts are added to the model. Layouts PIIPS already knows are skipped, and nothing already learned is lost.</li>
+  <li>Training also learns the shape of each vendor's invoice numbers, so a misread invoice number can be caught later.</li>
+  <li>After training, each trained PDF is moved out of New_Format into the Trained_format folder.</li>
+  <li>Before every training run, PIIPS saves a backup of the current model automatically.</li>
+</ul>
+<p>A Super Admin can also send an invoice stuck at BUYER ORDER NO DOESN'T EXIST to NEW TEMPLATE when its layout is the real problem. Its PDF is then copied into New_Format, ready for the next training.</p>
+<figure data-shot="training" data-caption="The Model Training screen"></figure>
+
+<h3>Train new formats</h3>
+<ol>
+  <li>Make sure the new vendors' PDFs are in the New_Format folder. They appear in the <b>Files to train</b> list. Click <b>Refresh</b> if you have just added files.</li>
+  <li>Click a file name to open the PDF and check it is a clear, real invoice. Only good, clear PDFs should be trained.</li>
+  <li>Click <b>Train</b>. The button shows "Training…".</li>
+  <li>A progress bar shows how many files are done out of the total, the file being read, and the percentage.</li>
+  <li>When training finishes, a table shows each <b>File</b> and its <b>Result</b>: <b>learned</b> means a new format was added, <b>exists</b> means PIIPS already knew this layout.</li>
+  <li>Upload and process those vendors' invoices again, so they are read with the new formats.</li>
+</ol>
+<p>Training uses the same reading engine as normal processing, so it can take a while for many files. You can leave the screen; when you come back, the progress of the running training is shown again.</p>
+
+<h3>The parts of the screen</h3>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>Train</td><td>Starts training on every file in the New_Format folder.</td></tr>
+  <tr><td>Files to train</td><td>The files now waiting in the New_Format folder, with their size. Click a file name to view it.</td></tr>
+  <tr><td>Refresh</td><td>Reloads the Files to train list.</td></tr>
+  <tr><td>Model backups</td><td>The current (live) model is shown first, marked <b>current model</b>. Below it are the automatic backups saved before each training run.</td></tr>
+  <tr><td>Backup / Saved / Formats</td><td>The backup name, when it was saved, and how many formats it holds.</td></tr>
+  <tr><td>Restore</td><td>Puts an earlier backup back as the current model.</td></tr>
+</table>
+
+<h3>Undo a bad training run</h3>
+<ol>
+  <li>In <b>Model backups</b>, find the backup saved just before the bad run (check the <b>Saved</b> time).</li>
+  <li>Click <b>Restore</b> on that row.</li>
+  <li>Confirm with <b>Restore</b>. A message confirms the restore, and that row is marked <b>current model</b>.</li>
+</ol>
+<p>Restoring replaces the whole model with the backup, so any formats learned after that backup are lost and must be trained again.</p>
+
+<h3>Messages you may see</h3>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>No files in the New_Format folder.</td><td>There is nothing to train.</td></tr>
+  <tr><td>Training failed</td><td>Training stopped with an error. The model is not changed by a failed run. Try again, or send the message to the PIIPS support team.</td></tr>
+  <tr><td>A message that another run is going</td><td>Training cannot start while another reading run is busy. Wait for it to finish, then click <b>Train</b> again.</td></tr>
+</table>

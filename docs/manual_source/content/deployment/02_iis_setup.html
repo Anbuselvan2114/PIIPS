@@ -1,0 +1,52 @@
+<h2>IIS reverse proxy</h2>
+
+<p>IIS sits in front of the <code>PIIPS_Backend</code> service and forwards the site's public port to
+<code>http://127.0.0.1:8000</code>. The browser only ever talks to IIS.</p>
+
+<h3>3.1 Prerequisites (one-time)</h3>
+<p>Install IIS with <strong>URL Rewrite</strong> and <strong>Application Request Routing (ARR)</strong>.
+The installers are bundled in <code>required_softwares\</code>
+(<code>rewrite_amd64_en-US.msi</code>, <code>requestRouter_amd64.msi</code>).</p>
+
+<p>ARR proxying must be enabled server-wide once. Without it the rewrite rule returns
+<strong>HTTP 404.4 / 0x8007007b</strong> (IIS treats the rewritten <code>127.0.0.1:8000</code> target
+as a literal file path) or a persistent 502.3, instead of proxying:</p>
+<pre><code>& "$env:windir\System32\inetsrv\appcmd.exe" set config `
+    -section:system.webServer/proxy /enabled:"True" /commit:apphost
+iisreset</code></pre>
+<p>If <code>appcmd</code> reports "Unrecognized configuration section system.webServer/proxy", ARR itself
+is not installed &mdash; run <code>required_softwares\requestRouter_amd64.msi</code> first. The GUI
+equivalent is IIS Manager &rarr; the server node &rarr; Application Request Routing Cache &rarr; Server
+Proxy Settings &rarr; tick "Enable proxy".</p>
+
+<h3>3.2 Create the app pool and site</h3>
+<p>First check what ports and sites already exist, so PIIPS does not collide with another site:</p>
+<pre><code>Import-Module WebAdministration
+Get-Website | Select-Object Name, State,
+    @{n='Bindings';e={($_.bindings.Collection | % { $_.bindingInformation }) -join '; '}}
+netstat -ano | findstr LISTENING</code></pre>
+<p>Create a dedicated No-Managed-Code app pool and the site pointing at the application folder:</p>
+<pre><code>New-WebAppPool -Name "PIIPS_AI" -Force
+Set-ItemProperty "IIS:\AppPools\PIIPS_AI" -Name managedRuntimeVersion -Value ""
+
+New-Website -Name "PIIPS_AI" -PhysicalPath $AppPath -Port 8080 `
+    -ApplicationPool "PIIPS_AI" -Force</code></pre>
+<p>If the site already exists on a different port, rebind it instead of recreating it:</p>
+<pre><code>Set-WebBinding -Name "PIIPS_AI" -BindingInformation "*:5000:" -PropertyName "Port" -Value 8080
+Restart-WebItem "IIS:\Sites\PIIPS_AI"</code></pre>
+<p>The application folder already contains a <code>web.config</code> with the reverse-proxy rule targeting
+<code>http://127.0.0.1:8000</code>. It must match the <code>--port</code> used in the NSSM install. If you
+change the backend port, edit the rule to match.</p>
+
+<h3>3.3 web.config and WebDAV</h3>
+<p>If the server has the WebDAV IIS role feature installed, it intercepts POST/PUT/DELETE by default (GET
+still works), so every save action in the app fails with <strong>"Method Not Allowed"</strong> until it
+is removed. The shipped <code>web.config</code> already includes the fix
+(<code>&lt;remove name="WebDAVModule"/&gt;</code> under
+<code>&lt;system.webServer&gt;&lt;modules&gt;</code>); it is harmless when WebDAV is not present.</p>
+
+<h3>3.4 Open the firewall</h3>
+<p>Open the site's port inbound, or the site loads only from the server itself and times out from every
+other machine:</p>
+<pre><code>New-NetFirewallRule -DisplayName "PIIPS IIS 8080" -Direction Inbound `
+    -Protocol TCP -LocalPort 8080 -Action Allow</code></pre>
