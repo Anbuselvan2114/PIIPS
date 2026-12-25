@@ -49,6 +49,10 @@ PUBLIC_EXACT = {
     # DB-configured flag, sidebar mapping). None holds anything sensitive.
     ("GET", "/api/config"),
     ("GET", "/api/role-menus"),
+    # Whether the PIIPS GPT chat button is switched on. Returns only the
+    # on/off + address (never the key), and must answer even when the DB is
+    # briefly unreachable, so the floating chat button still appears.
+    ("GET", "/api/gpt/config"),
 }
 
 # The pre-login Database Configuration bootstrap: with no DB configured

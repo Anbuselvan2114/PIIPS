@@ -11,26 +11,40 @@ const CHAT_KEY = "piips_gpt_chat";
 const LOG_KEY = "piips_gpt_log";
 const newId = () => Math.random().toString(36).slice(2, 12);
 const SUGGEST = ["How to use PIIPS", "How do I upload invoices", "What is 15% of 200", "1+1"];
+// common questions used for type-ahead as the user types
+const COMMON = [
+  "How to use PIIPS", "How do I upload invoices", "How do I load an invoice", "How do I train a format",
+  "How do I add a buyer order number", "How do I reprocess an invoice", "What does UNSUPPORTED mean",
+  "What does READY TO LOAD mean", "List invoices by status", "How many invoices are ready to load",
+  "Total amount of invoices this month", "Highest invoice", "Total by vendor",
+  "What is 15% of 200", "What is 18% GST on 1000", "How do I change my password",
+];
 
 function load(key, fallback) {
   try { const v = sessionStorage.getItem(key); return v ? JSON.parse(v) : fallback; } catch { return fallback; }
 }
 
 function Answer({ m }) {
-  const [open, setOpen] = useState(false);
-  const lines = (m.lines || []).filter(([t]) => t && !t.startsWith("Picture: ") && !t.startsWith("Read more: "));
+  const lines = (m.lines || []).filter(
+    ([t]) => t && !t.startsWith("Picture: ") && !t.startsWith("Read more: ") && !t.startsWith("Chart: ")
+  );
+  // group aligned table lines (they contain " | " or a "-+-" rule) into one monospace block, like the GPT app
+  const isTbl = (t) => / \| /.test(t) || /-\+-/.test(t);
+  const blocks = [];
+  let buf = [];
+  const flush = () => { if (buf.length) { blocks.push({ type: "pre", text: buf.join("\n") }); buf = []; } };
+  for (const [t, s] of lines) {
+    const txt = t.replace(/^Brain: /, "");
+    if (isTbl(txt)) buf.push(txt.replace(/^\s{2}/, ""));
+    else { flush(); blocks.push({ type: "line", text: txt, s }); }
+  }
+  flush();
   return (
     <div className="gpt-msg gpt-bot">
-      {lines.map(([t, s], i) => (
-        <div key={i} className={`gpt-line gpt-${s || "a"}`}>{t.replace(/^Brain: /, "")}</div>
-      ))}
-      {m.thought && m.thought.length > 0 && (
-        <div className="gpt-thought">
-          <button className="gpt-thought-btn" onClick={() => setOpen(!open)}>
-            {open ? "▾" : "▸"} How I worked it out
-          </button>
-          {open && <ol>{m.thought.map((t, i) => <li key={i}>{t}</li>)}</ol>}
-        </div>
+      {blocks.map((b, i) =>
+        b.type === "pre"
+          ? <pre key={i} className="gpt-table">{b.text}</pre>
+          : <div key={i} className={`gpt-line gpt-${b.s || "a"}`}>{b.text}</div>
       )}
     </div>
   );
@@ -41,6 +55,7 @@ export default function GptChat({ collapsed }) {
   const [chat, setChat] = useState(() => load(CHAT_KEY, null) || newId());
   const [log, setLog] = useState(() => load(LOG_KEY, []));
   const [text, setText] = useState("");
+  const [sugg, setSugg] = useState([]);
   const [busy, setBusy] = useState(false);
   const [enabled, setEnabled] = useState(false);
   const end = useRef(null);
@@ -105,10 +120,23 @@ export default function GptChat({ collapsed }) {
             <div ref={end} />
           </div>
           <div className="gpt-foot">
+            {sugg.length > 0 && (
+              <div className="gpt-suggest">
+                {sugg.map((s) => (
+                  <button key={s} className="gpt-suggest-item"
+                          onMouseDown={(e) => { e.preventDefault(); setText(s); setSugg([]); box.current?.focus(); }}>{s}</button>
+                ))}
+              </div>
+            )}
             <input ref={box} value={text} placeholder="Ask PIIPS GPT…" maxLength={2000}
-                   onChange={(e) => setText(e.target.value)}
-                   onKeyDown={(e) => { if (e.key === "Enter") send(); }} />
-            <button className="btn btn-primary btn-sm" disabled={busy || !text.trim()} onClick={() => send()}>Send</button>
+                   onChange={(e) => {
+                     const v = e.target.value;
+                     setText(v);
+                     const q = v.trim().toLowerCase();
+                     setSugg(q.length >= 2 ? COMMON.filter((s) => s.toLowerCase().includes(q) && s.toLowerCase() !== q).slice(0, 6) : []);
+                   }}
+                   onKeyDown={(e) => { if (e.key === "Enter") { setSugg([]); send(); } else if (e.key === "Escape") setSugg([]); }} />
+            <button className="btn btn-primary btn-sm" disabled={busy || !text.trim()} onClick={() => { setSugg([]); send(); }}>Send</button>
           </div>
           <div className="gpt-copy">© 2026 Precision Group. All rights reserved.</div>
         </div>
