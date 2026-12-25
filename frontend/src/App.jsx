@@ -27,6 +27,7 @@ import PerformanceSettings from "./PerformanceSettings";
 import Manuals from "./Manuals";
 import Publish from "./Publish";
 import Reports from "./Reports";
+import GptChat from "./GptChat";
 import { getConfig, getVersion, getRoleMenus, setToken, getToken, logoutSession } from "./api";
 import { MENU, HIDDEN_MENU_KEYS, SUPER_ADMIN_ONLY_KEYS } from "./menuConfig";
 import MenuIcon from "./menuIcons";
@@ -372,8 +373,10 @@ export default function App() {
                                         borderTop: "1px solid var(--border)", whiteSpace: "nowrap" }}>
           © 2026 Precision Techserve Madras Pvt. Ltd. All Rights Reserved. —
           Precision Intelligent Invoice Processing Suite (PIIPS){appVersion ? ` v${appVersion}` : ""}
+          <br />Designed &amp; developed by Anbuselvan Balakrishnan.
         </div>
       </div>
+      <GptChat collapsed={collapsed} />
     </div>
   );
 }

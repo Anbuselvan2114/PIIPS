@@ -650,3 +650,13 @@ export const restoreBackup = (name, user_id) =>
     method: "POST",
     body: JSON.stringify({ name, user_id }),
   });
+
+// PIIPS GPT chat (the PIIPS server asks the separate PIIPS GPT application).
+export const askGpt = (text, chat) =>
+  request("/api/gpt/ask", { method: "POST", body: JSON.stringify({ text, chat }) });
+
+// Is the PIIPS GPT chat switched on (Super Admin controls it)?
+export const gptConfig = () => request("/api/gpt/config");
+// opts: { enabled?, url?, key?, user_id }
+export const setGptConfig = (opts) =>
+  request("/api/gpt/config", { method: "POST", body: JSON.stringify(opts) });

@@ -3960,6 +3960,81 @@ def api_stop_announcement(announcement_id: int, payload: AnnouncementStopModel):
         raise HTTPException(status_code=404, detail="Announcement not found.")
     return {"ok": True}
 
+# ---------------------------------------------------------------- PIIPS GPT chat
+# PIIPS GPT is a separate application (its own API on this server). PIIPS calls
+# it with PIIPS's own company key, kept in config.json under "gpt_api":
+#   {"url": "http://127.0.0.1:8770", "key": "<PIIPS key from PIIPS GPT>"}
+# The key never reaches the browser. GPT shows PIIPS users only global data and
+# what PIIPS itself taught it.
+
+class GptAsk(BaseModel):
+    text: str
+    chat: Optional[str] = None     # the browser's chat id ("New chat" makes a new one)
+
+
+class GptConfig(BaseModel):
+    user_id: int
+    enabled: Optional[bool] = None
+    url: Optional[str] = None       # the PIIPS GPT API address (http://127.0.0.1:8770)
+    key: Optional[str] = None       # PIIPS's company key for PIIPS GPT (blank = keep the saved one)
+    db_access: Optional[bool] = None  # Super Admin lets / forbids the chat bot reading live PIIPS database tables
+
+
+@app.get("/api/gpt/config")
+def gpt_config_get():
+    """Is the chat on, is it set up, and (for the settings screen) its address. The key is never sent out."""
+    gpt = config_store.load_config().get("gpt_api") or {}
+    return {"enabled": bool(gpt.get("enabled")), "configured": bool((gpt.get("key") or "").strip()),
+            "url": gpt.get("url") or "http://127.0.0.1:8770", "db_access": bool(gpt.get("db_access"))}
+
+
+@app.post("/api/gpt/config")
+def gpt_config_set(payload: GptConfig, request: Request):
+    """Super Admin only: set the PIIPS GPT address and key, and turn the chat button on or off for everyone."""
+    _require_developer(request.scope["state"]["user_id"])
+    gpt = dict(config_store.load_config().get("gpt_api") or {})
+    if payload.url is not None:
+        gpt["url"] = payload.url.strip() or "http://127.0.0.1:8770"
+    if payload.key:                                   # blank = keep the saved key
+        gpt["key"] = payload.key.strip()
+    if payload.enabled is not None:
+        gpt["enabled"] = bool(payload.enabled)
+    if payload.db_access is not None:
+        gpt["db_access"] = bool(payload.db_access)
+    config_store.save_config({"gpt_api": gpt})
+    return {"enabled": bool(gpt.get("enabled")), "configured": bool((gpt.get("key") or "").strip()),
+            "url": gpt.get("url") or "http://127.0.0.1:8770", "db_access": bool(gpt.get("db_access"))}
+
+
+@app.post("/api/gpt/ask")
+def gpt_ask(payload: GptAsk, request: Request):
+    import json as _json
+    import urllib.request
+    import urllib.error
+    user_id = request.scope["state"]["user_id"]
+    gpt = config_store.load_config().get("gpt_api") or {}
+    url, key = (gpt.get("url") or "http://127.0.0.1:8770").rstrip("/"), (gpt.get("key") or "").strip()
+    if not gpt.get("enabled"):
+        raise HTTPException(status_code=403, detail="The PIIPS GPT chat is switched off.")
+    if not key:
+        raise HTTPException(status_code=503, detail="PIIPS GPT is not set up on this server yet (no gpt_api key in config.json).")
+    text = (payload.text or "").strip()[:2000]
+    if not text:
+        raise HTTPException(status_code=400, detail="Type a question first.")
+    chat = re.sub(r"[^\w-]", "", payload.chat or "")[:40] or "main"
+    body = _json.dumps({"text": text, "session": f"piips-{user_id}-{chat}"}).encode("utf-8")
+    req = urllib.request.Request(url + "/api/ask", data=body, method="POST",
+                                 headers={"Content-Type": "application/json", "X-Brain-Key": key})
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r:
+            data = _json.loads(r.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        raise HTTPException(status_code=502, detail=f"PIIPS GPT refused the question ({e.code}).")
+    except Exception:  # noqa: BLE001
+        raise HTTPException(status_code=503, detail="PIIPS GPT is not running right now. Please try again later.")
+    return {"lines": data.get("lines", []), "thought": data.get("thought", [])}
+
+
 
 if os.path.isdir(ANNOUNCEMENT_MEDIA_DIR):
     app.mount(

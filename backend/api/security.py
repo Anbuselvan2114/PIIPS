@@ -76,7 +76,7 @@ MENU_GATES = [
 ]
 
 # Routes a Viewer may still POST to.
-VIEWER_WRITE_OK = {"/api/change-password", "/api/logout"}
+VIEWER_WRITE_OK = {"/api/change-password", "/api/logout", "/api/gpt/ask"}   # asking GPT changes nothing
 
 # Body/query keys naming the ACTING user, per path. Everything not listed
 # uses DEFAULT_ACTOR_KEYS. (/api/users/active's `user_id` is the TARGET;
