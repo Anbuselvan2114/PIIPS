@@ -373,7 +373,6 @@ export default function App() {
                                         borderTop: "1px solid var(--border)", whiteSpace: "nowrap" }}>
           © 2026 Precision Techserve Madras Pvt. Ltd. All Rights Reserved. —
           Precision Intelligent Invoice Processing Suite (PIIPS){appVersion ? ` v${appVersion}` : ""}
-          <br />Designed &amp; developed by Anbuselvan Balakrishnan.
         </div>
       </div>
       <GptChat collapsed={collapsed} />
