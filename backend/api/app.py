@@ -805,8 +805,17 @@ def save_publish_config(payload: PublishConfigModel):
     root = (payload.publish_root or "").strip()
     if not root:
         raise HTTPException(status_code=400, detail="Root path is required.")
+    # Create the staging folder (and an empty subfolder per environment) now,
+    # so saving the path actually makes the folder instead of waiting for the
+    # first publish.
+    try:
+        os.makedirs(root, exist_ok=True)
+        for env in sorted(_DEPLOY_ENVIRONMENTS):
+            os.makedirs(os.path.join(root, env), exist_ok=True)
+    except OSError as exc:
+        raise HTTPException(status_code=400, detail=f"Could not create that folder: {exc}")
     config_store.save_config({"publish_root": root})
-    return {"ok": True}
+    return {"ok": True, "created": root}
 
 
 @app.post("/api/deploy/publish")
