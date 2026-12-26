@@ -109,7 +109,10 @@ const loadUser = () => {
 export default function App() {
   const [user, setUser] = useState(loadUser);
   const [authView, setAuthView] = useState("login");
-  const [page, setPage] = useState("dashboard");
+  // Remember the page across a browser refresh (otherwise F5 always drops
+  // you back on the Dashboard). A fresh login still starts on Dashboard
+  // (see onSuccess below); only a reload restores the last page.
+  const [page, setPage] = useState(() => localStorage.getItem("piips_page") || "dashboard");
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem("piips_collapsed") === "1");
   // How far a scheduled run has got (null = none going): the Scheduler menu
   // button fills like a progress bar, with a flash moving left to right.
@@ -188,6 +191,10 @@ export default function App() {
     document.documentElement.setAttribute("data-theme", theme);
     localStorage.setItem("piips_theme", theme);
   }, [theme]);
+
+  // Keep the remembered page in step with where the user is, so a refresh
+  // returns here instead of the Dashboard.
+  useEffect(() => { localStorage.setItem("piips_page", page); }, [page]);
 
   // Casual deterrents only, not real security - DevTools is a feature of
   // the user's own browser and cannot be blocked from the page they're

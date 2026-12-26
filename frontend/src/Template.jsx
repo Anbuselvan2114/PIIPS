@@ -176,6 +176,7 @@ function TemplateEdit({ data, sources, editKey, user, onBack }) {
   // this screen first) renames again in place instead of looking up a
   // key that no longer exists and creating a duplicate row.
   const [currentKey, setCurrentKey] = useState(editKey || null);
+  const [saving, setSaving] = useState(false);
 
   // Purchase Line "No." is globally mapped to Service First (PART's own
   // Nav Item lookup), so the ordinary "already mapped -> not template-
@@ -242,6 +243,8 @@ function TemplateEdit({ data, sources, editKey, user, onBack }) {
   };
 
   const onSave = async () => {
+    if (saving) return;                 // ignore a second click while the save is in flight
+    setSaving(true);
     setMessage(null);
     const staticObj = {};
     (sheets || []).forEach((s) => {
@@ -257,7 +260,14 @@ function TemplateEdit({ data, sources, editKey, user, onBack }) {
       });
       setMessage({ ok: true, text: currentKey && currentKey !== r.key ? `Renamed to "${r.key}".` : `Saved "${r.key}".` });
       setCurrentKey(r.key);
-    } catch (e) { setMessage({ ok: false, text: e.message }); }
+      // On success, go back to the Templates list (it refreshes there, so the
+      // new/updated template shows up). Short pause so the "Saved" message is
+      // seen first. Button stays disabled until we leave.
+      setTimeout(() => onBack(), 800);
+    } catch (e) {
+      setMessage({ ok: false, text: e.message });
+      setSaving(false);
+    }
   };
 
   return (
@@ -398,7 +408,7 @@ function TemplateEdit({ data, sources, editKey, user, onBack }) {
       })}
 
       <div className="card">
-        <button className="btn btn-primary" onClick={onSave} disabled={!entity || !invoiceType || !name.trim()}>Save Template</button>
+        <button className="btn btn-primary" onClick={onSave} disabled={saving || !entity || !invoiceType || !name.trim()}>{saving ? "Saving…" : "Save Template"}</button>
         {message && <span style={{ marginLeft: 14, fontWeight: 600, color: message.ok ? "var(--success)" : "var(--danger)" }}>{message.text}</span>}
       </div>
     </div>
