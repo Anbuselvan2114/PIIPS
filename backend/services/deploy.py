@@ -33,6 +33,13 @@ real releases start landing on 'live'.
 import os
 import subprocess
 
+# The backend runs as a non-interactive Windows service: git must never pause
+# to prompt for a username/password (that would hang a publish for up to the
+# subprocess timeout and look frozen). With this off, a push that lacks
+# credentials fails fast, and the branch step is then skipped (see
+# _sync_env_branch) instead of blocking the publish.
+os.environ.setdefault("GIT_TERMINAL_PROMPT", "0")
+
 from backend.paths import PROJECT_ROOT
 BASE_DIR = PROJECT_ROOT  # project top folder (config.json, format_model.json, frontend/)
 DEFAULT_PUBLISHED_ROOT = r"D:\WorkSpace\Projects\Python\PIIPS_Published"
@@ -116,9 +123,11 @@ def _sync_env_branch(environment, log):
     try:
         _run(["git", "push", "origin", f"{src}:{environment}"], BASE_DIR, log)
         log.append(f"Updated the remote '{environment}' branch to match '{src}'.")
-    except PublishError:
-        log.append(f"[WARNING] Could not update the '{environment}' branch "
-                   f"(push {src} -> {environment}) - do it by hand later.")
+    except Exception as exc:  # noqa: BLE001 - never let a denied/failed branch
+        # push stop the publish; skip it and carry on.
+        log.append(f"[WARNING] Skipped updating the '{environment}' branch "
+                   f"(push {src} -> {environment} was denied or failed: {exc}) "
+                   f"- the staged build is still fine; push it by hand later.")
 
 
 def publish(environment, published_root=None, progress=None):
