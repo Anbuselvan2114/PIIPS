@@ -284,8 +284,16 @@ export default function App() {
         // Every user sees the Scheduler; only Super Admin + Admin can change it
         // (Scheduler.jsx hides the buttons, app.py enforces it).
         .concat(["scheduler"]);
+  // Publish stages a build from the developer's own machine, so it is only
+  // meaningful on the local dev URL (http://localhost:5000). It must never
+  // show on the UAT (10.0.1.210:8080) or live (…:8010) servers - gate it on
+  // the browser host, on top of the existing Super Admin-only visibility.
+  const isLocalDev =
+    ["localhost", "127.0.0.1"].includes(window.location.hostname) &&
+    window.location.port === "5000";
   const menu = MENU.filter(([k]) => allowed.includes(k)
-    && (!SUPER_ADMIN_ONLY_KEYS.includes(k) || roleKey === "super admin"));
+    && (!SUPER_ADMIN_ONLY_KEYS.includes(k) || roleKey === "super admin")
+    && (k !== "publish" || isLocalDev));
   const activePage = menu.some(([k]) => k === page) ? page : menu[0][0];
   const Active = PAGES[activePage];
   const title = (MENU.find(([k]) => k === activePage) || [, "PIIPS"])[1];
