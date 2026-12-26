@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { getUsers, createUser, setUserActive, adminResetPassword, adminChangeUserType,
+import { getUsers, createUser, setUserActive, adminResetPassword, adminChangeUserType, adminUpdateUser,
          getUserLoginHistory } from "./api";
 import { DataTable, confirmDialog, PasswordInput, Modal } from "./components";
 
@@ -11,13 +11,17 @@ const stackStyle = { flexDirection: "column", alignItems: "stretch", maxWidth: 4
 export default function UserManagement({ user }) {
   const [users, setUsers] = useState([]);
   const [types, setTypes] = useState([]);
-  const [form, setForm] = useState({ username: "", email: "", user_type_id: "", password: "" });
+  const [form, setForm] = useState({ username: "", full_name: "", email: "", user_type_id: "", password: "" });
   const [message, setMessage] = useState(null);
   const [loading, setLoading] = useState(true);
   const [typeEdits, setTypeEdits] = useState({});   // user_id -> pending selected type id
   const [typeBusyId, setTypeBusyId] = useState(null);
   const [history, setHistory] = useState(null);   // {username, events} | null
   const [historyLoading, setHistoryLoading] = useState(null);   // user id currently loading
+
+  const [edit, setEdit] = useState(null);   // the user being edited + form values | null
+  const [editError, setEditError] = useState(null);
+  const [editBusy, setEditBusy] = useState(false);
 
   const isSuperAdmin = ["super admin", "developer"].includes((user?.user_type || "").toLowerCase());
 
@@ -51,12 +55,13 @@ export default function UserManagement({ user }) {
       const r = await createUser(
         form.username.trim(), form.email.trim(), Number(form.user_type_id), user?.user_id,
         isViewerType ? form.password : undefined,
+        form.full_name.trim() || undefined,
       );
       const text = isViewerType
         ? `User "${form.username.trim()}" created with the password you set.`
-        : `User "${form.username.trim()}" created. Their initial password is their username - they must change it at first login.${emailNote(r)}`;
+        : `User "${form.username.trim()}" created. Their initial password is their Employee Code - they must change it at first login.${emailNote(r)}`;
       setMessage({ ok: true, text });
-      setForm({ username: "", email: "", user_type_id: types[0]?.id ?? "", password: "" });
+      setForm({ username: "", full_name: "", email: "", user_type_id: types[0]?.id ?? "", password: "" });
       refresh();
     } catch (e) { setMessage({ ok: false, text: e.message }); }
   };
@@ -75,13 +80,13 @@ export default function UserManagement({ user }) {
   };
 
   const resetPw = async (u) => {
-    const ok = await confirmDialog(`Reset "${u.UserName}" to the initial password (their username)? They must change it at next login.`, {
+    const ok = await confirmDialog(`Reset "${u.UserName}" to the initial password (their Employee Code)? They must change it at next login.`, {
       confirmLabel: "Reset password",
     });
     if (!ok) return;
     try {
       const r = await adminResetPassword(user?.user_id, u.UserId);
-      setMessage({ ok: true, text: `"${u.UserName}" reset - the password is now their username; they must change it at next login.${emailNote(r)}` });
+      setMessage({ ok: true, text: `"${u.UserName}" reset - the password is now their Employee Code; they must change it at next login.${emailNote(r)}` });
     } catch (e) { setMessage({ ok: false, text: e.message }); }
   };
 
@@ -116,11 +121,34 @@ export default function UserManagement({ user }) {
     finally { setTypeBusyId(null); }
   };
 
+  const openEdit = (u) => {
+    setEditError(null);
+    setEdit({ u, full_name: u.FullName || "", email: u.Email || "", user_type_id: u.UserTypeID, new_password: "" });
+  };
+
+  const typeName = (id) => (types.find((t) => String(t.id) === String(id))?.name || "").trim().toLowerCase();
+
+  const saveEdit = async () => {
+    setEditError(null);
+    setEditBusy(true);
+    try {
+      const r = await adminUpdateUser(user?.user_id, edit.u.UserId, {
+        full_name: edit.full_name.trim(), email: edit.email.trim(),
+        user_type_id: Number(edit.user_type_id), new_password: edit.new_password,
+      });
+      setMessage({ ok: true, text: `"${edit.u.UserName}" updated.${edit.new_password ? " The password was changed." : ""}${emailNote(r)}` });
+      setTypeEdits((s) => { const n = { ...s }; delete n[edit.u.UserId]; return n; });
+      setEdit(null);
+      refresh();
+    } catch (e) { setEditError(e.message); }
+    finally { setEditBusy(false); }
+  };
+
   const openHistory = async (u) => {
     setHistoryLoading(u.UserId);
     try {
       const r = await getUserLoginHistory(u.UserId, user?.user_id);
-      setHistory({ username: u.UserName, events: r.events || [] });
+      setHistory({ username: u.FullName || u.UserName, events: r.events || [] });
     } catch (e) { setMessage({ ok: false, text: e.message }); }
     finally { setHistoryLoading(null); }
   };
@@ -134,14 +162,21 @@ export default function UserManagement({ user }) {
         <p className="hint">
           {isViewerType
             ? "A Viewer account is read-only, so it's set up directly here with a password of your choosing instead of an emailed temporary one — no email address is needed."
-            : "The initial password is the same as the username. The user is required to set their own password the first time they log in."}
+            : "The initial password is the same as the Employee Code. The user is required to set their own password the first time they log in."}
         </p>
         <div className="row" style={stackStyle}>
           <div className="field">
-            <label className="label">User Name</label>
+            <label className="label">Employee Code</label>
             <div className="input-group">
               <span className="ico">👤</span>
-              <input value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} placeholder="User name" />
+              <input value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} placeholder="Employee code" />
+            </div>
+          </div>
+          <div className="field">
+            <label className="label">Employee Name <span className="hint">(optional)</span></label>
+            <div className="input-group">
+              <span className="ico">🪪</span>
+              <input value={form.full_name} onChange={(e) => setForm({ ...form, full_name: e.target.value })} placeholder="Employee name" />
             </div>
           </div>
           <div className="field">
@@ -175,19 +210,24 @@ export default function UserManagement({ user }) {
         <h3>Users ({users.length})</h3>
         <DataTable
           rows={users.map((u) => ({
-            _key: u.UserId, user: u.UserName, type: u.UserTypeName || u.UserTypeID,
+            _key: u.UserId, user: u.UserName, fullName: u.FullName || "—", type: u.UserTypeName || u.UserTypeID,
             email: u.Email || "—",
-            password: u.MustChangePassword ? u.UserName : "",
+            password: u.InitialPasswordIsUserName ? u.UserName : "",
             active: u.IsActive ? "Active" : "Inactive", created: u.CreatedDatetime || "—", _u: u,
           }))}
-          searchKeys={["user", "type", "email", "active", "created"]}
+          searchKeys={["user", "fullName", "type", "email", "active", "created"]}
           empty="No users yet."
           columns={[
-            { key: "user", label: "User" },
+            { key: "user", label: "Employee Code" },
+            { key: "fullName", label: "Employee Name" },
             { key: "email", label: "Email" },
             { key: "password", label: "Password", sortable: false,
-              render: (r) => r._u.MustChangePassword
-                ? <span title="First login pending - the initial password is the username, and must be changed at first login">
+              render: (r) => r._u.MustChangePassword && !r._u.InitialPasswordIsUserName
+                ? <span className="hint" title="Passwords are stored one-way encrypted and can't be shown; the user must change this one at next login">
+                    set by admin (change pending)
+                  </span>
+                : r._u.MustChangePassword
+                ? <span title="First login pending - the initial password is the Employee Code, and must be changed at first login">
                     <code>{r._u.UserName}</code> <span className="hint">(initial - change pending)</span>
                   </span>
                 : <span className="hint" title="Passwords are stored one-way encrypted; the user chose this one">set by the user</span> },
@@ -233,6 +273,9 @@ export default function UserManagement({ user }) {
                             : undefined}>
                     {r._u.IsActive ? "Inactivate" : "Give access"}
                   </button>
+                  {canAssignFor(r._u) && (
+                    <button className="btn btn-sm btn-primary" onClick={() => openEdit(r._u)}>Edit</button>
+                  )}
                   {canAssignFor(r._u) && r._u.UserName !== "Sadmin" && (
                     <button className="btn btn-sm btn-subtle" onClick={() => resetPw(r._u)}>
                       Reset password
@@ -248,6 +291,60 @@ export default function UserManagement({ user }) {
               );} },
           ]} />
       </div>
+
+      {edit && (
+        <Modal title={`Edit user — ${edit.u.UserName}`} onClose={() => setEdit(null)} width={480}>
+          <div className="row" style={stackStyle}>
+            <div className="field">
+              <label className="label">Employee Code <span className="hint">(login ID, can't be changed)</span></label>
+              <div className="input-group"><span className="ico">👤</span><input value={edit.u.UserName} disabled /></div>
+            </div>
+            <div className="field">
+              <label className="label">Employee Name <span className="hint">(optional)</span></label>
+              <div className="input-group">
+                <span className="ico">🪪</span>
+                <input value={edit.full_name} maxLength={200} autoFocus placeholder="Employee name"
+                       onChange={(e) => setEdit({ ...edit, full_name: e.target.value })} />
+              </div>
+            </div>
+            <div className="field">
+              <label className="label">Email {typeName(edit.user_type_id) === "viewer" && <span className="hint">(optional)</span>}</label>
+              <div className="input-group">
+                <span className="ico">✉</span>
+                <input type="email" value={edit.email} maxLength={200} placeholder="name@precisionit.co.in"
+                       onChange={(e) => setEdit({ ...edit, email: e.target.value })} />
+              </div>
+            </div>
+            <div className="field">
+              <label className="label">User Type</label>
+              <select value={edit.user_type_id} disabled={edit.u.UserName === "Sadmin"}
+                      onChange={(e) => setEdit({ ...edit, user_type_id: e.target.value })}>
+                {/* The user's current type is always listed, even one an Admin can't assign. */}
+                {types.filter((t) => t.id === edit.u.UserTypeID || assignableTypes.some((a) => a.id === t.id))
+                  .map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+              </select>
+            </div>
+            <div className="field">
+              <label className="label">New Password <span className="hint">
+                {edit.u.UserName === "Sadmin" ? "(fixed for Sadmin)" : "(leave blank to keep the current one)"}</span></label>
+              <PasswordInput value={edit.new_password} disabled={edit.u.UserName === "Sadmin"} autoComplete="new-password"
+                             placeholder="New password" onChange={(e) => setEdit({ ...edit, new_password: e.target.value })} />
+              {edit.new_password && (
+                <div className="hint" style={{ marginTop: 4 }}>
+                  {isSuperAdmin ? "" : "At least 5 characters, with an uppercase letter, a lowercase letter, a number, and a special character. "}
+                  {isSuperAdmin && typeName(edit.user_type_id) === "viewer"
+                    ? "" : "The user must change it at next login."}
+                </div>
+              )}
+            </div>
+            {editError && <div className="alert alert-danger">{editError}</div>}
+            <button className="btn btn-primary" style={{ alignSelf: "flex-start" }} onClick={saveEdit}
+                    disabled={editBusy || (typeName(edit.user_type_id) !== "viewer" && !edit.email.trim())}>
+              {editBusy ? "Saving…" : "Save changes"}
+            </button>
+          </div>
+        </Modal>
+      )}
 
       {history && (
         <Modal title={`Login History — ${history.username}`} onClose={() => setHistory(null)} width={560}>

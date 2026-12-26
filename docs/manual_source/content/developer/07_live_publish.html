@@ -1,0 +1,86 @@
+<h2>7. Publishing to Live</h2>
+
+<p>The live application lives on the server <code>10.0.1.218</code> at <code>E:\Source\piips</code> (shared as
+<code>\\10.0.1.218\E$\Source\piips</code>) and runs behind IIS at <code>https://piips.precisionit.co.in:8010</code>. Its
+database is <code>PIIPS_LIVE</code> on <code>10.0.1.202</code>. Publishing is a code-and-schema release only: it never
+touches invoice, user, vendor or template <em>data</em>. A single PowerShell script,
+<code>docs\Publish_Live.ps1</code>, runs the whole pipeline.</p>
+
+<h3>7.1 The one-shot script</h3>
+
+<p>Both environments share one engine: <code>docs\publish_common.ps1</code> holds the whole pipeline and the browser
+progress view, and <code>docs\Publish_Live.ps1</code> / <code>docs\Publish_UAT.ps1</code> are thin wrappers that only set
+their own server, paths and database and call <code>Invoke-PiipsPublish</code>. When a future change needs a new publish
+step, edit the shared file once and both environments stay in step.</p>
+
+<p>Run it from the development machine (it has both the source and share access). It is a dry run by default and changes
+nothing until you add <code>-Execute</code>. During a real publish it opens a browser window that shows each step in
+plain English with a live spinner, ticks and a progress bar.</p>
+
+<pre><code># Preview - copies/changes nothing, shows the plan and the robocopy purge list
+powershell -ExecutionPolicy Bypass -File "D:\WorkSpace\Projects\Python\PIIPS\docs\Publish_Live.ps1"
+
+# Publish for real
+powershell -ExecutionPolicy Bypass -File "D:\WorkSpace\Projects\Python\PIIPS\docs\Publish_Live.ps1" -Execute</code></pre>
+
+<p>In <code>-Execute</code> mode the script runs these steps in order, stopping on the first error:</p>
+<table>
+<thead><tr><th>Step</th><th>What it does</th></tr></thead>
+<tbody>
+<tr><td>1. Back up DB</td><td><code>BACKUP DATABASE PIIPS_LIVE</code> to <code>E:\Backups\PIIPS_LIVE_before_&lt;stamp&gt;.bak</code> on the SQL server, with <code>INIT, COMPRESSION</code>.</td></tr>
+<tr><td>2. Back up training</td><td>Copies live's <code>format_model.json</code> to <code>model_backups\format_model_live_&lt;stamp&gt;.json</code>.</td></tr>
+<tr><td>3. Stop service</td><td><code>Stop-Service PIIPS_Backend</code> on the live server (via PowerShell remoting).</td></tr>
+<tr><td>4. Copy code</td><td><code>robocopy</code> source &rarr; share, additive only (no <code>/PURGE</code>). Asks for confirmation first.</td></tr>
+<tr><td>5. Python packages</td><td><code>pip install --no-deps pyspellchecker==0.9.1 psutil==7.2.2</code> in the live venv.</td></tr>
+<tr><td>6. Schema update</td><td>Runs <code>sql\PIIPS_Live_OneTime_Update.sql</code> against <code>PIIPS_LIVE</code> (idempotent, additive).</td></tr>
+<tr><td>7. Verify &amp; start</td><td><code>python -c "import main"</code>, then <code>Start-Service PIIPS_Backend</code>, then a <code>GET /health</code> check.</td></tr>
+</tbody>
+</table>
+
+<p>The script prompts once for the <code>PIIPS_LIVE</code> SQL password (passed through the <code>SQLCMDPASSWORD</code>
+environment variable and cleared in a <code>finally</code> block, so it is never written to disk). Use
+<code>-SqlTrusted</code> to use Windows authentication instead. It needs <code>sqlcmd</code> on the development machine for
+steps 1 and 6, and PowerShell remoting to the live server for steps 3, 5 and 7. If remoting is blocked the script does not
+fail - it prints the two or three commands to run once on the live server and waits.</p>
+
+<h3>7.2 Live data is never changed</h3>
+
+<p>Three things protect data:</p>
+<ul>
+<li><strong>The copy is additive - it never deletes.</strong> The real copy runs <code>robocopy</code> <em>without</em>
+<code>/PURGE</code>, so it only adds or updates code files. Nothing already on the server is removed, wherever the
+server keeps its data. (The only cost is that a file deleted in the source is not auto-removed on the server - a
+harmless stale code file, never data.)</li>
+<li><strong>Data paths are excluded anyway</strong> with <code>/XF</code> and <code>/XD</code> - belt and braces:
+files <code>config.json</code>, <code>format_model.json</code> (the server's own trained formats), <code>PIIPS.sql</code>,
+<code>*.log</code>, <code>*.pyc</code>; folders <code>Input</code>, <code>uploads</code>, <code>ORIGINAL_UPLOADS</code>,
+<code>output</code>, <code>model_backups</code>, <code>New_Format</code>, <code>announcement_media</code>,
+<code>sample_input</code>, <code>logs</code>, plus <code>venv</code>, <code>.git</code>, <code>node_modules</code> and
+other build/dev folders.</li>
+<li><strong>The database only gets a backup, then an idempotent, additive schema script</strong>
+(<code>CREATE OR ALTER</code> on procedures, <code>ADD COLUMN</code> on tables, <code>IF NOT EXISTS</code> seeds) - no
+invoice, user, vendor or mail row is deleted or rewritten, and it is safe to run again.</li>
+</ul>
+<p><strong>Note:</strong> the older step-by-step <code>docs\Publish_Live_Commands.txt</code> used <code>/PURGE</code> and did
+<em>not</em> exclude <code>format_model.json</code>, so it could overwrite the server's training and delete server-only
+files. The script replaces that approach: no <code>/PURGE</code>, and <code>format_model.json</code> excluded.</p>
+
+<h3>7.3 Why the Template screen can show "No templates yet"</h3>
+
+<p>A symptom seen on live: the Template screen reads <em>"No templates yet"</em> even though <code>tbl_Template</code>
+holds active rows and <code>EXEC usp_GetTemplates</code> returns them correctly in SSMS. The cause is a version mismatch
+between the running app code and the database stored procedure. <code>template_store.load()</code> deliberately swallows any
+database error and returns an empty set:</p>
+
+<pre><code>def load():
+    try:
+        return {"Static_Values": database.get_templates_data()}
+    except Exception:            # DB optional at read time
+        return {"Static_Values": {}}   # -> "No templates yet."</code></pre>
+
+<p>If <code>usp_GetTemplates</code> returns a different column count than <code>get_templates_data()</code> unpacks (because
+code and proc were published out of step), <code>get_templates_data()</code> raises, the error is hidden, and the screen
+shows nothing. Running the pipeline above fixes it: step 4 publishes the current code and step 6's schema script runs
+<code>CREATE OR ALTER PROCEDURE usp_GetTemplates</code> so the proc and the code match again. After publishing, the
+templates list as normal. The same realignment happens on an ordinary service restart, because the
+<code>_ensure_database_schema</code> startup hook (see 6.1) runs <code>ensure_full_schema()</code> on every start.</p>

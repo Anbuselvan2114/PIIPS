@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { getDbConfig, saveDbConfig, getConfigHistory } from "./api";
+import { getDbConfig, saveDbConfig, setAutoSchema, getConfigHistory, gptConfig, setGptConfig } from "./api";
 import { PasswordInput, Modal } from "./components";
 
 // Fields stacked vertically instead of the shared ".row"'s default
@@ -21,9 +21,42 @@ export default function DatabaseConfig({ user, onSaved }) {
   const [message, setMessage] = useState(null);
   const [history, setHistory] = useState(null);
   const [historyLoading, setHistoryLoading] = useState(false);
+  const [gptDbAccess, setGptDbAccess] = useState(false);
+  const [gptDbSaving, setGptDbSaving] = useState(false);
+  const [autoSchema, setAutoSchema_] = useState(false);
+  const [autoSchemaSaving, setAutoSchemaSaving] = useState(false);
 
   const isSuperAdmin = !onSaved
     && ["super admin", "developer"].includes((user?.user_type || "").toLowerCase());
+
+  const toggleAutoSchema = async () => {
+    setAutoSchemaSaving(true); setMessage(null);
+    try {
+      const r = await setAutoSchema({ enabled: !autoSchema, user_id: user?.user_id });
+      setAutoSchema_(!!r.auto_schema_sync);
+      setMessage({ ok: true,
+        text: r.auto_schema_sync
+          ? "Automatic schema updates turned ON. They will run the next time the service starts."
+          : "Automatic schema updates turned OFF." });
+    } catch (e) {
+      setMessage({ ok: false, text: e.message });
+    } finally {
+      setAutoSchemaSaving(false);
+    }
+  };
+
+  const toggleGptDb = async () => {
+    setGptDbSaving(true); setMessage(null);
+    try {
+      const c = await setGptConfig({ db_access: !gptDbAccess, user_id: user?.user_id });
+      setGptDbAccess(!!c.db_access);
+      setMessage({ ok: true, text: `Chat bot database access ${c.db_access ? "allowed" : "blocked"}.` });
+    } catch (e) {
+      setMessage({ ok: false, text: e.message });
+    } finally {
+      setGptDbSaving(false);
+    }
+  };
 
   const openHistory = async () => {
     setHistoryLoading(true);
@@ -45,9 +78,11 @@ export default function DatabaseConfig({ user, onSaved }) {
         setAuth(c.auth || "sql");
         setUsername(c.username || "");
         setPasswordSet(!!c.password_set);
+        setAutoSchema_(!!c.auto_schema_sync);
       })
       .catch((e) => setMessage({ ok: false, text: e.message }))
       .finally(() => setLoading(false));
+    if (!onSaved) gptConfig().then((c) => setGptDbAccess(!!c.db_access)).catch(() => {});
   }, [user]);
 
   const onSave = async () => {
@@ -167,6 +202,44 @@ export default function DatabaseConfig({ user, onSaved }) {
             </span>
           )}
         </div>
+
+        {isSuperAdmin && (
+          <div style={{ marginTop: 22, paddingTop: 18, borderTop: "1px solid var(--border)", maxWidth: 420 }}>
+            <label className="label">Automatic schema updates</label>
+            <div className="hint">
+              Normally OFF. When OFF, PIIPS never changes the database structure on its own when the
+              service starts — the structure is updated by hand. Turn it ON only when you want a new
+              version to add any new tables or columns automatically on the next restart.
+              Saving this screen (Test &amp; Save) always sets up a brand-new or empty database,
+              whether this is on or off. Super Admin only.
+            </div>
+            <button className={`btn ${autoSchema ? "btn-danger" : "btn-primary"}`}
+                    onClick={toggleAutoSchema} disabled={autoSchemaSaving}>
+              {autoSchemaSaving ? "Saving…" : autoSchema ? "Turn automatic updates OFF" : "Turn automatic updates ON"}
+            </button>
+            <span style={{ marginLeft: 10 }} className="hint">
+              Currently <b>{autoSchema ? "ON" : "OFF"}</b>.
+            </span>
+          </div>
+        )}
+
+        {isSuperAdmin && (
+          <div style={{ marginTop: 22, paddingTop: 18, borderTop: "1px solid var(--border)", maxWidth: 420 }}>
+            <label className="label">PIIPS GPT chat bot — database access</label>
+            <div className="hint">
+              By default the chat bot answers only from invoices and data already read into PIIPS GPT, and never
+              touches this database. Allow it here only if you want the chat bot to read live PIIPS tables.
+              Super Admin only.
+            </div>
+            <button className={`btn ${gptDbAccess ? "btn-danger" : "btn-primary"}`}
+                    onClick={toggleGptDb} disabled={gptDbSaving}>
+              {gptDbSaving ? "Saving…" : gptDbAccess ? "Block database access" : "Allow database access"}
+            </button>
+            <span style={{ marginLeft: 10 }} className="hint">
+              Currently <b>{gptDbAccess ? "allowed" : "blocked"}</b>.
+            </span>
+          </div>
+        )}
       </div>
 
       {history && (

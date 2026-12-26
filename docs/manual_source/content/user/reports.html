@@ -1,0 +1,65 @@
+<h2>Reports</h2>
+<p>Reports shows ready-made reports on how fast invoices and batches move through Loaded, Posted and Completed, and lets you download them as Excel or PDF.</p>
+<p><b>Who can use it:</b> Super Admin and Viewer (read only).</p>
+
+<figure data-shot="reports" data-caption="The Reports list"></figure>
+
+<h3>The reports available</h3>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>Batch Loaded vs Posted Timing</td><td>One row per batch that has reached Loaded or further: when it was loaded, when its first and last invoice was Posted, and how many days lie between them.</td></tr>
+  <tr><td>Invoice Stage-wise SLA</td><td>One row per invoice (not per batch): the date it reached each stage (Created, Loaded, Posted, Completed), who did each step, and how many days it took to move from one stage to the next.</td></tr>
+</table>
+
+<h3>Open a report</h3>
+<ol>
+  <li>Click <b>Reports</b> in the sidebar.</li>
+  <li>Click the report you want. Its results open in a table. "Loading…" shows while PIIPS prepares it.</li>
+  <li>Click a column heading to sort. Use <b>Rows</b> at the bottom to show 10, 25, 50, 100 or All rows per page, and <b>‹ Prev</b> / <b>Next ›</b> to move between pages. Use the <b>Search…</b> box to find a row.</li>
+  <li>Click <b>‹ Reports</b> at the top left to go back to the list of reports.</li>
+</ol>
+
+<h3>Buttons on a report</h3>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>‹ Reports</td><td>Goes back to the list of reports.</td></tr>
+  <tr><td>Refresh</td><td>Runs the report again to get the latest figures.</td></tr>
+  <tr><td>Download Excel</td><td>Saves the whole report as an Excel file. The button shows "Exporting…" while the file is made.</td></tr>
+  <tr><td>Download PDF</td><td>Saves the whole report as a PDF file.</td></tr>
+</table>
+<p>The downloads always contain every row of the report, not only the page you are looking at.</p>
+
+<h3>Batch Loaded vs Posted Timing columns</h3>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>Batch Name</td><td>The batch.</td></tr>
+  <tr><td>Batch Loaded Date</td><td>The date the batch was first marked Loaded.</td></tr>
+  <tr><td>First Invoice Posted Date</td><td>The date the first invoice of the batch was Posted.</td></tr>
+  <tr><td>Days Between Loaded And First Posted</td><td>Days from loading to the first posting.</td></tr>
+  <tr><td>Last Invoice Posted Date</td><td>The date the last invoice of the batch was Posted.</td></tr>
+  <tr><td>Days Between First And Last Posted</td><td>How many days posting the batch took.</td></tr>
+  <tr><td>First / Last Invoice Completed Date</td><td>The dates the first and last invoice of the batch were Completed.</td></tr>
+</table>
+
+<h3>Invoice Stage-wise SLA columns</h3>
+<p>Each cell holds several lines, one value per line.</p>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>Invoice Details</td><td>Invoice No., Batch Name, File Name and Current Status.</td></tr>
+  <tr><td>Created Details</td><td>Who started the processing and when.</td></tr>
+  <tr><td>Buyer Order Updated Details</td><td>Who set the Buyer Order No., when, and where it came from (read from the PDF or typed in by hand).</td></tr>
+  <tr><td>Part Description Updated Details</td><td>Who last updated a part description on Part Description Mapping, and when.</td></tr>
+  <tr><td>Loaded Details</td><td>Who marked it Loaded, when, and the days from Created to Loaded.</td></tr>
+  <tr><td>Posted Details</td><td>Who marked it Posted, when, and the days from Loaded to Posted.</td></tr>
+  <tr><td>Completed Details</td><td>Who marked it Completed, when, the days from Posted to Completed and the total days from Created to Completed.</td></tr>
+</table>
+<p>A value that has not happened yet (for example an invoice not yet Posted) is left blank.</p>
+
+<h3>Messages you may see</h3>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>This report has no rows right now.</td><td>No batch or invoice has reached the stages the report looks at yet.</td></tr>
+  <tr><td>No reports available.</td><td>No reports are set up. Ask your Super Admin.</td></tr>
+</table>
+
+<div class="role-note" data-roles="viewer"><p>As a Viewer you can open every report and download it as Excel or PDF. Reports only read data; they never change it.</p></div>

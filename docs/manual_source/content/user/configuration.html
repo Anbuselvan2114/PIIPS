@@ -1,0 +1,56 @@
+<h2>Folder Configuration</h2>
+<p>Use this screen to set the working folder where PIIPS keeps uploaded invoices, new formats and its results.</p>
+<p><b>Who can use it:</b> Admin and Super Admin.</p>
+
+<h3>What the working folder is for</h3>
+<p>PIIPS works from one main folder, the <b>Folder Path</b>. Every other folder it uses lives inside it, for example:</p>
+<ul>
+  <li><b>Input</b>, with a subfolder for each template. Uploaded PDFs land here and wait to be read.</li>
+  <li><b>New_Format</b>, for invoices of vendors that are not trained yet.</li>
+  <li>The output folders, where the results of reading are written.</li>
+  <li>The status folders (such as <b>Unsupported</b>), where each PDF is moved to match its status.</li>
+  <li><b>ORIGINAL_UPLOADS</b>, where PIIPS keeps the original file when one PDF held several invoices and was split into one PDF per invoice.</li>
+  <li><b>ALL_INVOICES</b>, a copy of every posted and completed invoice, named with the invoice number and vendor name.</li>
+</ul>
+<p>Change the Folder Path only when you are told to, for example when PIIPS is set up on a new server. Invoices already in the old folder are not moved for you.</p>
+
+<h3>What the screen shows</h3>
+<figure data-shot="configuration" data-caption="The Folder Configuration screen"></figure>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>Folder Path</td><td>The working folder. It must be a folder on the <b>server machine</b> itself, not a network share and not a mapped network drive.</td></tr>
+  <tr><td>Save</td><td>Checks the folder and saves it. It is greyed out while the Folder Path box is empty.</td></tr>
+  <tr><td>History</td><td>Shows every change made to the Folder Path (Super Admin only, see below).</td></tr>
+  <tr><td>Scanned / Photocopied PDFs — New Vendors</td><td>A switch for scanned invoices from vendors that have no template yet (Super Admin only, see below).</td></tr>
+</table>
+
+<h3>Set or change the Folder Path</h3>
+<ol>
+  <li>Make sure the folder already exists on the server and that PIIPS is allowed to read and write in it. Ask IT if you are not sure.</li>
+  <li>Click <b>Folder Configuration</b> in the sidebar.</li>
+  <li>In <b>Folder Path</b>, type the full path of the folder on the server, for example a folder on the server's D drive.</li>
+  <li>Click <b>Save</b>. The button shows "Saving…" while PIIPS checks the folder.</li>
+  <li>The message "Configuration saved." appears, with the full paths of the <b>Input</b>, <b>New_Format</b> and <b>Output</b> folders PIIPS uses inside it.</li>
+</ol>
+<p>When you save, PIIPS creates the Input and New_Format folders, plus a subfolder for every template under Input and under the output folder. Saving again with the same path is safe. It simply makes sure all these folders exist.</p>
+
+<h3>Messages</h3>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>Configuration saved.</td><td>The folder is saved and its subfolders are ready.</td></tr>
+  <tr><td>Folder Path is required.</td><td>The box is empty. Type a folder path.</td></tr>
+  <tr><td>Folder Path must be a folder on the server machine, not a network path: ...</td><td>You typed a network share or a mapped network drive. Use a folder on the server's own disk.</td></tr>
+  <tr><td>Folder Path does not exist: ... Please create the folder and try again.</td><td>The folder is not there. Create it on the server first (or ask IT), then click Save again.</td></tr>
+  <tr><td>Folder Path is not a folder: ...</td><td>The path points to a file, not a folder. Check the path.</td></tr>
+  <tr><td>Folder Path exists but access is denied — you do not have read permission / write permission: ...</td><td>PIIPS is not allowed to use the folder. Ask IT to give the PIIPS service account read and write access, then try again.</td></tr>
+</table>
+
+<div class="role-note" data-roles="superadmin">
+<h3>History</h3>
+<p>Click <b>History</b> at the top right of the Folder card to open the <b>Folder Configuration History</b> window. Each entry shows what was done, the date and time, who did it, and the old and new Folder Path. Every save is recorded, even one that keeps the same path. If nothing has been saved yet you see "No changes recorded yet."</p>
+<h3>Scanned / Photocopied PDFs — New Vendors</h3>
+<p>Normally an invoice with no text inside it (a scan or a photocopy) is not read. It goes to Unsupported, because reading a first-time vendor's layout from a picture alone is not reliable.</p>
+<p>The tick box <b>Allow scanned/photocopied PDFs for new (untrained) vendors</b> changes this only for brand-new vendors that have no template yet (Model Training / New_Format). The change is saved as soon as you tick or clear the box.</p>
+<p>Once a vendor is trained, this switch no longer applies to it. Its own template's <b>Allow scanned/photocopied PDFs</b> tick box on the Template screen decides instead. A real handheld photo of an invoice is still refused either way.</p>
+</div>
+<div class="role-note" data-roles="admin"><p>As Admin you can set the Folder Path. The History button and the Scanned / Photocopied PDFs switch are shown to Super Admin only.</p></div>

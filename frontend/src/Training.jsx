@@ -3,7 +3,7 @@ import {
   startTraining, getStatus, getBackups, restoreBackup, getActiveJob,
   getTrainFiles, trainFileUrl,
 } from "./api";
-import { DataTable, confirmDialog } from "./components";
+import { DataTable, confirmDialog, fmtPct } from "./components";
 
 export default function Training({ user }) {
   const [job, setJob] = useState(null);
@@ -82,7 +82,7 @@ export default function Training({ user }) {
           <div style={{ marginTop: 18 }}>
             <div className="progress-meta">
               <span>{job.processed}/{job.total}{job.current_file ? ` — ${job.current_file}` : ""}</span>
-              <span>{percent}%</span>
+              <span>{fmtPct(percent)}%</span>
             </div>
             <div className="progress">
               <div className={`progress-bar${job.status === "failed" ? " failed" : ""}`} style={{ width: `${percent}%` }} />

@@ -1,0 +1,326 @@
+<h2>4. Processing</h2>
+
+<p>This chapter covers what happens after a PDF is uploaded and a user (or the Scheduler) presses <strong>Start</strong>. It covers reading, verdicts, Service First checks, batches, the Load / Post / Complete lifecycle, the manual-entry flows, exports, the Scheduler and memory tuning. Everything here was checked against the 2.5 (in progress) code.</p>
+
+<table>
+  <thead><tr><th>Module</th><th>Role</th></tr></thead>
+  <tbody>
+    <tr><td><code>backend/services/processor.py</code></td><td><code>ProcessingJob</code> (one run's state and progress), <code>JobManager</code> (runs, reader pool, verdicts, DB save, file moves). The singleton <code>job_manager</code> is imported by the API.</td></tr>
+    <tr><td><code>backend/reading/extract_worker.py</code></td><td>Worker-process side of extraction (<code>init_worker</code>, <code>extract_one</code>, <code>warm</code>).</td></tr>
+    <tr><td><code>backend/reading/proof.py</code></td><td>"Proven values only" checks for scanned bills. Builds the <code>Poor PDF</code> and off-pattern invoice-No. reasons.</td></tr>
+    <tr><td><code>backend/services/service_api.py</code></td><td>Service First (SF) / NAV HTTP calls, plus <code>evaluate_invoice</code> (the PART verdict).</td></tr>
+    <tr><td><code>backend/reading/buyer_order.py</code>, <code>vendor_code.py</code>, <code>gl_code.py</code></td><td>Detection of the PO (SPRPUR), the NAV vendor code and hand-written G/L codes.</td></tr>
+    <tr><td><code>backend/db/database.py</code></td><td>Status list, batch save (<code>save_grouped</code>), Document No. minting, lifecycle, manual entry, re-sync.</td></tr>
+    <tr><td><code>backend/db/config_store.py</code></td><td>Folder layout and status folders (<code>move_pdf_to_status</code>, <code>move_pdf_to_original_uploads</code>). Stores the reasons for Unsupported files.</td></tr>
+    <tr><td><code>backend/services/excel_export.py</code>, <code>report_pdf.py</code>, <code>mailer.py</code></td><td>Batch workbook, report PDF, outgoing mail.</td></tr>
+    <tr><td><code>backend/services/scheduler.py</code>, <code>perf_tuning.py</code></td><td>Timed runs, and the Performance Settings menu.</td></tr>
+  </tbody>
+</table>
+
+<h3>4.1 Flow of one upload</h3>
+
+<pre><code>File Explorer upload  (POST /api/input/upload)
+   |   file saved to &lt;Folder Path&gt;/INPUT/&lt;entity&gt;/&lt;type&gt;/&lt;template&gt;/x.pdf
+   |   tbl_InputFile_Log row = INITIATED
+   v
+Start  (POST /api/process/start, or scheduler.run_schedule)
+   |   job_manager.start(..., mode="process", template_keys=[...])
+   v
+JobManager._run  (worker thread, one per run)
+   |-- scan INPUT recursively, keep only the chosen templates
+   |-- claim files (JobManager._claims) so no other run takes them
+   |-- group files by template key, cut each group into chunks of chunk_size (60)
+   |-- batch base name  PIIPS_Batch_YYYYMMDD_HHMMSS
+   |-- load invoice_map (duplicates) + vendor_history (proof rules)
+   v
+for each template chunk:
+   _extract_stream  --&gt;  shared ProcessPoolExecutor (spawn)
+   |                      extract_worker.extract_one(path, allow_scanned)
+   |                      = OCREngine.read_pdf  (raises on not-allowed scan / photo / blur)
+   v   (results consumed in file order)
+   per file:
+   |-- exception ...................................... UNSUPPORTED (file moved, reason saved)
+   |-- ScanNotClear (single invoice) .................. UNSUPPORTED "Poor PDF - the scan is not clear"
+   |-- FormatModel.match()  -&gt; fmt_name
+   |-- build_invoice_json() per invoice in the file (multi-invoice PDFs split)
+   |-- proof checks on scans / off-pattern invoice No. . UNSUPPORTED "Poor PDF - not clear: ..."
+   |-- duplicate (invoice_map / _inflight) ............ DUPLICATE
+   |-- no format / no invoice No. / no item line ...... NEW TEMPLATE  (copy to NEW_FORMAT)
+   |-- SERVICE / EXPENSES ............................. G/L CODE DOESN'T EXIST | UNSUPPORTED | READY TO LOAD
+   |-- PART ........................................... queued -&gt; batched Service First
+   v
+   service_api.fetch_sf_batch()  (one GetSparePurchaseItem + one GetHSNDetails call)
+   service_api.apply_sf_batch()  -&gt; evaluate_invoice()  -&gt; verdict
+   v
+   _finish_group: payment terms / due date, write OUTPUT/&lt;...&gt;/x.json, build the record
+   v
+   _save_to_db -&gt; _save_batch_to_db
+   |   final completeness gate (missing_required_fields) -&gt; READY TO LOAD / DATA MISMATCH / NEW TEMPLATE
+   |   database.save_grouped(), reprocess_reworkable_header(), log_processed_batch()
+   v
+   _move_by_status: PDF -&gt; &lt;Folder Path&gt;/&lt;STATUS&gt;/   (split originals -&gt; ORIGINAL_UPLOADS)
+   v
+end of run: _reset_moved_files, _resync_pending, _expire_stale_unresolved
+</code></pre>
+
+<figure data-shot="dashboard" data-caption="Dashboard: Start, the per-template progress bar and the batch list"></figure>
+
+<h3>4.2 Jobs and modes</h3>
+
+<p><code>JobManager.start(source_folder, output_folder, unknown_folder, mirror_folder, trained_folder, mode, started_by, template_keys, schedule_id)</code> creates a <code>ProcessingJob</code> and runs <code>_run</code> on a daemon thread. It returns <code>(job, error)</code>.</p>
+<ul>
+  <li><strong><code>mode="process"</code></strong> scans <code>INPUT</code> recursively. Runs are keyed per owner in <code>JobManager._active[(mode, owner)]</code>. Each user can have one process run, and runs of different users go side by side. A Scheduler run has its own owner key <code>("schedule", schedule_id)</code>. A file belongs to the first run that claims it (<code>JobManager._claims</code>). Files another run has already taken are reported in <code>job.taken_by_others</code>.</li>
+  <li><strong><code>mode="train"</code></strong> scans the flat <code>NEW_FORMAT</code> folder. Only one train run can go at a time. <code>FormatModel.learn(..., persist=False)</code> learns each file in memory. <code>fmt_model.save()</code> writes <code>format_model.json</code> once, at the end of the run. Learned files are then moved to <code>TRAINED_FORMAT</code>.</li>
+  <li><code>/api/process/start</code> rejects Viewers (<code>_require_not_viewer</code>). Only Super Admin and Admin may start with no template chosen (all templates). Every chosen template must be active.</li>
+  <li>Progress is counted in steps. A process run has one "preparing" step, one step per file and one final sync/save step, so 100 files = 102 steps. <code>status_dict()</code> feeds <code>/api/job/active</code> and <code>/api/process/status/{job_id}</code>.</li>
+  <li>Each template is saved as its own batch, as soon as that template is done. A run that spans several templates therefore makes several batches. The batch name is <code>PIIPS_Batch_YYYYMMDD_HHMMSS_&lt;template key with non-alphanumerics replaced by _&gt;</code> (<code>_batch_name_for</code>). Until the last chunk of a template has been saved, its batch stays in <code>job.unfinished_batches</code> and is hidden from the batch list.</li>
+  <li>If the server runs out of memory, the error is detected by <code>_out_of_memory(exc)</code>. The file stays in <code>INPUT</code> (it is never marked Unsupported) and is read again on the next Start.</li>
+</ul>
+
+<h3>4.3 Statuses</h3>
+
+<p>Every status is defined in <code>database.STATUS_VALUES</code>. The order of that list is also the display order: it is copied into <code>tbl_status.DisplayOrder</code> at every start. Names are stored in UPPER CASE, and each status has a folder of the same name under the Folder Path.</p>
+
+<table>
+  <thead><tr><th>Status</th><th>Set by</th><th>Meaning</th></tr></thead>
+  <tbody>
+    <tr><td><code>NEW TEMPLATE</code></td><td>processor</td><td>The format is not trained, the Vendor Invoice No. was not read, no real item line was found, or a PDF-sourced mandatory field is missing. The file is copied to <code>NEW_FORMAT</code> for training.</td></tr>
+    <tr><td><code>DUPLICATE</code></td><td>processor</td><td>Same (Invoice No., format, Buyer Order No.) already saved, or being saved by another run going now.</td></tr>
+    <tr><td><code>UNSUPPORTED</code></td><td>processor</td><td>The file could not be read or trusted (see 4.5). The reason is kept in <code>UNSUPPORTED/_reasons.json</code>.</td></tr>
+    <tr><td><code>INITIATED</code></td><td>upload</td><td>Uploaded, waiting in INPUT.</td></tr>
+    <tr><td><code>EXTRACTED</code></td><td>service_api</td><td>PART invoice when no <code>sf_api_url</code> is configured.</td></tr>
+    <tr><td><code>BUYER ORDER NO DOESN'T EXIST</code></td><td>service_api</td><td>PART invoice with no PO, or a doubtful one. Fixed on Buyer Order Entry.</td></tr>
+    <tr><td><code>G/L CODE DOESN'T EXIST</code></td><td>processor</td><td>EXPENSES invoice with no hand-written G/L code, or a code count that does not match the item count.</td></tr>
+    <tr><td><code>SF PROCESSED</code></td><td>database (re-sync)</td><td>Legacy / re-sync promotion state.</td></tr>
+    <tr><td><code>PENDING IN SF</code></td><td>service_api</td><td>Provisional PART verdict (e.g. part not yet received, seller GSTIN missing). The final gate usually turns it into READY TO LOAD or DATA MISMATCH.</td></tr>
+    <tr><td><code>DATA MISMATCH</code></td><td>service_api / gate</td><td>A mandatory field is missing, or the Service First answer is wrong for this invoice.</td></tr>
+    <tr><td><code>READY TO LOAD</code></td><td>gate</td><td>Complete. Exportable and loadable.</td></tr>
+    <tr><td><code>LOADED</code> / <code>POSTED</code> / <code>COMPLETED</code></td><td>lifecycle</td><td>See 4.8.</td></tr>
+    <tr><td><code>EXCLUDED</code></td><td><code>/api/invoices/exclude</code></td><td>Left out of the export by the user. Can be re-included.</td></tr>
+    <tr><td><code>REJECTED BY ACCOUNTS</code></td><td><code>/api/lifecycle/reject</code></td><td>A LOADED invoice rejected on the Post page, with a remark.</td></tr>
+    <tr><td><code>MANUALLY UPDATED</code></td><td>expiry / re-upload</td><td>Permanently parked. An unresolved record older than <code>STALE_STATUS_EXPIRY_DAYS</code> (90) ends up here, and so does the old copy of a file that was re-uploaded under a new name.</td></tr>
+  </tbody>
+</table>
+<p><code>DELETED</code> is a folder only, not a <code>STATUS_VALUES</code> entry. Soft-deleted batches move their files there (database.py). File Explorer can retry from <code>UNSUPPORTED</code>, <code>PENDING IN SF</code> and <code>DELETED</code> (<code>app._RETRY_STATUS_FOLDERS</code>, <code>/api/input/retry</code>). <code>database._REPROCESSABLE_STATUSES</code> lists the statuses whose record is updated in place when the same invoice is uploaded again, instead of being called a DUPLICATE: <code>EXCLUDED</code>, <code>NEW TEMPLATE</code>, <code>UNSUPPORTED</code>, <code>G/L CODE DOESN'T EXIST</code> and <code>BUYER ORDER NO DOESN'T EXIST</code>.</p>
+
+<h3>4.4 Verdict order (precedence)</h3>
+
+<p>The verdict is decided in three places, in this order. The first rule that matches wins.</p>
+
+<h4>A. Per file / per invoice, in <code>JobManager._run</code></h4>
+<ol>
+  <li>Extraction raised an exception, or the file was rejected by the proof rules → <code>UNSUPPORTED</code> (the <code>except</code> branch calls <code>config_store.move_pdf_to_status(filename, "UNSUPPORTED")</code> and <code>save_unsupported_reason</code>). No header row is created, and <code>_reset_moved_files</code> resets the upload log so the same file can be uploaded again.</li>
+  <li>In a multi-invoice file, each invoice is judged on its own. A failing invoice becomes its own <code>UNSUPPORTED</code> record (<code>group_reject</code>), and the other invoices go on.</li>
+  <li>Duplicate: <code>match_key = (invoice_no, fmt_name.lower(), buyer_order_no.lower())</code> is found in <code>invoice_map</code> (earlier batches) or in <code>JobManager._inflight</code> (runs going now) → <code>DUPLICATE</code>. The exception is a reprocessable record, which is merged in place through <code>_reprocess_into_header_id</code>.</li>
+  <li><code>fmt_name is None</code>, or no <code>invoice_no</code>, or <code>no_real_items</code> (PART with only charge or summary lines, or EXPENSES with no items) → <code>NEW TEMPLATE</code> with <code>new_format=True</code>. Reason texts: "Unrecognized invoice format — needs training", "Vendor Invoice No. not extracted — needs training", "No item line found on a PART invoice — needs training", "No line item could be read from this Expenses invoice — needs training". There is one exception: a <em>scanned</em> page whose format matched but whose invoice No. is blank gets <code>UNSUPPORTED</code> (<code>poor_pdf_reason(["Vendor Invoice No."])</code>) instead.</li>
+  <li><strong>SERVICE / EXPENSES</strong> (no Service First call):
+    <ol>
+      <li>EXPENSES only: no G/L code, or a code count that matches neither 1 nor the item count → <code>G/L CODE DOESN'T EXIST</code>.</li>
+      <li>A hand-written vendor code that is doubtful, or not read twice on a scan (<code>proof.read_twice</code>) → <code>UNSUPPORTED</code>, <code>Poor PDF - not clear: Vendor Code.</code></li>
+      <li>No <code>Nav_VendorCode</code> → <code>UNSUPPORTED</code>, <code>vendor_code.MISSING_REASON</code> ("Vendor code missing").</li>
+      <li>Otherwise → <code>READY TO LOAD</code> (provisional, still subject to gate C).</li>
+    </ol>
+  </li>
+  <li><strong>PART</strong> → queued in <code>pending</code> and judged by <code>service_api.evaluate_invoice</code> after one batched Service First call (B).</li>
+</ol>
+
+<h4>B. <code>service_api.evaluate_invoice(data)</code> (PART)</h4>
+<p>It returns <code>{"status", "is_active", "is_synced", "errors", "reason"}</code>. <code>is_synced</code> is true when SF returned reservation rows (<code>sf_items</code>). The checks run in order:</p>
+<ol>
+  <li>No <code>buyer_order_no</code> → <code>BUYER ORDER NO DOESN'T EXIST</code>. The reason is <code>buyer_order_problem</code>, or else "Buyer order no is empty in pdf".</li>
+  <li><code>buyer_order_doubtful</code> → <code>BUYER ORDER NO DOESN'T EXIST</code> ("Buyer order no format is doubtful — please verify").</li>
+  <li>No <code>seller_gstin</code> → <code>PENDING IN SF</code>.</li>
+  <li>The checks below run only when <code>sf_api_url</code> is set:
+    <ul>
+      <li>No reservation rows → <code>PENDING IN SF</code> ("Part not yet received in Service First").</li>
+      <li>For each non-charge line: HSN lookup found no item (<code>_hsn_nav_item_no_missing</code>), [No.] is blank or "null", or <code>Nav_Part_Description</code> does not match the PDF description (rapidfuzz <code>token_set_ratio</code> &lt; <code>_DESC_MISMATCH_THRESHOLD</code> = 45) → <code>DATA MISMATCH</code>, <code>new_format=True</code>.</li>
+      <li>A reservation row has no <code>Nav_Item_No</code> or no <code>Nav_VendorCode</code> → <code>DATA MISMATCH</code>.</li>
+      <li><code>_received_quantity_problem</code>: an item is billed for more units than SF received, or was not received on this PO at all (billed ≤ received). Also <code>_swapped_mapping_problem</code> (descriptions swapped between same-price parts) → <code>DATA MISMATCH</code>. <code>data["sf_problem"]</code> is saved so the Dashboard can show it.</li>
+      <li>Otherwise → <code>READY TO LOAD</code>.</li>
+    </ul>
+  </li>
+  <li>No <code>sf_api_url</code> → <code>EXTRACTED</code>.</li>
+</ol>
+
+<h4>C. Final completeness gate, in <code>JobManager._save_batch_to_db</code></h4>
+<p>This gate runs for every record except <code>BUYER ORDER NO DOESN'T EXIST</code>, <code>NEW TEMPLATE</code>, <code>DUPLICATE</code>, <code>G/L CODE DOESN'T EXIST</code> and <code>UNSUPPORTED</code>. It calls <code>excel_export.missing_required_fields(header, lines, reservations, mapping, invoice_type)</code>:</p>
+<ol>
+  <li>A missing field whose source is <code>"PDF"</code> on a born-digital page, or one in <code>SCANNED_CRITICAL_PDF_FIELDS</code> even on a scan → <code>NEW TEMPLATE</code> ("PDF-sourced field(s) missing — needs training: ..."). The file is copied to NEW_FORMAT.</li>
+  <li>Any missing field on SERVICE / EXPENSES → <code>NEW TEMPLATE</code>. These types never park at DATA MISMATCH.</li>
+  <li>Any other missing field → <code>DATA MISMATCH</code>. A more specific reason from SF is kept if there is one; otherwise the reason is "Missing required field(s): ...".</li>
+  <li>All fields filled, but SF said <code>DATA MISMATCH</code> (PART) → stays <code>DATA MISMATCH</code>.</li>
+  <li>Otherwise → <code>READY TO LOAD</code>. This is how a provisional <code>PENDING IN SF</code> becomes READY TO LOAD or DATA MISMATCH.</li>
+</ol>
+<p>After the gate, <code>matched[i]["_status"]</code> is updated as well, so the folder the file is moved to always matches the database.</p>
+
+<h3>4.5 Unsupported reasons</h3>
+<table>
+  <thead><tr><th>Reason text (prefix)</th><th>Where raised</th><th>Trigger</th></tr></thead>
+  <tbody>
+    <tr><td>Scanned PDF not allowed - upload the original PDF.</td><td><code>OCREngine.read_pdf</code></td><td>Rasterised page while the template's <code>tbl_Template.AllowScannedPdfs</code> is off ("scan off"). Training mode uses the config key <code>allow_scanned_pdfs_new_vendor</code> instead.</td></tr>
+    <tr><td>Document looks like a handheld photo ...</td><td><code>read_pdf</code></td><td>More than half of the pages look like photos (<code>_looks_like_photo_page</code>).</td></tr>
+    <tr><td>Scan is not clear. Please scan the invoice again and upload it.</td><td><code>read_pdf</code></td><td>More than half of the pages are blurry (<code>_looks_like_blurry_page</code>).</td></tr>
+    <tr><td>Poor PDF - the scan is not clear. Please upload a clearer PDF.</td><td>processor</td><td><code>ScanNotClear</code>: at least <code>_UNCLEAR_LOW_CONFIDENCE_SHARE</code> (6%) of the text boxes have OCR confidence below 0.80 (<code>ocr_engine._scan_not_clear</code>; signature and logo marks are ignored).</td></tr>
+    <tr><td>Poor PDF - not clear: &lt;fields&gt;. Please upload a clearer PDF.</td><td><code>proof.poor_pdf_reason</code></td><td>A scanned bill of a trained format where <code>proof.unproven()</code> could not prove some fields (e.g. Invoice Date, Vendor Code), via <code>JobManager._unproven_fields</code>.</td></tr>
+    <tr><td>Vendor Invoice No. X does not match this vendor's invoice numbers ...</td><td><code>proof.OFF_PATTERN_REASON</code></td><td><code>proof.invoice_no_off_pattern</code> is true, even after <code>join_split_invoice_no</code> tried to repair the number. Applies to original and scanned bills.</td></tr>
+    <tr><td>Incomplete invoice - the Vendor Invoice No., Vendor GST No. and Vendor Address are not in this PDF ...</td><td><code>proof.INCOMPLETE_INVOICE</code></td><td>Scanned file with only a summary page (<code>vendor_part_missing</code>).</td></tr>
+    <tr><td>Vendor code missing</td><td><code>vendor_code.MISSING_REASON</code></td><td>Trained SERVICE / EXPENSES invoice without a NAV vendor code. It keeps its record, so Vendor Code Entry can complete it.</td></tr>
+    <tr><td>Unsupported file type / Could not decode image file</td><td><code>read_pdf</code></td><td>Bad extension or unreadable image.</td></tr>
+  </tbody>
+</table>
+<p>The rule (accuracy over coverage) is never to loosen these checks so that more bills pass. A poor scan is meant to end as Unsupported, and the user uploads a clearer copy. Unsupported files older than 90 days are moved to MANUALLY UPDATED by <code>config_store.expire_stale_files</code>.</p>
+
+<h3>4.6 Folders</h3>
+<p>The working folders sit under <code>config.json</code> <code>folder_path</code> (see <code>config_store</code>):</p>
+<ul>
+  <li><code>INPUT/&lt;entity&gt;/&lt;PART|SERVICE|EXPENSES&gt;/&lt;template&gt;/</code>: uploads waiting to be processed.</li>
+  <li><code>OUTPUT/...</code>: one <code>&lt;file&gt;.json</code> per invoice, mirroring the INPUT tree. The 2nd and later invoices of a file get <code>_2</code>, <code>_3</code>, ... in the name.</li>
+  <li><code>NEW_FORMAT</code>: training source. NEW TEMPLATE files are copied here. <code>TRAINED_FORMAT</code>: archive after training.</li>
+  <li><code>&lt;STATUS&gt;</code>: one folder per status (<code>status_folder</code>, <code>ensure_status_folders</code>). <code>_move_by_status</code> moves each processed PDF into its folder.</li>
+  <li><code>ALL_INVOICES</code>: renamed copies (<code>&lt;Invoice No.&gt;_&lt;Vendor&gt;.pdf</code>) of every POSTED / COMPLETED invoice.</li>
+  <li><code>ORIGINAL_UPLOADS</code> (new in 2.5): a multi-invoice PDF is split by <code>JobManager._split_pdf</code> into one PDF per invoice, named <code>&lt;Invoice No.&gt;&lt;original name&gt;</code> and holding its own pages, duplicate copies and e-Way Bill. The split files go to the status folders. The file as uploaded is moved here by <code>config_store.move_pdf_to_original_uploads</code>. This folder is reserved (<code>_RESERVED_SUBDIRS</code>) and is never searched as a status folder.</li>
+</ul>
+
+<h3>4.7 Reader worker processes</h3>
+<p>PaddleOCR is CPU-bound and not thread-safe, so extraction runs in <em>processes</em>. <code>JobManager._get_pool(workers)</code> builds one shared <code>ProcessPoolExecutor</code> (<code>multiprocessing</code> "spawn" context, initializer <code>extract_worker.init_worker(threads, progress_queue)</code>). The pool is kept alive between runs. <code>app.py</code> calls <code>job_manager.warm_pool</code> at service start so that the first run does not pay the ~30 s load. Points to know:</p>
+<ul>
+  <li>Files are handed out in drawing order (originals first, then scans, then photos; smallest first), but results are consumed in file order, so duplicate detection gives the same answer every time.</li>
+  <li><code>_fair_share(job_id)</code> splits the readers evenly between the runs going now. A run that cannot use its share gives the rest to the others.</li>
+  <li>A new file is started only when <code>_memory_free_for_reader()</code> is true. One file is always allowed, so a run never stalls completely.</li>
+  <li>If a worker dies (<code>BrokenProcessPool</code>), <code>_discard_pool</code> is called and the remaining files are read in-process (<code>extract_here</code>, serialised by <code>_inproc_lock</code>).</li>
+  <li>Fewer than <code>PARALLEL_MIN_FILES</code> (2) files are read in-process, unless a pool is already running.</li>
+  <li><code>_release_idle_pool</code> checks every 60 s and closes the readers after <code>IDLE_RELEASE_SECONDS</code> (600 s) with no run, so their memory goes back to the other apps on the server.</li>
+</ul>
+
+<h3>4.8 Memory budget and Performance Settings</h3>
+<table>
+  <thead><tr><th>Setting</th><th>Where</th><th>Default / limit</th></tr></thead>
+  <tbody>
+    <tr><td><code>parallel_workers</code> (readers)</td><td>config.json</td><td>Blank = one per CPU core, max 8. Then capped by memory (<code>budget // READER_MEMORY_GB</code>) and by <code>MAX_READERS</code> = 5.</td></tr>
+    <tr><td><code>ocr_threads</code> (OCR threads per reader)</td><td>config.json</td><td>Blank = cores ÷ readers. Capped at <code>MAX_OCR_THREADS</code> = 5 (also clamped in <code>init_worker</code> via env <code>PIIPS_OCR_THREADS</code>).</td></tr>
+    <tr><td><code>piips_memory_gb</code> (RAM budget)</td><td>config.json</td><td>Blank = 30% of server RAM (<code>_memory_budget_gb</code>). Minimum one reader (2 GB). <code>perf_tuning.save</code> refuses values above 90% of RAM.</td></tr>
+    <tr><td><code>READER_MEMORY_GB</code></td><td>JobManager constant</td><td>2 GB per reader (measured peak ~1.7 GB on a scan).</td></tr>
+    <tr><td><code>FREE_MEMORY_FLOOR_GB</code></td><td>JobManager constant</td><td>3 GB of free RAM needed before another reader starts.</td></tr>
+    <tr><td><code>IDLE_RELEASE_SECONDS</code></td><td>JobManager constant</td><td>600 s.</td></tr>
+    <tr><td><code>chunk_size</code></td><td>config.json</td><td>60 files of one template per chunk (<code>CHUNK_SIZE</code>).</td></tr>
+  </tbody>
+</table>
+<p>The Performance Settings menu is Super Admin only (<code>SUPER_ADMIN_ONLY_KEYS</code> in menuConfig.js; endpoints check <code>_require_developer</code>). It is backed by <code>perf_tuning.py</code>:</p>
+<ul>
+  <li><code>plan(readers, threads, memory_gb)</code> → <code>/api/performance/plan</code>: the readers and threads that will really run on this server, the peak RAM, and warnings (CPU oversubscription, a budget above 50% of RAM, not enough free memory).</li>
+  <li><code>start_test(...)</code> → <code>/api/performance/test</code>: a timed read of a fixed sample (<code>SAMPLE_SCANNED</code> = 4, <code>SAMPLE_ORIGINAL</code> = 6) in separate readers. The database and the shared pool are not touched.</li>
+  <li><code>save(...)</code> → <code>/api/performance/save</code>: writes the three keys to config.json and logs <code>PERFORMANCE_SETTINGS_SAVED</code>. The settings apply from the next run, with no restart. If no run is going, the pool is rebuilt at once.</li>
+  <li><code>sql_memory()</code> / <code>sql_memory_excel()</code> → <code>/api/performance/sql-memory[/excel]</code> (2.5): memory per SQL Server database and per query. Needs the <code>VIEW SERVER STATE</code> permission.</li>
+</ul>
+<figure data-shot="performance" data-caption="Performance Settings: readers, OCR threads, RAM budget, speed test and SQL Server memory"></figure>
+
+<h3>4.9 Service First calls</h3>
+<p>The base URL is <code>config.json</code> <code>sf_api_url</code> (set on API Configuration). When it is blank, every SF lookup is skipped. Endpoints called (<code>requests.Session</code>, 60 s timeout, chunks of 25 with 8 parallel workers):</p>
+<ul>
+  <li><code>/api/purchase/GetSparePurchaseItem</code>: the reservation rows (one per received unit) for a list of POs (<code>get_spare_purchase_items</code>).</li>
+  <li><code>/api/Purchase/GetHSNDetails</code>: item master data (Nav item No., HSN type, GST %, Nav description) (<code>get_hsn_details</code>).</li>
+  <li><code>/api/Purchase/GetPurchaseLineSpecificationMismatchRecord</code> and <code>/api/Purchase/UpdateInvoiceDescriptionInPurchaseLine</code>: used by Part Description Mapping.</li>
+</ul>
+<p>During a run, every PART invoice of a template chunk is looked up in one batch with <code>fetch_sf_batch</code>, then each invoice is checked with <code>apply_sf_batch</code>. <code>enrich_invoice</code> does the same for one invoice; it is used by manual Buyer Order entry. HSN data is applied even when the reservation lookup fails. A reservation row is linked to a Purchase Line by <code>Nav_Item_No</code>, with one queue slot per unit of quantity. Rows left unmatched are paired by position only to fill <code>Line_No</code>; that pairing never fills [No.]. At the end of every run, <code>database.resync_pending</code> calls SF again for records still at PENDING IN SF and promotes the ones that now pass into the current batch.</p>
+<p>Service First matches descriptions on the exact text, including older misreadings. After any change to how descriptions are read, compare the SF answers before and after the change.</p>
+
+<h3>4.10 Batches and Document No.</h3>
+<ul>
+  <li>Batch rows live in <code>tbl_Purchase_Tracker.BatchName</code>. <code>database.list_batches()</code> (<code>usp_ListBatches</code>) returns the status counts and a derived <code>batch_status</code>: <code>CREATED</code>, <code>DOWNLOADED</code>, <code>IN PROGRESS</code>, <code>LOADED</code>, <code>POSTED</code>, <code>COMPLETED</code> or <code>EXCLUDED</code> (see <code>_batch_status_and_lock</code>). It also returns <code>locked</code>, <code>blocked_by</code> and <code>busy_by</code>.</li>
+  <li><strong>Download</strong> (<code>GET /api/batches/download?batch=&amp;doc_no=&amp;entry_no=</code>) is refused when any of these is true:
+    <ul>
+      <li>the batch is locked and nothing is left at READY TO LOAD;</li>
+      <li>an invoice is at <code>BUYER ORDER NO DOESN'T EXIST</code> or <code>DATA MISMATCH</code>;</li>
+      <li>an earlier batch on the same Document No. format is not yet cleared (<code>blocked_by</code>);</li>
+      <li>another batch on the same format is Downloaded / In Progress (<code>busy_by</code>).</li>
+    </ul>
+    <code>database.fetch_batch</code> (<code>usp_FetchBatch</code>) reads only headers not yet past READY TO LOAD.</li>
+  <li><strong>Document No. format</strong>: the template's <code>PO_Number_Format</code> (set on the Template screen) is the prefix. It is read live from the template at download time and is never stored on the header (the column was dropped). <code>_assign_document_numbers</code> mints <code>f"{po_fmt}{seq:06d}"</code> in header Id order. <code>_next_doc_no_seq</code> continues from the highest number already used under that prefix (ignoring this batch's own headers, so a gap left by an excluded invoice is closed). <code>_find_no_collision</code> checks the numbers before anything is written. The number is written to <code>tbl_Purchase_Header.[No.]</code>, <code>tbl_Purchase_Line.[Document No.]</code> and <code>tbl_Reservation_Entry.[Source ID]</code>. A blank <code>PO_Number_Format</code> stops the download with an error; nothing falls back to the vendor invoice No. Entry No. is minted in the same way by <code>_assign_entry_numbers</code>.</li>
+  <li>User-entered starting numbers go through <code>excel_export.renumber_batch</code>, then <code>precheck_number_collisions</code>, then <code>write_document_numbers</code> / <code>write_entry_numbers</code>. <code>mark_batch_downloaded</code> records who downloaded, and the first numbers used, in <code>tbl_BatchDownload</code> (<code>LastDocNo</code> / <code>LastEntryNo</code>).</li>
+  <li>Batches can be deleted with <code>/api/batches/delete</code> and <code>/api/batches/delete-all</code> (Super Admin, soft delete).</li>
+</ul>
+
+<h3>4.11 Load / Post / Complete lifecycle</h3>
+<pre><code>_LIFECYCLE = {
+    "load":     {"from": ["READY TO LOAD", "REJECTED BY ACCOUNTS"], "to": "LOADED"},
+    "post":     {"from": ["LOADED"],  "to": "POSTED"},
+    "complete": {"from": ["POSTED"],  "to": "COMPLETED"},
+}</code></pre>
+<ul>
+  <li><code>GET /api/lifecycle/invoices?stage=load|post|complete</code> lists the eligible invoices (<code>database.invoices_by_statuses(from, active_only=True)</code>).</li>
+  <li><code>POST /api/lifecycle/advance</code> calls <code>database.advance_status(header_ids, from, to, user_id)</code> and moves each PDF to its new status folder. For POSTED / COMPLETED it also copies the PDF to <code>ALL_INVOICES</code>. On Load, invoices whose [No.] duplicates another invoice's are skipped and returned in <code>duplicate_no</code>. Post needs <code>_require_post_access</code> (Accounts, Admin or Super Admin).</li>
+  <li><code>POST /api/lifecycle/reject</code> moves a LOADED invoice to <code>REJECTED BY ACCOUNTS</code>, with a required remark. The invoice then shows on the Load page again.</li>
+  <li><code>POST /api/invoices/exclude</code> toggles <code>EXCLUDED</code> (<code>database.set_excluded</code>). Excluding clears the invoice's [No.].</li>
+</ul>
+<figure data-shot="load" data-caption="Mark As Loaded"></figure>
+<figure data-shot="post" data-caption="Mark As Posted, with Reject"></figure>
+<figure data-shot="complete" data-caption="Mark As Completed"></figure>
+
+<h3>4.12 Buyer Order (PO) and Vendor Code flows</h3>
+<h4>Buyer Order No. (PART)</h4>
+<ul>
+  <li><code>buyer_order.find_buyer_order_no(text)</code> returns <code>(value, "confident" | "doubtful" | "none")</code> for the SPRPUR form <code>SPRPUR/YYYY/MM/DD-NNNNN</code>. A doubtful value sets <code>buyer_order_doubtful</code>, which leads to <code>BUYER ORDER NO DOESN'T EXIST</code>.</li>
+  <li><code>buyer_order.po_from_filename(filename)</code>: a PO typed at the end of the file name (<code>..._SPRPUR-2026-09-10-86617.pdf</code>) overrides the printed PO. If the typed PO is invalid (a bad or future date), the reason is stored in <code>buyer_order_problem</code>. On re-upload, the processor matches the parked record on Invoice No. + vendor only (<code>po_unresolved</code>) and updates it in place.</li>
+  <li>Manual entry: the Buyer Order Entry menu (<code>buyerorder</code>) uses <code>GET /api/invoices/buyer-order-missing</code> and <code>POST /api/invoices/buyer-order</code>, which calls <code>database.apply_manual_buyer_order(header_id, order_no, user_id)</code>. That function reloads the saved JSON, writes the PO, runs <code>service_api.enrich_invoice</code> again, rebuilds the reservation rows and sets the new status, then the PDF is moved.</li>
+  <li>SERVICE and EXPENSES always have <code>buyer_order_no</code> forced blank.</li>
+</ul>
+<h4>NAV Vendor Code (SERVICE / EXPENSES)</h4>
+<ul>
+  <li>Order of sources:
+    <ol>
+      <li>the last <code>_</code> segment of the file name (<code>vendor_code.vendor_code_from_filename</code>, matching <code>^[A-Z]{2,}[0-9]+$</code>), which is trusted;</li>
+      <li>a hand-written "NAV Vendor Code :" on the page (anchor field "Vendor Code"), corrected against the vendor name by <code>correct_vendor_code</code>.</li>
+    </ol>
+    A doubtful or unproven hand-written code is cleared, giving UNSUPPORTED (see 4.4 A).</li>
+  <li>Manual entry: <code>GET /api/invoices/vendor-code-missing</code> (<code>database.invoices_vendor_code_missing</code>, matched on the blank column) and <code>POST /api/invoices/vendor-code</code> (<code>database.apply_manual_vendor_code</code>, which sets READY TO LOAD with no SF call). The <code>vendorcode</code> menu exists but is hidden (<code>HIDDEN_MENU_KEYS</code>). The usual fix is to upload the file again with the code in its name.</li>
+</ul>
+<figure data-shot="buyerorder" data-caption="Buyer Order Entry"></figure>
+
+<h3>4.13 Excel export, report PDF and mail</h3>
+<ul>
+  <li><code>excel_export.py</code> builds the three-sheet NAV workbook (Purchase Header, Purchase Line, Reservation Entry) from the template <code>excel format/excel.xlsx</code> (column names on <code>HEADER_ROW</code> = 3) and the field mapping in <code>tbl_FieldMapping</code>. Important functions:
+    <ul>
+      <li><code>build_rows_grouped</code>: used at save time;</li>
+      <li><code>missing_required_fields</code> / <code>field_source</code>: the gate in 4.4 C;</li>
+      <li><code>renumber_batch</code>;</li>
+      <li><code>build_workbook_from_sheets</code>.</li>
+    </ul>
+    SERVICE / EXPENSES downloads drop the Reservation Entry sheet. Both batch Excel actions export only READY TO LOAD invoices:
+    <ul>
+      <li><code>/api/batches/download</code> through <code>usp_FetchBatch</code>. It mints numbers and saves <code>&lt;batch&gt;.xlsx</code>.</li>
+      <li><code>/api/batches/export</code> (Super Admin, read-only) through <code>fetch_batch_readonly</code>. It never mints numbers and saves <code>&lt;batch&gt;_export.xlsx</code>.</li>
+    </ul>
+    <code>write_report_rows_workbook</code> serves the Reports Excel export.</li>
+  <li><code>report_pdf.write_report_pdf(columns, rows, out_path, title)</code> uses ReportLab and serves <code>/api/reports/{key}/export/pdf</code>.</li>
+  <li><code>mailer.py</code> uses stdlib <code>smtplib</code> only. <code>send_mail</code> sends the welcome, password-reset, activation and deactivation HTML mails through the SMTP settings on Mail Server Configuration, and raises <code>MailError</code> on failure.</li>
+</ul>
+
+<h3>4.14 Scheduler</h3>
+<ul>
+  <li><code>scheduler.start(job_manager, folders_fn)</code> is called once from app.py. It starts the <code>piips-scheduler</code> daemon thread, which waits 20 s and then calls <code>tick()</code> every <code>CHECK_SECONDS</code> (30 s) while <code>db_connection</code> is set.</li>
+  <li>Schedules are stored in <code>tbl_Schedule</code> (<code>database.list_schedules</code> / <code>mark_schedule_run</code>). Kinds:
+    <ul>
+      <li><code>daily</code>: a list of HH:MM times;</li>
+      <li><code>interval</code>: every N minutes, with a minimum of <code>MIN_INTERVAL_MINUTES</code> = 15, and an optional From–To window.</li>
+    </ul>
+    Both are limited to the chosen weekdays and validated by <code>validate()</code>. A run missed while the service was down is run once when the service is back.</li>
+  <li><code>run_schedule</code> skips the run when the schedule's templates are switched off, or when no files are waiting (<code>_waiting_files</code> leaves out files claimed or finished by other runs). Otherwise it calls <code>job_manager.start(..., started_by=created_by, schedule_id=id)</code>. <code>_finish_results</code> writes the final "Done: n files, batch ..." or "Failed: ..." line.</li>
+  <li>Endpoints:
+    <ul>
+      <li><code>GET/POST /api/schedules</code>;</li>
+      <li><code>/api/schedules/{id}/active</code>;</li>
+      <li><code>/api/schedules/{id}/delete</code>;</li>
+      <li><code>/api/schedules/{id}/run-now</code>.</li>
+    </ul>
+    The menu can be seen by everyone; only Super Admin and Admin can change it. Scheduled runs are shown only to Super Admin and Admin (<code>JobManager.active_jobs(see_scheduled=...)</code>), but the batches they save are visible to all.</li>
+</ul>
+<figure data-shot="scheduler" data-caption="Scheduler"></figure>
+
+<h3>4.15 End-of-run housekeeping</h3>
+<p>The following run under <code>JobManager._save_lock</code>:</p>
+<ul>
+  <li><code>_reset_moved_files</code>: resets the upload-log rows of files that failed outright, so they can be uploaded again (<code>database.reset_input_files</code>).</li>
+  <li><code>_resync_pending</code>: SF re-check for PENDING IN SF records (<code>database.resync_pending</code>).</li>
+  <li><code>_expire_stale_unresolved</code>: <code>database.expire_stale_unresolved</code> moves DATA MISMATCH, EXCLUDED, NEW TEMPLATE and BUYER ORDER NO DOESN'T EXIST records older than 90 days to MANUALLY UPDATED and moves their files. Old UNSUPPORTED files are handled by file age.</li>
+</ul>
+<p>Finally, <code>_release(job)</code> frees the claimed paths. <code>_inflight</code> is cleared once no run is going.</p>

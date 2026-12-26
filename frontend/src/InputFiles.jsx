@@ -1,8 +1,61 @@
 import { useEffect, useRef, useState } from "react";
-import { getInputFiles, uploadInputFiles, getTemplates } from "./api";
-import { DataTable, SearchableSelect } from "./components";
+import { getInputFiles, uploadInputFiles, getTemplates, getStatusFiles } from "./api";
+import { DataTable, SearchableSelect, dashboardTemplateChoice } from "./components";
+
+const RETRY_TABS = [
+  { key: "upload", label: "Upload" },
+  { key: "UNSUPPORTED", label: "Unsupported" },
+  { key: "PENDING IN SF", label: "Pending in SF" },
+  { key: "DELETED", label: "Deleted", superAdminOnly: true },
+];
+
+// File Explorer's Unsupported / Pending in SF / Deleted tabs: a plain
+// listing of whatever is sitting in that status folder (mirrors Training.jsx's
+// New_Format file list). Listing only - no Retry action here.
+function RetryFileList({ status, user }) {
+  const [files, setFiles] = useState([]);
+  const [error, setError] = useState(null);
+  const [loading, setLoading] = useState(false);
+
+  const load = () => {
+    setLoading(true);
+    getStatusFiles(status, user?.user_id)
+      .then((r) => setFiles(r.files || []))
+      .catch((e) => setError(e.message))
+      .finally(() => setLoading(false));
+  };
+
+  useEffect(() => {
+    setError(null); setFiles([]);
+    load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [status]);
+
+  return (
+    <div className="card">
+      <div className="card-title-row">
+        <h3>Files in {status} ({files.length})</h3>
+        <button className="btn btn-subtle btn-sm" onClick={load} disabled={loading}>Refresh</button>
+      </div>
+      {error && <div className="alert alert-danger">{error}</div>}
+      <DataTable
+        rows={files.map((f) => ({ _key: f.name, name: f.name, size: f.size, reason: f.reason || "" }))}
+        searchKeys={["name"]} empty={`No files in ${status}.`}
+        columns={[
+          { key: "name", label: "File" },
+          { key: "size", label: "Size", render: (r) => `${(r.size / 1024).toFixed(1)} KB` },
+          ...(status === "UNSUPPORTED" ? [{ key: "reason", label: "Reason", render: (r) => r.reason || "—" }] : []),
+        ]} />
+    </div>
+  );
+}
 
 export default function InputFiles({ user }) {
+  const isSuperAdmin = ["super admin", "developer"].includes((user?.user_type || "").toLowerCase());
+  const canRunAllTemplates = ["super admin", "developer", "admin"].includes((user?.user_type || "").toLowerCase());
+  const [fromDashboard, setFromDashboard] = useState(false);   // list narrowed to the Dashboard's ticked templates
+  const tabs = RETRY_TABS.filter((t) => !t.superAdminOnly || isSuperAdmin);
+  const [mode, setMode] = useState("upload");
   const [templates, setTemplates] = useState([]);
   const [tpl, setTpl] = useState("");            // selected template key e.g. "PT\\Services_Chennai"
   const [folder, setFolder] = useState("");
@@ -23,7 +76,14 @@ export default function InputFiles({ user }) {
         // Only an active template can receive new uploads - an inactive
         // one still shows on the Template screen (to be reactivated or
         // left alone) but shouldn't be pickable here.
-        setTemplates(Object.keys(all).filter((k) => all[k]?.IsActive !== false));
+        const active = Object.keys(all).filter((k) => all[k]?.IsActive !== false);
+        // Only the templates ticked in the Dashboard's dropdown. Nothing
+        // ticked means "All templates" - Super Admin / Admin only; anyone
+        // else must tick their templates on the Dashboard first.
+        const chosen = dashboardTemplateChoice(user);
+        setTemplates(chosen.length ? active.filter((k) => chosen.includes(k))
+          : canRunAllTemplates ? active : []);
+        setFromDashboard(chosen.length > 0);
       })
       .catch((e) => setError(e.message));
   }, []);
@@ -72,6 +132,19 @@ export default function InputFiles({ user }) {
 
   return (
     <div className="page">
+      <div className="row" style={{ gap: 6, marginBottom: 4 }}>
+        {tabs.map((t) => (
+          <button key={t.key}
+                  className={`btn btn-sm ${mode === t.key ? "btn-primary" : "btn-subtle"}`}
+                  onClick={() => setMode(t.key)}>
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {mode !== "upload" && <RetryFileList status={mode} user={user} />}
+
+      {mode === "upload" && <>
       <div className="card">
         <h3>File explorer</h3>
         <p className="hint">Pick a template, then drop invoice PDFs — they are copied into that template's folder under <code>Input</code>.</p>
@@ -82,9 +155,22 @@ export default function InputFiles({ user }) {
             value={tpl}
             onChange={(v) => { setTpl(v); setError(null); setNotice(null); }}
             options={templates}
+            groupBy={(k) => k.split("\\")[1] || ""}
+            renderGroupHeader={(it) => it}
             placeholder="Type to search a template…"
             emptyLabel="No matching template." />
-          {templates.length === 0 && <div className="hint" style={{ marginTop: 6 }}>No templates yet — create one under the Template menu.</div>}
+          {fromDashboard && templates.length > 0 && (
+            <div className="hint" style={{ marginTop: 6 }}>
+              Showing the {templates.length} template{templates.length === 1 ? "" : "s"} ticked in the Dashboard's template list.
+            </div>
+          )}
+          {templates.length === 0 && (
+            <div className="hint" style={{ marginTop: 6 }}>
+              {fromDashboard || !canRunAllTemplates
+                ? "Tick your templates in the Dashboard's template list first - only those are offered here."
+                : "No templates yet — create one under the Template menu."}
+            </div>
+          )}
         </div>
 
         <div className="row" style={{ alignItems: "center" }}>
@@ -143,6 +229,7 @@ export default function InputFiles({ user }) {
             ]} />
         )}
       </div>
+      </>}
     </div>
   );
 }

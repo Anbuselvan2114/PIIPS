@@ -1,15 +1,565 @@
 # Changelog
 
-Every release from 2.2 onward gets its own dated section below, added at the
-time of the version bump — this file is the one place to check "what changed
-in which version." The app didn't track version numbers incrementally before
-that: `2.1` was the version string set on the very first commit and never
-bumped again until 2.2, so everything from the initial commit through just
-before 2.2 is grouped under **2.1** below as a retrospective summary (by
-theme, not a literal commit-by-commit log) rather than a series of real
-sub-versions.
+This file is the one place to check **which version is where, when it was
+released, what it contains and how it differs from the version before**.
 
-## Unreleased (next version)
+- The tables at the top give every version's dates and times (IST), commits,
+  UAT and live publishes, specifications and differences.
+- Below them, each version has its own detailed section, newest first.
+
+## How versions are tracked
+
+On every release:
+
+1. Bump `version=` in `backend/api/app.py`. This is the number the app shows.
+2. Add a dated section below, with the time, for example
+   `## 2.5 — 2026-12-28 18:30`. Move the in-progress items into it.
+3. Add a row to **Release history**, **Version specifications** and
+   **Differences between versions**.
+4. Tag the release commit in git as `vX.Y` (for example `v2.5`), and push the
+   tag.
+5. When it is published, record the date and time in **Live publish log**.
+   Record the UAT server publish date and time too.
+
+Notes on the data below:
+
+- **Times** are commit and push times taken from git (IST).
+- **UAT column:** this is when the git `uat` branch was updated. The UAT
+  server itself is published by hand, and that time was not always recorded.
+- **Live publishes up to 2026-11-16** are the git `live` branch updates.
+- **The 2026-12-20 go-live** was published by hand (robocopy), not through the
+  `live` branch. Its exact time was not recorded.
+- **Version ranges** are the commits made while that version was current.
+- **2.3.1 is a label given afterwards.** The app still showed `2.3` during
+  that period.
+- **The 2.2 and 2.2.1 detailed sections** were written at the time of each
+  version bump. Some of their items are work done just before the bump.
+- **`format_model.json`** holds the trained invoice formats. It is not in
+  git, so it is copied to UAT and live by hand. Format counts are given only
+  where they were recorded.
+
+## Release history
+
+| Version | Released (IST) | First commit | Last commit | Commits | UAT (git `uat` branch updates) | Live publish | Headline |
+|---|---|---|---|---|---|---|---|
+| **2.5** (in progress) | Not released yet | `ffb4905` 2026-12-21 15:23 | `4b062b4` 2026-12-24 16:57 | 8 | 2026-12-21 15:23 → 2026-12-24 16:57 (6 updates) | **Not live** | Multi-invoice split, GST Unregistered templates, Precision Group logo that follows the theme |
+| **2.4** | 2026-12-08 19:10 (version set to 2.4) | `a9b8d63` 2026-11-24 14:32 | `7392711` 2026-12-18 19:34 | 34 | 2026-11-30 16:53 → 2026-12-16 15:45 (13 updates); the rest reached `uat` with the 2026-12-21 15:23 update | **2026-12-20 go-live**, by hand, code `7392711`, time not recorded | EXPENSES invoice type, proven-values-only scans, Scheduler, Performance Settings |
+| **2.3.1** (label given afterwards; app showed 2.3) | 2026-09-24 18:58 (first commit after 2.3) | `fbe5aee` 2026-09-24 18:58 | `f47ed89` 2026-11-16 17:35 | 66 | 2026-09-24 20:30 → 2026-11-03 16:51 | 2026-09-26 16:02, 2026-10-06 11:16, 2026-10-31 17:20, 2026-11-16 17:36 | Parallel reading, who/when tracking, Invoice Search, Completed Invoices, Reports |
+| **2.3** | 2026-09-24 18:26 | `7297246` 2026-09-24 18:26 | `7297246` (single release commit) | 1 | 2026-09-24 20:30 | 2026-09-26 16:02 (together with early 2.3.1 work) | Server-side sign-in security, reading sweep, two new templates |
+| **2.2.1** | 2026-09-03 19:25 | `77c87a1` 2026-09-03 19:25 | `740fec8` 2026-09-21 17:58 | 22 | 2026-09-08 16:52, 2026-09-11 14:38, 2026-09-11 18:23 | No live update of its own; went live 2026-09-26 16:02 with 2.3 | Viewer role, Screen Access, download block on missing Buyer Order No. |
+| **2.2** | 2026-08-30 10:22 | `b9c71bf` 2026-08-30 10:22 | `9f66553` 2026-09-02 17:52 | 10 | 2026-08-30 10:44 → 14:08 (6 updates) | No live update of its own; went live 2026-09-26 16:02 with 2.3 | Changelog started, Manually Updated status, Part Description Mapping |
+| **2.1** | 2026-08-13 19:48 | `046712f` 2026-08-13 19:48 | `3ffbee1` 2026-08-29 17:11 | 72 | 2026-08-13 19:49 → 2026-08-29 17:12 | 2026-08-14 16:33 (first real code), 9 updates on 2026-08-19, 2026-08-20 17:40 | First release |
+
+## Live publish log
+
+| # | Live publish (IST) | How | Live commit | Code carried up to | Version |
+|---|---|---|---|---|---|
+| 1 | 2026-08-13 19:52 | git `live` branch | `767e883` | Empty placeholder (no application code) | none |
+| 2 | 2026-08-14 16:33 | git `live` branch | `b3166c9` | `fbc3749` | 2.1 (first real code) |
+| 3 | 2026-08-19 01:44, 03:22, 13:59, 15:32, 17:47, 18:02, 18:14, 19:03, 19:15 | git `live` branch (9 merges) | `b806c9d` … `18b9507` | 2.1 fixes of that day | 2.1 |
+| 4 | 2026-08-20 17:40 | git `live` branch | `634e175` | `bde5482` | 2.1 |
+| 5 | 2026-09-26 16:02 | git `live` branch | `c697efa` | `8a10ba8` (2026-09-26 16:00) | 2.2 + 2.2.1 + 2.3 + early 2.3.1 |
+| 6 | 2026-10-06 11:16 | git `live` branch | `30620c0` | `cf8235f` | 2.3.1 |
+| 7 | 2026-10-31 17:20 | git `live` branch | `45fcb1b` | `775f948` | 2.3.1 |
+| 8 | 2026-11-16 17:36 | git `live` branch (last update of the branch) | `5639045` | `4ca35ce` (`f47ed89`, made a minute earlier, was not in it and went live with 2.4) | 2.3.1 |
+| 9 | 2026-12-20 (time not recorded) | **By hand** (robocopy to the live server; `format_model.json` copied by hand) | — (git `live` branch not updated) | `7392711` (Development on 2026-12-18 19:34) | **2.4 (go-live)** |
+| — | — | — | — | 2.5 is on Development, `uat` and `stable` only | 2.5 not live |
+
+## Version specifications
+
+| Version | App shows | Invoice types | Roles | Menus / screens added | Database changes | Trained formats |
+|---|---|---|---|---|---|---|
+| **2.5** | 2.4 (to be bumped to 2.5 at release) | PART, SERVICE, EXPENSES; any type can be a **GST Unregistered** template | Super Admin, Admin, Accounts, User, Viewer | Performance Settings → SQL Server memory panel; "GST Unregistered vendor template" checkbox on Template | `tbl_Template.GstUnregistered`; new `ORIGINAL_UPLOADS` folder under the Folder Path | 124 (2026-12-24, after 6 new formats); 118 on 2026-12-23 |
+| **2.4** | 2.4 | PART, SERVICE, **EXPENSES** (new) | Super Admin, Admin, Accounts, User, Viewer | Scheduler, Performance Settings, File Explorer Unsupported / Pending in SF / Deleted tabs, Edit User | `tbl_Template.AllowScannedPdfs`, `tbl_User.FullName`, tracker `IsDeleted` / `DeletedByID` / `DeletedDatetime`, `tbl_Schedule`, `G/L CODE DOESN'T EXIST` status, `DELETED` status folder, `sql/PIIPS_Live_OneTime_Update.sql` for live | Not recorded at go-live |
+| **2.3.1** | 2.3 | PART, SERVICE | Super Admin, Admin, Accounts, User, Viewer | Invoice Search, Completed Invoices, Reports, login history, configuration History | Who/when tracking columns on tracker, header, lines, `tbl_BatchDownload` (incl. `LastDocNo` / `LastEntryNo`), `tbl_Audit_Event`, `tbl_User` login fields; template Active/Inactive; Reports stored procedures | Not recorded |
+| **2.3** | 2.3 | PART, SERVICE | Super Admin, Admin, Accounts, User, Viewer | — | `auth_secret` in `config.json` (signed sign-in tokens) | 75 |
+| **2.2.1** | 2.2.1 | PART, SERVICE | Super Admin, Admin, Accounts, User, **Viewer** | Screen Access, Template rename | `DisplayOrder` on `tbl_status` | Not recorded |
+| **2.2** | 2.2 | PART, SERVICE (scanned PDFs allowed per type) | Super Admin, Admin, Accounts, User, Viewer | Part Description Mapping (refined) | `MANUALLY UPDATED` status | Not recorded |
+| **2.1** | 2.1 | PART, SERVICE | Super Admin, Admin, Accounts, User | Dashboard, File Explorer, Templates, Training, Load / Post / Complete, Users, Announcements, Mail Server, Database Configuration | Base schema | Not recorded |
+
+## Differences between versions
+
+### 2.5 vs 2.4 (in progress)
+
+- A PDF holding several invoices is split into **one PDF per invoice**.
+  - Each invoice is checked on its own.
+  - The original file is kept in `ORIGINAL_UPLOADS`.
+- **GST Unregistered templates** are added, stored under
+  `<Entity>\<Type>\UnRegistered\<Name>`. Freelancer and unregistered bills
+  are now read correctly.
+- **Batch downloads:**
+  - The rules apply per Document No. format, so the PART, SERVICE and
+    EXPENSES teams can download side by side.
+  - The Document No. format comes from the invoice's own upload template.
+- **SQL Server memory panel** in Performance Settings.
+- A "Network issue" message replaces the web server's "Bad Gateway" page.
+- **Precision Group logo:** the PIIPS logo is now the Precision Group gem,
+  in silver, tinted by the selected theme. The login page and its text boxes
+  follow the theme as well.
+- Green-to-blue progress colours.
+- **Freelancer bills:** dates printed as "DT: 15 Oct. .26" are read, and a
+  "Rate" such as "1/1000" or "2000/3" gives the correct Qty × Rate.
+
+### 2.4 vs 2.3.1
+
+- New **EXPENSES** invoice type:
+  - each line gets the hand-written G/L code;
+  - new `G/L CODE DOESN'T EXIST` status;
+  - telecom and utility statements are read.
+- **Scanned bills use only proven values.** Anything doubtful goes to
+  Unsupported "Poor PDF" with the field names.
+- **Allow scanned PDFs** moved from a Configuration switch per invoice type to
+  a setting on each template.
+- New **Scheduler** for timed runs, and **Performance Settings** for readers,
+  threads and memory.
+- **Batches:**
+  - Super Admin can delete batches (soft delete into a `DELETED` folder);
+  - Unsupported, Pending in SF and Deleted files can be retried;
+  - each template gets its own batches;
+  - several users can run side by side.
+- **Vendor Invoice No. patterns** are learned per vendor. The PO No. and the
+  vendor code can be typed into the file name.
+- **Folders:** the project was re-arranged by purpose (`backend/api`,
+  `reading`, `db`, `services`).
+- **Dashboard:** redesigned, with a Reason column and its own colour for every
+  status.
+
+### 2.3.1 vs 2.3
+
+- **Faster runs:** several files are read in parallel, with one combined
+  progress bar.
+- **Who did what, and when** is stored for files, batches, headers, lines,
+  users and configuration (not shown on screen).
+- **New menus:** Invoice Search, Completed Invoices and Reports (Batch timing,
+  Stage-wise SLA).
+- **Templates** are Active or Inactive instead of deleted. A template that
+  has batches cannot be renamed.
+- **SERVICE lines:**
+  - use the "Service" GST group;
+  - the Purchase Line No. is a template field;
+  - the vendor code is read from the file name.
+- **Part Description Mapping:**
+  - Recheck All;
+  - a Data Mismatch invoice blocks its batch's download;
+  - Data Mismatch can no longer be reprocessed by re-uploading.
+- **Reading:**
+  - E-way Bill pages are kept with their invoice;
+  - fields on a multi-page invoice are agreed across its pages;
+  - Invoice No. and names are read again zoomed in;
+  - broken-font PDFs are detected.
+- **Batches:** a batch with an Unsupported invoice no longer stays "In
+  Progress".
+
+### 2.3 vs 2.2.1
+
+- **Sign-in is checked on the server:**
+  - a signed token valid for 12 hours;
+  - each screen's actions are checked against the user's access;
+  - sign-in attempts are limited.
+- The extraction sweep fixed reading across the sample set.
+- Two new templates (formats 74 and 75), 75 formats in all.
+- About 700 lines of unused reading code removed.
+
+### 2.2.1 vs 2.2
+
+- New read-only **Viewer** role.
+- **Screen Access:** Super Admin chooses which menus each role sees.
+- A batch's download is blocked while an invoice has no Buyer Order No.
+- Template rename, and type-to-search in File Explorer's Template list.
+- **Security fixes:** CORS, and server-side checks on the Training screen.
+- `DisplayOrder` on `tbl_status`.
+
+### 2.2 vs 2.1
+
+- This changelog was started.
+- New **MANUALLY UPDATED** status, with stale invoices expiring automatically.
+- **Part Description Mapping** refined. Descriptions that already match are
+  left out.
+- **Scanned / photocopied PDF support** for PART and Service.
+- Item-table detection and reading fixes. The fallback payment terms are 30
+  days.
+
+### 2.1
+
+- First release: PDF reading and OCR, GST rules, the Service First check,
+  Business Central Excel export, the Load / Post / Complete lifecycle, users
+  and roles. See the 2.1 section.
+
+---
+
+## 2.5 — in progress (not yet released or live)
+
+Commits `ffb4905` (2026-12-21 15:23) to `4b062b4` (2026-12-24 16:57). These are
+on Development, `uat` and `stable`; `live` is not updated. The app still shows
+2.4.
+
+### Multi-invoice PDFs are split per invoice (2026-12-23 20:00, `05103fb`)
+
+- A PDF holding several invoices is split into one PDF per invoice, named
+  `<InvoiceNo><OriginalName>.pdf`.
+- **Each invoice is checked on its own:** scan quality, unproven fields and
+  the invoice No. pattern. One invoice can be READY TO LOAD while another
+  goes to Unsupported.
+- **Pages:** duplicate-copy pages and e-Way Bill pages go into their
+  invoice's PDF. An invoice printed twice is kept once.
+- **EXPENSES:** a single G/L code written anywhere in the PDF applies to every
+  invoice in it that has no code of its own.
+- **Files:** the original upload is kept in the new `ORIGINAL_UPLOADS` folder.
+  Single-invoice PDFs follow the same path as before.
+- The progress label shows the page being read, for example "file 780:
+  page 2 of 22".
+
+### GST Unregistered templates and freelancer bills (2026-12-24 14:50, `b7a770c`)
+
+- **Template:** new "GST Unregistered vendor template" checkbox
+  (`tbl_Template.GstUnregistered`).
+  - These templates live under `<Entity>\<Type>\UnRegistered\<Name>`.
+  - Registered template paths are unchanged.
+- **Freelancer bills (no seller GSTIN):**
+  - dates written as "Dt : 22.10.26" are read;
+  - payee rows (Beneficiary, PAN, Aadhar, bank account, IFSC) are no longer
+    read as item lines;
+  - wrapped rows are joined to their billed row;
+  - the letterhead name and address are taken from the lines above "To,";
+  - CASE ID bills read Qty and Amount from their columns, only when
+    Rate × Qty = Amount.
+- **Other reading fixes:**
+  - a "Pin Code" line is never read as a G/L code;
+  - a logo word is dropped from the seller name and address;
+  - a 99xxxx SAC left in a description becomes the HSN.
+- Ameerpet (Telangana) and Kurnool (Andhra Pradesh) were added to the city
+  list, as approved by the user.
+- **Trained formats:** 6 new formats were trained (local `format_model.json`:
+  118 → 124 formats). Copy the file by hand when publishing.
+
+### RKS INFOTECH and reading fixes (2026-12-23 20:00, `05103fb`)
+
+- A glued title ("BILLOF SUPPLY") is never read as the vendor name.
+- The scan-quality check leaves out signature and logo marks. The 6% limit is
+  unchanged.
+- A seller PIN glued to the next word ("281121Uttar") is read.
+- A unit word in the Quantity, Rate or Amount cell ("1 set") no longer leaks
+  into the description.
+
+### Batch downloads (2026-12-21 15:23 `ffb4905`, 2026-12-22 16:43 `1d45480`)
+
+- Only one batch per Document No. format (the template's PO Number Format)
+  can be Downloaded or In Progress at a time. Creation-order blocking applies
+  only between batches with the same format, so the PART, SERVICE and
+  EXPENSES teams can download side by side.
+- The Document No. format comes from the invoice's own upload template (the
+  tracker's `TemplateKey`), not from an upload-log row matched by file name.
+- `docs/Publish_Live_Commands.txt` added.
+
+### Screens
+
+- **Performance Settings → SQL Server memory panel** (2026-12-23 20:00,
+  `43581b4`), for Super Admin, read only. It shows:
+  - server memory;
+  - databases by RAM;
+  - queries running now;
+  - cached queries, with their memory grants;
+  - a Copy button and an Excel download.
+- "Network issue: could not connect to the PIIPS server" replaces the web
+  server's "Bad Gateway" page (2026-12-23 20:26, `e8fc7ed`).
+- Run progress colours go green to blue (2026-12-24 16:44, `9a92844`).
+- **New logo** (2026-12-24 16:57, `4b062b4`): a document-shaped "P" with a
+  green tick, on a teal-to-blue badge. The old logo is kept in
+  `assets/logo/old_logo_2026-12-24/`. Replaced the same evening (see below).
+
+### Precision Group logo and themes (2026-12-24 evening, not yet committed)
+
+- **Logo:** the PIIPS logo is now the **Precision Group gem**.
+  - It was taken from the company's header logo (without the text) and
+    redrawn as sharp vector shapes.
+  - The company file is kept in `assets/logo/precision/`.
+- **The logo follows the theme.** Inside the app (sidebar, login, change
+  password) the gem is silver, tinted by the selected theme:
+  - Standard: silver-teal;
+  - Light: graphite;
+  - Dark: silver-cyan;
+  - Ocean Blue: silver-blue.
+- **Fixed icons:** the browser-tab, installed-app and phone icons can't change
+  with the theme, so they show the silver gem on a navy badge. The offline
+  cache name went to v4 so installed apps pick up the new icons.
+- **Earlier logos are kept:**
+  - the purple "P" in `assets/logo/old_logo_2026-12-24/`;
+  - the blue "P" in `assets/logo/old_logo_2026-12-24_blue_P/`.
+- **The login page follows the theme:**
+  - its background uses the theme's colours;
+  - the saved theme is applied before the page draws.
+- **Login text boxes:**
+  - Standard, Light and Dark use a soft slate or grey box, and Ocean Blue a
+    pale ocean-blue box;
+  - each has a thin border in the theme's colour;
+  - the browser's own autofill colour is replaced by the theme's.
+- **Focus glow:** the outline around the box being typed in uses each
+  theme's own colour on every screen (it was fixed teal).
+- **Light theme:** the "PIIPS" name in the sidebar was white text on a white
+  sidebar, so it was invisible. It is now dark.
+- "Invoice Processing Suite" is shown semi-bold under the name, both in the
+  sidebar and on the login page.
+
+### Freelancer bills: date, case IDs and rate (2026-12-24 evening, not yet committed)
+
+Found on "707 fre _ SUNVEN045.pdf" and "708 _ SUNVEN045.pdf". Both went to
+Unsupported as "Poor PDF - not clear: Invoice Date", although the scan was
+clear.
+
+- **Date:** a "DT" date with dots or spaces before the year
+  ("DT: 15 Oct. .26", "DT: 26 Oct .26") is read. Before, the date came out
+  blank.
+- **Case IDs:** a "1" or "0" read for "I" or "O" at the start of a case ID
+  ("1NS/2026/10/07-889249") is restored. This is done only when it then
+  matches the prefix of the bill's other case IDs.
+- **Rate:** a CASE ID bill's Rate is printed as "1/1000", "8/1000" or
+  "2000/3". The side of the "/" that times the printed Qty gives the printed
+  Amount is used as the rate, so the line reads 13 × 1000 rather than
+  1 × 13000. If no side multiplies out, nothing is filled in.
+- **Checked on all 61 freelancer and case-ID bills on the PC:** 53 are
+  unchanged. 8 changed, and all are corrections:
+  - 707 and 708: date, all case IDs, Qty × Rate;
+  - Jagadish Chandra 421: 3 × 2000, where it was read as 1 × 6000.
+
+## 2.4 — 2026-12-08 19:10 (live 2026-12-20)
+
+Commits `a9b8d63` (2026-11-24 14:32) to `7392711` (2026-12-18 19:34). The
+version was set to 2.4 in `a923258` on 2026-12-08 19:10. The work from
+2026-11-24 to 2026-12-05 ran under the 2.3 number but was built for 2.4.
+Published to live by hand at the 2026-12-20 go-live.
+
+### New invoice type: EXPENSES (2026-11-30 16:52, `b3fec6d`)
+
+- EXPENSES is split off from SERVICE. Like SERVICE, it has no Service First
+  check and no Buyer's Order No.
+- **G/L code:** each Purchase Line "No." is the hand-written G/L code.
+  - One code applies to every item.
+  - A code count equal to the item count applies line by line.
+  - Any other count parks the invoice at the new **G/L CODE DOESN'T EXIST**
+    status.
+- Telecom and utility statements are read (2026-12-04, `0fbc73b`): only the
+  real tax-invoice page drives the header, and GST is 0% on electricity
+  bills.
+
+### Scanned bills: summary
+
+(2026-12-16 to 2026-12-18: `4987664`, `4bd9cdc`, `5171b2e`)
+
+- The detailed rules are in the last three sections of 2.4.
+- **Allow scanned PDFs** is now set on each template, by Super Admin
+  (2026-12-08, `a923258`).
+  - Defaults: off for PART and SERVICE, on for EXPENSES.
+  - The Configuration switch now covers only untrained vendors.
+- **Unclear scans** go to UNSUPPORTED with the reason shown
+  (2026-12-16, `1e8f9cd`).
+- **Missing vendor code:** a trained SERVICE or EXPENSES bill with no vendor
+  code goes to Unsupported "Vendor code missing" (`b3a59fc`).
+
+### Header field accuracy (2026-12-17 14:19, `4bd9cdc`; 2026-12-18 11:52, `91737ff`)
+
+- **File names:** the PO No. can be typed into the file name
+  (`_SPRPUR-YYYY-MM-DD-NNNNN`). Bills at BUYER ORDER NO DOESN'T EXIST can be
+  re-uploaded and update the same record.
+- **Vendor Invoice No.:**
+  - patterns are learned per vendor at training;
+  - an invoice No. off the pattern goes to Unsupported.
+- **PIN code** is read as printed, with a warning when it is not 6 digits.
+- **G/L Code** is digits only, 6–40 long.
+- **Dates printed month first** ("December 8, 2026") are read.
+- **GST No.:** a look-alike character is corrected only when the printed
+  number is invalid and the corrected one passes the check digit.
+
+### Service First (2026-12-16 12:57, `1e8f9cd`)
+
+- No item number is copied on HSN and price alone.
+- The billed quantity is checked against the received quantity.
+- Exchanged part mappings go to DATA MISMATCH, with the exact reason.
+
+### Reading fixes (2026-11-24 to 2026-12-11)
+
+- **Garbled fields:**
+  - pages where only the variable fields are garbled get a full-page OCR;
+  - right-aligned letterheads are read (`a9b8d63`).
+- **Item lines:**
+  - an "Amount Payable" footer is no longer read as a second item
+    (`d54cdfe`);
+  - Warranty and Discount column text no longer bleeds into the description
+    (`1dd050f`);
+  - rental-invoice boilerplate, row index / pipe and Unit Rate column bleed
+    are stripped (`e31fbdf`, `9abceef`).
+- **Names and addresses:** Seller and Buyer name fixes (`0d4a637`,
+  `e244f98`).
+- **Amount in words and GST** gaps fixed (`e244f98`).
+
+### Processing and statuses
+
+- **Super Admin batch delete** (2026-12-08 19:23, `3db7e00`):
+  - a soft delete: tracker `IsDeleted`, and the PDFs move to a `DELETED`
+    folder;
+  - kept off on the live site at first.
+- **Retry:** File Explorer gets Unsupported, Pending in SF and Deleted tabs
+  with Retry (2026-12-10, `5a9d966`).
+- **Document No.** must come from the template's PO Number Format. Otherwise
+  the download stops with an error (2026-12-09, `c119645`).
+- **Templates** can set a fixed Purchase Line Description, and the real text
+  goes to Narration (2026-12-09, `5d4fbd3`). A static Pay-to / Buy-from /
+  Ship-to Address now takes effect.
+- **SERVICE / EXPENSES** invoices with missing required fields go to NEW
+  TEMPLATE (2026-12-11, `80ed421`).
+- **Service First** data is fetched in parallel chunks, so large runs finish
+  faster (`e244f98`).
+- **Both batch Excel buttons** export READY TO LOAD only. Texts are kept
+  within Navision's field lengths (`1e8f9cd`).
+- **Per-template batches** and side-by-side runs by several users (`4bd9cdc`).
+
+### Screens and menus
+
+- **Scheduler** (2026-12-18, `5171b2e`, `bf95af5`): runs at set times of day
+  or every N minutes.
+  - Everyone sees it read only; Super Admin and Admin can change it.
+  - A scheduled run fills the Scheduler button like a progress bar.
+- **Performance Settings** (2026-12-18 19:08, `d987fea`): readers, OCR threads
+  and a RAM budget, a speed test, and at most 5 readers × 5 threads.
+- **Dashboard:**
+  - redesigned, with a Reason column and a "why in Data Mismatch" box;
+  - every status has its own colour;
+  - run elapsed time, and percentages to 2 decimals;
+  - shows which files another run already took.
+- **"All templates"** is offered to Super Admin and Admin only. File Explorer
+  follows the Dashboard choice (`080389e`).
+- **Users:** optional Full Name, Edit User screen and Employee Name column.
+- The Template list and the template picker are grouped by invoice type.
+
+### Deployment and folders
+
+- **Folders** re-arranged by purpose (2026-12-18 12:03, `64945b4`):
+  `backend/api`, `backend/reading`, `backend/db`, `backend/services`, plus
+  `sql/`, `docs/` and `assets/logo/`. The service command is unchanged
+  (`uvicorn main:app`).
+- `sql/PIIPS_Live_OneTime_Update.sql`: a one-time database update for live
+  (`1e8f9cd`, `4987664`).
+
+### Scanned bills: a value is used only when it is proven
+
+- Every line of a scan is read twice. Where the two readings differ in a value
+  the invoice needs, the file goes to Unsupported with the reason "Poor PDF -
+  not clear: <fields>. Please upload a clearer PDF." and nothing is saved.
+  A GSTIN is proven by its check digit, page totals by the printed total.
+- A vendor's earlier invoices can only reject a value (a name or PIN that is
+  nearly, but not exactly, the known one). No value is ever copied from them.
+- Handwriting is ignored, except the G/L code and the NAV vendor code. Our own
+  filing number ("PTEXPINV-2627-00733") is never used as an invoice number, and
+  a handwritten purchase order number is not read.
+- An unclear handwritten vendor code goes to Unsupported ("Poor PDF - not
+  clear: Vendor Code") instead of New Template. The code in the file name is
+  still used first.
+- Look-alike characters settled by the printed shape or the word: "O" read as
+  "0" in a code, "LAPT0P", "MALLIGA!", "Ij 706" -> "lj 706". Lost spaces are
+  put back ("M200Printer" -> "M200 Printer"); an HSN printed against a table
+  line ("|998713") is read.
+- The next caption no longer sticks to the invoice number ("445 GR/RR No").
+
+### Freight line Type on SERVICE and EXPENSES
+
+- The freight/courier line takes its Type from the template ("G/L Account"),
+  like every other line of these invoices. PART keeps "Charge (Item)".
+
+### Scanned bills: letterhead, invoice number and city fixes
+
+- Small letterhead print that a full-page scan skips (GSTIN, an address line,
+  the city line) is read a second time, enlarged; only a clear reading is kept.
+- An invoice number printed over two lines next to its date is joined
+  (Zaco "ZCPLC2627JU-" + "L030" -> "ZCPLC2627JUL030").
+- A capital "I" read as "1" inside a code is corrected from its printed shape.
+- A PIN outside the seller's own GST state is read again.
+- The City columns never carry a PIN code; it stays in the Post Code column.
+- A trained format saved without a GSTIN still matches by vendor name.
+- A trained SERVICE/EXPENSES bill with no vendor code goes to Unsupported with
+  the reason "Vendor code missing".
+
+## 2.3.1 — 2026-09-24 18:58 to 2026-11-16 17:35 (label given afterwards; the app showed 2.3)
+
+Commits `fbe5aee` (2026-09-24 18:58) to `f47ed89` (2026-11-16 17:35), 66 commits.
+Went live through the git `live` branch in four updates: 2026-09-26 16:02,
+2026-10-06 11:16, 2026-10-31 17:20 and 2026-11-16 17:36.
+
+The 2.3.1 number is given afterwards to group this work. During this period the
+app still showed `2.3`. The items from 2026-10-02 onward were not written up at
+the time. They are summarised first below, from the commit records; the
+sections after them were written at the time.
+
+### Reading fixes (2026-10-02 to 2026-11-16)
+
+- **Multi-page invoices** (2026-10-02, `88c5043`):
+  - item line numbers run in order across the whole invoice;
+  - a page printing "ORIGINAL FOR RECIPIENT" is no longer skipped as a
+    duplicate copy;
+  - a tax-rate breakdown table is no longer read as item rows.
+- **E-way Bill pages** are kept with the invoice before them instead of
+  becoming a second, empty invoice (2026-10-05, `14ad080`).
+- **Six item-line bugs** fixed (2026-10-09, `f7ff8bf`):
+  - quantities and totals leaking into descriptions;
+  - lines split in two by mistake;
+  - blank dates from "3-0ct-26";
+  - delivery charges typed as goods.
+- **Invoice numbers** (2026-10-21, `015d39e`, `3761429`, `a2486fc`):
+  - comparisons tolerate 8/B, 1/l, 2/Z and 6/G misreads;
+  - unclear text boxes are read again closer up;
+  - fields on a multi-page invoice are agreed across its pages;
+  - single-page invoices re-read Invoice No. and names zoomed in.
+- **Broken-font PDFs** (a text layer that decodes to gibberish) are detected
+  and OCR'd. Training always registers or merges a format (2026-10-30,
+  `3883401`).
+- **Descriptions** keep "1 Years Warranty" and part numbers like
+  "# 516810-002" (2026-10-30, `013e751`).
+- **Dates and charges** (2026-10-31, `775f948`):
+  - dates written with en or em dashes are read;
+  - Round Off lines stay at 0% GST;
+  - a logo word next to the company name no longer cuts the name short.
+- **Buyer's Order No.** no longer takes digits from a date glued onto it
+  (2026-11-03, `4ca35ce`).
+- **Letterheads and names** (2026-11-16, `f47ed89`):
+  - devotional phrases above a letterhead ("Jai Mata Di") are not taken as
+    the company name;
+  - a letterhead pasted in as a picture is OCR'd on its own.
+
+### Processing and statuses (2026-10-03 to 2026-11-16)
+
+- **SERVICE:** a missing NAV vendor code goes to DATA MISMATCH instead of its
+  own status (2026-10-03, `3582c2e`).
+- **Vendor Code** is required for every invoice type (2026-10-06, `cf8235f`).
+- **Service First re-sync:** after a Buyer Order No. or a Part Description is
+  updated, every field that comes from Service First or the template is
+  synced again.
+- **SERVICE vendor code from the file name:** it is read from the last
+  `_segment` of the PDF's file name, then from the page if that is missing.
+  SERVICE only (2026-10-30, `f583b58`, `013e751`).
+- **Pending in SF** invoices are no longer reprocessed on re-upload; a
+  re-upload becomes a new invoice. Include/Exclude added for them
+  (2026-11-03, `fc2d1cc`).
+- **Unsupported in a batch:** a batch with an Unsupported invoice settles at
+  its real status instead of staying In Progress (2026-11-16, `f47ed89`).
+
+### Screens and menus (2026-10-02 to 2026-10-31)
+
+- **Dashboard** (2026-10-02, `323b260`, `10a7dd3`):
+  - the last Document No. / Entry No. is filled in after a refresh;
+  - Super Admin sees the batch download history.
+- **Completed Invoices** count and list match the menu exactly. Archived files
+  with no database row are shown only if they really reached COMPLETED
+  (2026-10-03, `32d6caa`, `8ea72cf`).
+- **New Reports menu:**
+  - Batch Loaded/Posted Timing and Invoice Stage-wise SLA reports, with
+    Excel and PDF export (2026-10-08, `43f7f20`);
+  - Viewer can see Reports, Completed Invoices and Vendor Code Entry read
+    only (`fc8951c`).
+- **Mark as New Template / Revert** (Super Admin), for invoices stuck because
+  of a bad layout (`43f7f20`).
+- **Menu reorganisation:**
+  - Access Control split out;
+  - Mail Server Setting renamed to Mail Server Configuration.
+- **Batches table:** rows-per-page selector (2026-10-30, `013e751`). The
+  500-row limit on completed invoices was removed (2026-10-31, `96a576e`).
 
 ### Batch status: Rejected By Accounts no longer shows as a stuck "In Progress"
 
@@ -465,7 +1015,7 @@ join to `tbl_User`).
   out now cancels the session on the server; a session with no activity for 30
   minutes is closed with its last-seen time as the logout time.
 
-## 2.3 — 2026-09-24
+## 2.3 — 2026-09-24 18:26
 
 ### Security hardening for production
 
@@ -543,7 +1093,7 @@ join to `tbl_User`).
 - Fields popup: Purchase Header / Purchase Line / Reservation Entry tabs
   (Reservation hidden for SERVICE); Address 2 shown as optional.
 
-## 2.2.1 — 2026-09-05
+## 2.2.1 — 2026-09-03 19:25 (version set; this section written up 2026-09-05)
 
 ### Read-only Viewer role
 
@@ -767,7 +1317,7 @@ unintended regressions:
   one landed exactly where `STATUS_VALUES` placed it, including the
   previously-pinned Initiated/Unsupported.
 
-## 2.2 — 2026-08-30
+## 2.2 — 2026-08-30 10:22
 
 ### New "MANUALLY UPDATED" status — stale-invoice auto-expiry
 
@@ -1125,7 +1675,7 @@ unintended regressions:
   stays an open gap for small/unregistered vendors rather than a risky
   guess.
 
-## 2.1 — Initial release (retrospective summary)
+## 2.1 — 2026-08-13 19:48, initial release (retrospective summary)
 
 Everything below shipped under the `2.1` version string, from the project's
 first commit up through the point 2.2 branched off. Grouped by theme for

@@ -11,6 +11,11 @@
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <script>
+      // Apply the saved theme before anything draws, so the login page (and
+      // its logo) opens in the user's theme with no flash of the default one.
+      try { document.documentElement.setAttribute("data-theme", localStorage.getItem("piips_theme") || "standard"); } catch (e) {}
+    </script>
   </head>
   <body>
     <div id="root"></div>

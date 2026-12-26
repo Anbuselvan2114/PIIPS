@@ -1,0 +1,100 @@
+<h2>User Management</h2>
+<p>This screen is used to create PIIPS accounts, change a person's name, email or role, reset passwords, and switch accounts off or on.</p>
+<p><b>Who can use it:</b> Admin and Super Admin. What an Admin may change is limited (see "What Admin and Super Admin can do" below).</p>
+
+<h3>What this screen shows</h3>
+<p>The screen has two parts: <b>Add user</b> at the top, and the <b>Users</b> list below it with the number of accounts in brackets.</p>
+<figure data-shot="users" data-caption="The User Management screen"></figure>
+
+<h3>Add a user</h3>
+<ol>
+  <li>In <b>Employee Code</b>, type the person's Employee Code. This is the user name they sign in with. It cannot be changed later.</li>
+  <li>In <b>Employee Name</b>, type their full name. This is optional but makes the list easier to read.</li>
+  <li>Choose the <b>User Type</b> (the role): User, Accounts, Admin, Super Admin or Viewer.</li>
+  <li>In <b>Email</b>, type their official email address.</li>
+  <li>Click <b>Create user</b>. The button stays greyed out until the Employee Code and Email are filled in.</li>
+</ol>
+<p>The message <i>User "..." created. Their initial password is their Employee Code - they must change it at first login.</i> appears. PIIPS sends the person a welcome email "Your PIIPS account is ready" with their user name, role and a <b>Sign in to PIIPS</b> link. The first time they sign in, they must choose their own password (see "First sign-in: set your own password" in the chapter "Signing in and finding your way around").</p>
+<figure data-shot="email_welcome" data-caption="The welcome email sent to a new user"></figure>
+
+<h3>Add a Viewer account</h3>
+<p>A Viewer account is read only, so it is set up a little differently.</p>
+<ol>
+  <li>Choose <b>Viewer</b> as the <b>User Type</b>. The Email box is replaced by a <b>Password</b> box.</li>
+  <li>Type the Employee Code, the Employee Name (optional) and a password of your choice.</li>
+  <li>Click <b>Create user</b>. The message <i>User "..." created with the password you set.</i> appears.</li>
+</ol>
+<p>No email is needed and no email is sent. Give the password to the person yourself, in a safe way.</p>
+
+<h3>The Users list</h3>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>Search</td><td>Finds users by code, name, type, email, status or created date.</td></tr>
+  <tr><td>Employee Code</td><td>The user name used to sign in.</td></tr>
+  <tr><td>Employee Name</td><td>The person's full name, or "—" if none was given.</td></tr>
+  <tr><td>Email</td><td>The registered email address. Password emails go here, and it is needed for Forgot password.</td></tr>
+  <tr><td>Password</td><td>Passwords are never shown. This column only tells you the state: <b>(initial - change pending)</b> means the person has not signed in yet and their password is still their Employee Code; <b>set by admin (change pending)</b> means an Admin set a password and the person must change it at next sign-in; <b>set by the user</b> means the person chose their own password.</td></tr>
+  <tr><td>Type</td><td>The person's role. Where you are allowed to change it, this is a list; pick a new role and click the <b>Save</b> button that appears next to it.</td></tr>
+  <tr><td>Status</td><td><b>Active</b> or <b>Inactive</b>. Inactive people cannot sign in.</td></tr>
+  <tr><td>Created</td><td>When the account was created.</td></tr>
+  <tr><td>Inactivate / Give access</td><td>Switches the account off, or back on.</td></tr>
+  <tr><td>Edit</td><td>Opens the Edit user window.</td></tr>
+  <tr><td>Reset password</td><td>Sets the password back to the person's Employee Code. They must change it at next sign-in.</td></tr>
+  <tr><td>History</td><td>Shows the person's sign-in and sign-out times (Super Admin only).</td></tr>
+</table>
+
+<h3>Edit a user</h3>
+<ol>
+  <li>Click <b>Edit</b> on the person's row. The <b>Edit user</b> window opens.</li>
+  <li>The <b>Employee Code</b> is shown but cannot be changed, because it is the sign-in name.</li>
+  <li>Change the <b>Employee Name</b>, the <b>Email</b> or the <b>User Type</b> as needed. Email is required for every type except Viewer.</li>
+  <li>To give the person a new password, type it in <b>New Password</b>. Leave it blank to keep the current password.</li>
+  <li>Click <b>Save changes</b>. The message <i>"..." updated.</i> appears (with "The password was changed." if you set one).</li>
+</ol>
+<p>When you set a new password, PIIPS emails it to the person ("Your PIIPS password was reset"), and they must choose their own password at next sign-in.</p>
+<figure data-shot="users__edit" data-caption="The Edit user window"></figure>
+
+<h3>Reset a password</h3>
+<ol>
+  <li>Click <b>Reset password</b> on the person's row.</li>
+  <li>Confirm with <b>Reset password</b>.</li>
+  <li>The message says the password is now their Employee Code and they must change it at next login. PIIPS also emails the person.</li>
+</ol>
+<p>Tell the person to sign in with their Employee Code as the password and then set their own password. People can also reset their own password with <b>Forgot password?</b> on the sign-in page, if their email address is correct here.</p>
+<figure data-shot="email_password_reset" data-caption="The password reset email"></figure>
+
+<h3>Switch an account off or on</h3>
+<ol>
+  <li>Click <b>Inactivate</b> on the person's row to stop them signing in, or <b>Give access</b> to let an inactive person sign in again.</li>
+  <li>Confirm in the question box.</li>
+  <li>The Status changes. PIIPS emails the person that their account status changed (Viewer accounts get no email).</li>
+</ol>
+<p>Accounts are never deleted, so their history stays. You cannot inactivate your own account. The built-in Sadmin super admin account can never be inactivated, so there is always one account that can sign in.</p>
+
+<h3>Login history</h3>
+<div class="role-note" data-roles="superadmin"><p>Click <b>History</b> on a person's row. A window titled <b>Login History — </b> and their name opens, listing each sign-in and sign-out with its date and time. If the person has never signed in you see "No login/logout history recorded for this user yet."</p>
+<figure data-shot="users__history" data-caption="A user's Login History window"></figure></div>
+<div class="role-note" data-roles="admin"><p>The login history of each user can be seen by a Super Admin only.</p></div>
+
+<h3>What Admin and Super Admin can do</h3>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>Super Admin</td><td>Can edit, change the role of and reset the password of anyone, including themselves. Can give any role. A new password set by a Super Admin can be any text of 1 to 128 characters. The person must still change it at next sign-in, except for a Viewer account.</td></tr>
+  <tr><td>Admin</td><td>Can edit, change the role of and reset the password of User, Accounts and Viewer accounts only, never their own account, another Admin or a Super Admin. Can only give the User or Accounts role. A new password set by an Admin must follow the password rules: at least 5 characters, with an uppercase letter, a lowercase letter, a number and a special character.</td></tr>
+  <tr><td>Sadmin account</td><td>Its password and user type are fixed and cannot be changed by anyone. It has no Reset password button.</td></tr>
+</table>
+<div class="role-note" data-roles="admin"><p>As Admin you do not see the Edit and Reset password buttons, or the role list, on rows you are not allowed to change (your own row, other Admins and Super Admins). The History button is shown to Super Admin only.</p></div>
+
+<h3>Messages you may see</h3>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>User '...' already exists.</td><td>That Employee Code already has an account. Search the list for it; if it is Inactive, click <b>Give access</b>.</td></tr>
+  <tr><td>Enter a valid email address.</td><td>Check the email address for typing mistakes.</td></tr>
+  <tr><td>Email is required.</td><td>Every type except Viewer needs an email address.</td></tr>
+  <tr><td>(could not send the notification email: ...)</td><td>The change was saved, but the email could not be sent. Tell the person yourself, and ask a Super Admin to check the Mail Server Configuration.</td></tr>
+  <tr><td>You can't deactivate your own account.</td><td>Ask another Admin or a Super Admin if your account must be switched off.</td></tr>
+  <tr><td>Admins can only ... a regular User/Accounts account - not their own, another Admin's, or a Super Admin's.</td><td>This change needs a Super Admin.</td></tr>
+  <tr><td>Promoting to Admin or Super Admin requires a Super Admin.</td><td>Only a Super Admin can give the Admin or Super Admin role.</td></tr>
+  <tr><td>Password must ...</td><td>The new password is missing something (length, uppercase, lowercase, number or special character). The message says which.</td></tr>
+  <tr><td>The password and user type of 'Sadmin' are fixed and can't be changed.</td><td>The built-in account cannot be changed.</td></tr>
+</table>

@@ -1,0 +1,47 @@
+<h2>Invoice statuses</h2>
+<p>Every invoice in PIIPS has one status. It tells you where the invoice is and whether anyone needs to do something. Statuses appear on the Dashboard (Status breakdown, the status pie, the Batches table, the Run results), on Invoice Search and on the Mark As screens.</p>
+<p><b>Who should read it:</b> everyone.</p>
+<p>A few statuses have a longer name on screen than in the lists of the Mark As screens: LOADED is shown as <b>LOADED IN NAV</b>, POSTED as <b>POSTED IN NAV</b>, COMPLETED as <b>COMPLETED IN NAV</b> and EXCLUDED as <b>EXCLUDED IN PIIPS</b>. Each status always has its own colour in the Dashboard charts: problems in reds and oranges, work in progress in blues, finished in greens, set aside in greys.</p>
+
+<h3>While PIIPS is reading</h3>
+<table>
+  <tr><th>Status</th><th>What it means</th><th>What to do</th></tr>
+  <tr><td>INITIATED</td><td>The PDF has been uploaded and is waiting to be read.</td><td>Click Start on the Dashboard, or wait for the next scheduled run.</td></tr>
+  <tr><td>EXTRACTED</td><td>The invoice has been read and is being checked.</td><td>Nothing. It moves on by itself.</td></tr>
+  <tr><td>SF PROCESSED</td><td>A PART invoice has been checked against Service First.</td><td>Nothing. It moves on by itself.</td></tr>
+</table>
+
+<h3>Ready and on its way</h3>
+<table>
+  <tr><th>Status</th><th>What it means</th><th>What to do</th></tr>
+  <tr><td>READY TO LOAD</td><td>All checks passed. The invoice goes into the batch Excel.</td><td>Download the batch on the Dashboard and load it into NAV.</td></tr>
+  <tr><td>LOADED IN NAV</td><td>The invoice was loaded into NAV and marked as Loaded.</td><td>Accounts checks it and marks it as Posted on Mark As Posted.</td></tr>
+  <tr><td>POSTED IN NAV</td><td>Accounts has posted the invoice in NAV.</td><td>Mark it as Completed on Mark As Completed when everything is finished.</td></tr>
+  <tr><td>COMPLETED IN NAV</td><td>The invoice is finished. It is listed under Completed Invoices.</td><td>Nothing.</td></tr>
+  <tr><td>REJECTED BY ACCOUNTS</td><td>Accounts rejected the invoice on Mark As Posted, with a remark.</td><td>Read the remark on Mark As Loaded, correct the invoice in NAV, then mark it as Loaded again.</td></tr>
+</table>
+
+<h3>Needs attention</h3>
+<table>
+  <tr><th>Status</th><th>What it means</th><th>What to do</th></tr>
+  <tr><td>BUYER ORDER NO DOESN'T EXIST <b>*</b></td><td>PART invoice: the Buyer's Order No. (SPRPUR number) is missing or doubtful.</td><td>Enter it on Buyer Order Entry, or re-upload the PDF with the PO No. at the end of the file name (for example <i>_SPRPUR-2026-12-01-00123</i>).</td></tr>
+  <tr><td>DATA MISMATCH</td><td>PART invoice: the invoice does not agree with Service First (for example the part, quantity or price, or more billed than received). The reason is shown on the Dashboard.</td><td>Open the invoice on the Dashboard to read "why in Data Mismatch". Fix part descriptions on Part Description Mapping. Ask Service First to correct their data if the mistake is there.</td></tr>
+  <tr><td>PENDING IN SF <b>*</b></td><td>PART invoice: the purchase is not yet in Service First.</td><td>Wait. It is checked again on the next run, or re-upload the PDF later.</td></tr>
+  <tr><td>NAV VENDOR CODE DOESN'T EXIST</td><td>SERVICE or EXPENSES invoice: no valid NAV Vendor Code was found.</td><td>Put the vendor code at the end of the file name, or write it on the PDF, and upload again. Ask your Admin if it keeps happening.</td></tr>
+  <tr><td>G/L CODE DOESN'T EXIST <b>*</b></td><td>EXPENSES invoice: the hand-written G/L Code is missing, or the number of codes does not match the number of items.</td><td>Write the G/L Code clearly on the PDF (one code for all items, or one per item) and upload it again.</td></tr>
+  <tr><td>UNSUPPORTED <b>*</b></td><td>PIIPS could not read the invoice safely. The reason is shown, for example "Poor PDF - not clear: Invoice Date. Please upload a clearer PDF." or "Vendor code missing".</td><td>Fix the reason (a clearer scan, the vendor code) and upload the PDF again. Unsupported files are listed on the Unsupported tab of File Explorer.</td></tr>
+  <tr><td>NEW TEMPLATE <b>*</b></td><td>The invoice's format is not known to PIIPS (a new vendor or a changed layout), or required fields could not be found.</td><td>Tell your Super Admin. Once the format is trained, upload the PDF again.</td></tr>
+</table>
+
+<h3>Set aside</h3>
+<table>
+  <tr><th>Status</th><th>What it means</th><th>What to do</th></tr>
+  <tr><td>DUPLICATE</td><td>This invoice was already processed before. The new copy is kept aside so the invoice is never loaded twice.</td><td>Nothing, unless you expected a new invoice. Then check the invoice number on Invoice Search.</td></tr>
+  <tr><td>EXCLUDED IN PIIPS <b>*</b></td><td>Someone took the invoice out of its batch's Excel on purpose.</td><td>Include it again from the Dashboard if it was a mistake, or re-upload the PDF.</td></tr>
+  <tr><td>MANUALLY UPDATED</td><td>A Data Mismatch that was not solved in time. It is parked for good and is handled outside PIIPS.</td><td>Handle the invoice by hand in NAV.</td></tr>
+</table>
+
+<p><b>*</b> On the Dashboard, a red star after a status means the invoice can be processed again by uploading the PDF again. Point at the status to see the hint.</p>
+
+<h3>One PDF, several invoices</h3>
+<p>When a PDF holds several invoices, PIIPS splits it and gives each invoice its own status. The same upload can therefore show, for example, two invoices READY TO LOAD and one UNSUPPORTED. Fix and re-upload only the invoice that needs it. Its split PDF is named with the invoice number in front of the original file name.</p>

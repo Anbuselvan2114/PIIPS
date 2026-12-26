@@ -1,0 +1,47 @@
+<h2>Database Configuration</h2>
+<p>Use this screen to tell PIIPS which SQL Server database to use and how to sign in to it.</p>
+<p><b>Who can use it:</b> Super Admin only.</p>
+
+<h3>Before you change anything</h3>
+<p>Everything in PIIPS (users, invoices, batches, settings) is kept in this database. If you save a database that PIIPS cannot reach, nobody can sign in. Change these settings only when you are told to, for example when the database moves to a new server, and have the correct details from your IT team or DBA ready.</p>
+<p>The connection details are stored <b>encrypted</b> on the server and the password is never shown on screen. Saving always <b>tests</b> the connection first, so a wrong server name or password is caught before anything is changed.</p>
+
+<h3>What the screen shows</h3>
+<p>The card is titled <b>Database configuration</b>.</p>
+<figure data-shot="dbconfig" data-caption="The Database Configuration screen"></figure>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>Server</td><td>The name or address of the SQL Server, for example a server name, or a server name followed by an instance name such as SERVER\SQLEXPRESS.</td></tr>
+  <tr><td>Database</td><td>The name of the PIIPS database on that server.</td></tr>
+  <tr><td>Authentication</td><td>How PIIPS signs in to SQL Server. <b>SQL Server login</b> uses a SQL user name and password. <b>Windows (Integrated)</b> uses the Windows account PIIPS runs under, so no user name or password is typed.</td></tr>
+  <tr><td>Username</td><td>The SQL Server login name. Shown only for SQL Server login.</td></tr>
+  <tr><td>Password</td><td>The SQL Server login password. Shown only for SQL Server login. When a password is already saved, the box shows "(unchanged)" and the hint "Leave blank to keep the current password." The eye button shows or hides what you type.</td></tr>
+  <tr><td>Test &amp; Save</td><td>Tests the connection with these details and, if it works, saves them. It is greyed out until Server and Database are filled in (and, for SQL Server login, Username and a password).</td></tr>
+  <tr><td>History</td><td>Shows every change made to these settings.</td></tr>
+</table>
+
+<h3>Change the database connection</h3>
+<ol>
+  <li>Click <b>Database Configuration</b> in the sidebar.</li>
+  <li>Type the <b>Server</b> and the <b>Database</b> name.</li>
+  <li>Choose the <b>Authentication</b>.</li>
+  <li>For <b>SQL Server login</b>, type the <b>Username</b>. Type the <b>Password</b> only if it is new or has changed. Leave it blank to keep the saved password.</li>
+  <li>Click <b>Test &amp; Save</b>. The button shows "Testing &amp; saving…" while PIIPS connects.</li>
+  <li>If the test works, "Connection tested and saved." appears in green next to the button. PIIPS uses the new database straight away.</li>
+  <li>If the test fails, a red message explains why and nothing is changed. Check the details and try again.</li>
+</ol>
+<p>When you save a connection, PIIPS also makes sure the database has everything the application needs. This means you can safely point PIIPS at a brand-new, empty database.</p>
+
+<h3>History</h3>
+<p>Click <b>History</b> at the top right of the card to open the <b>Database Configuration History</b> window. Each entry shows what was done, the date and time, and who did it, with any details. If nothing has been saved yet you see "No changes recorded yet."</p>
+
+<h3>When no database is set up yet</h3>
+<p>On a brand-new installation there is no database yet, so nobody can sign in. In that case PIIPS shows this same screen before the sign-in page, with the note "No database is configured yet, so there's nothing to log into." Fill in the details and click <b>Test &amp; Save</b>. Once it is saved you are taken to the sign-in page. The History button is not shown on this first-time screen.</p>
+
+<h3>Messages</h3>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>Connection tested and saved.</td><td>PIIPS reached the database and saved the new details.</td></tr>
+  <tr><td>A red error message</td><td>PIIPS could not connect with the details given (for example a wrong server name, database name, user name or password, or the server cannot be reached). Nothing was changed. Correct the details or ask your DBA.</td></tr>
+  <tr><td>Super Admin access required.</td><td>Only a Super Admin can read or change these settings.</td></tr>
+</table>

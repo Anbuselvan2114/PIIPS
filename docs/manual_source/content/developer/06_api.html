@@ -1,0 +1,426 @@
+<h2>6. API</h2>
+
+<p>The whole web API lives in one module, <code>backend/api/app.py</code> (about 4,000 lines). It is a single
+<code>FastAPI</code> instance named <code>app</code>. Routes are declared directly with <code>@app.get</code>,
+<code>@app.post</code> and <code>@app.delete</code>; there are no <code>APIRouter</code> sub-routers. The module declares
+<strong>103 HTTP routes</strong> and <strong>7 startup hooks</strong>. Authentication and authorisation are handled by
+<code>backend/api/security.py</code>, which is mounted as ASGI middleware.</p>
+
+<h3>6.1 Process entry point and startup</h3>
+
+<p>The Windows service runs <code>uvicorn main:app --host 127.0.0.1 --port 8000</code>. The top-level
+<code>main.py</code> does only one thing: it re-exports <code>app</code> from <code>backend.api.app</code>. Because of this,
+the service command stays the same when backend files move. IIS sits in front of uvicorn as a reverse proxy
+(live <code>https://piips.precisionit.co.in:8010</code>, UAT <code>http://10.0.1.210:8080</code>).</p>
+
+<pre><code># main.py
+from backend.api.app import app
+__all__ = ["app"]</code></pre>
+
+<p>The FastAPI object is created with <code>docs_url=None, redoc_url=None, openapi_url=None</code>. This turns off Swagger,
+ReDoc and the OpenAPI schema, so the route list (including the admin routes) is not published. The version shown in the
+sidebar footer comes from <code>app = FastAPI(..., version="2.4")</code> and is served by <code>GET /api/version</code>.
+<strong>Note:</strong> the CHANGELOG lists 2.5 as in progress, but <code>version=</code> has not been bumped yet. Bumping it is
+step 1 of the release checklist in <code>CHANGELOG.md</code>.</p>
+
+<p>Middleware is added in this order: first <code>security.AuthMiddleware</code>, then <code>CORSMiddleware</code>. Starlette
+wraps them in reverse order, so CORS is the outermost layer and answers preflight requests itself. The CORS allow-list is
+<code>http://localhost:5173</code>, <code>http://localhost:3000</code>, the live origin and the UAT origin. The setting is
+<code>allow_credentials=False</code>, because authentication uses a bearer header and no cookies.</p>
+
+<p>Startup hooks, in declaration order (<code>@app.on_event("startup")</code>):</p>
+<table>
+<thead><tr><th>Function</th><th>What it does</th></tr></thead>
+<tbody>
+<tr><td><code>_bootstrap_menu_storage</code></td><td>Runs <code>config_store.ensure_secret_plaintext()</code>. If a DB connection is configured, it then runs the one-time migrations (<code>migrate_menu_json</code>, <code>migrate_template_invoice_type</code>, <code>migrate_line_type_to_template</code>, <code>migrate_buy_from_city_mapping</code>), <code>init_mail_settings_table</code>, <code>ensure_default_super_admin</code> and <code>ensure_default_viewer</code>. Any error is printed and never blocks startup.</td></tr>
+<tr><td><code>_ensure_database_schema</code></td><td>On every start (if a DB is configured), runs <code>database.ensure_full_schema()</code>. This adds any missing tables, columns, procedures, types and status rows, and never deletes or changes saved data. New columns must also be added to <code>_MENU_TABLE_DDL</code> in <code>database.py</code>.</td></tr>
+<tr><td><code>_ensure_folder_structure</code></td><td>Re-creates any missing parts of the working-folder tree (Input, New_Format, status folders, template subfolders).</td></tr>
+<tr><td><code>_warm_extraction_pool</code></td><td>Starts the parallel-extraction worker processes in the background.</td></tr>
+<tr><td><code>_run_part_description_migration</code></td><td>Background data migration for part descriptions.</td></tr>
+<tr><td><code>_run_line_description_continuation_fix_migration</code></td><td>Background fix for the description continuation-line bug.</td></tr>
+<tr><td><code>_start_scheduler</code></td><td>Starts the Scheduler menu's background timetable (<code>backend.services.scheduler</code>).</td></tr>
+</tbody>
+</table>
+
+<h3>6.2 How the built frontend is served</h3>
+
+<p>Two static mounts are declared at the very end of <code>app.py</code>, after every API route. Because the API routes
+are registered first, they always take precedence:</p>
+<ul>
+<li><code>/announcement_media</code> is served from <code>StaticFiles(directory=ANNOUNCEMENT_MEDIA_DIR)</code>
+(<code>&lt;project&gt;/announcement_media</code>). These are the images uploaded with announcements.</li>
+<li><code>/</code> is served from <code>StaticFiles(directory=FRONTEND_DIST, html=True)</code>, where
+<code>FRONTEND_DIST = &lt;project&gt;/frontend/dist</code>. With <code>html=True</code>, a request for <code>/</code>
+returns <code>index.html</code>. The mount is only created if the folder exists, so <code>npm run build</code> must have
+been run first.</li>
+</ul>
+<p><code>AuthMiddleware</code> passes every path that does not start with <code>/api/</code> through untouched. Static
+assets, <code>/sw.js</code> and <code>/manifest.webmanifest</code> therefore need no token.</p>
+
+<h3>6.3 Conventions used by every endpoint</h3>
+<ul>
+<li><strong>Acting user.</strong> Every request names the acting user in the JSON body or query string as
+<code>user_id</code> (or <code>created_by</code>, <code>modified_by</code> or <code>started_by</code>). The middleware rejects the
+request with 403 if that value differs from the user the token belongs to. Because of this check, the per-endpoint
+<code>_require_*</code> helpers can trust <code>user_id</code>.</li>
+<li><strong>Errors.</strong> Endpoints raise <code>HTTPException(status_code, detail="...")</code>. The frontend
+displays <code>detail</code> exactly as sent (see Chapter 7, <code>api.js</code>). Database failures are returned as
+<code>500 "Database error: ..."</code>.</li>
+<li><strong>Request bodies</strong> are Pydantic <code>BaseModel</code> classes declared just above each endpoint, for
+example <code>LoginModel</code>, <code>LifecycleModel</code> and <code>TemplateModel</code>.</li>
+<li><strong>Imports inside functions.</strong> Most endpoints import <code>backend.db.database</code> inside the function
+body. This keeps module import cheap and lets the app start even when no DB is configured.</li>
+</ul>
+
+<h3>6.4 Role-check helpers (in app.py)</h3>
+<table>
+<thead><tr><th>Helper</th><th>Passes when</th><th>Failure</th></tr></thead>
+<tbody>
+<tr><td><code>_require_developer(user_id)</code></td><td>The user is active and their role is <code>super admin</code>. The name is historical: "Developer" was the old name of Super Admin.</td><td>403 "Super Admin access required."</td></tr>
+<tr><td><code>_require_developer_or_viewer(user_id)</code></td><td>The user is active and is a Super Admin or Viewer. Used for read-only admin screens such as Reports and batch history.</td><td>403</td></tr>
+<tr><td><code>_require_not_viewer(user_id)</code></td><td>The user is not a Viewer. An unknown or missing user is <em>not</em> blocked here; the middleware already requires a token.</td><td>403 "Viewers have read-only access."</td></tr>
+<tr><td><code>_require_scheduler_role</code> / <code>_is_scheduler_role</code></td><td>The role is in <code>_SCHEDULER_ROLES = {"super admin","developer","admin"}</code>.</td><td>403</td></tr>
+<tr><td><code>_require_post_access(user_id)</code></td><td>The role is in <code>_POST_ROLES = {"accounts","admin","super admin"}</code>.</td><td>403</td></tr>
+<tr><td><code>_require_not_live(request)</code></td><td>The Origin or Referer is not the live host. Batch delete is held back on live.</td><td>403</td></tr>
+<tr><td>Inline checks in <code>/api/users/*</code></td><td>The caller is an active <code>admin</code> or <code>super admin</code>. Only a Super Admin may act on Admin or Super Admin targets.</td><td>403</td></tr>
+</tbody>
+</table>
+<p>In the tables below, the <em>Role check</em> column means the following. <strong>Public</strong>: no token needed.
+<strong>Token</strong>: any signed-in, active user; the middleware also makes the route read-only for Viewers if it is not
+a GET. <strong>Menu:x</strong>: a <code>MENU_GATES</code> entry in <code>security.py</code> requires menu key <code>x</code> in
+the role's Screen Access mapping (Super Admin always passes). Any additional helper is named explicitly.</p>
+
+<h3>6.5 Endpoint reference</h3>
+
+<h4>Health, version and sign-in</h4>
+<table>
+<thead><tr><th>Method</th><th>Path</th><th>Purpose</th><th>Role check</th></tr></thead>
+<tbody>
+<tr><td>GET</td><td><code>/health</code></td><td>Liveness probe. Returns <code>{"status":"Healthy"}</code>.</td><td>Public</td></tr>
+<tr><td>GET</td><td><code>/api/version</code></td><td>Returns <code>app.version</code> for the sidebar footer.</td><td>Public</td></tr>
+<tr><td>POST</td><td><code>/api/login</code></td><td>Checks the username and password (<code>database.authenticate</code>), records the login and returns the user record plus <code>token</code>.</td><td>Public, throttled</td></tr>
+<tr><td>POST</td><td><code>/api/logout</code></td><td>Stamps the logout time and revokes the caller's token.</td><td>Token (allowed for Viewer)</td></tr>
+<tr><td>POST</td><td><code>/api/forgot-password</code></td><td>Self-service reset. Emails a new generated password. Always returns the same generic reply.</td><td>Public, throttled</td></tr>
+<tr><td>POST</td><td><code>/api/change-password</code></td><td>The user changes their own password. Requires the current password. Used for both the forced first-login change and normal changes.</td><td>Token (allowed for Viewer)</td></tr>
+</tbody>
+</table>
+
+<h4>Users</h4>
+<table>
+<thead><tr><th>Method</th><th>Path</th><th>Purpose</th><th>Role check</th></tr></thead>
+<tbody>
+<tr><td>GET</td><td><code>/api/users</code></td><td>Lists users and user types.</td><td>Menu:users</td></tr>
+<tr><td>GET</td><td><code>/api/users/{target_user_id}/login-history</code></td><td>One user's login and logout history.</td><td>Menu:users + <code>_require_developer</code></td></tr>
+<tr><td>POST</td><td><code>/api/users</code></td><td>Creates a user. Non-Viewer accounts get an initial password and a welcome email; a Viewer gets a password chosen by the Super Admin.</td><td>Menu:users + <code>_require_not_viewer</code></td></tr>
+<tr><td>POST</td><td><code>/api/users/active</code></td><td>Activates or deactivates a user. Here <code>user_id</code> is the <em>target</em> and <code>modified_by</code> is the actor (<code>ACTOR_KEYS_BY_PATH</code>).</td><td>Menu:users + <code>_require_not_viewer</code></td></tr>
+<tr><td>POST</td><td><code>/api/users/reset-password</code></td><td>An admin resets or assigns another user's password.</td><td>Menu:users + inline Admin/Super Admin check</td></tr>
+<tr><td>POST</td><td><code>/api/users/change-type</code></td><td>Changes a user's role.</td><td>Menu:users + inline Admin/Super Admin check</td></tr>
+<tr><td>POST</td><td><code>/api/users/update</code></td><td>Updates a user's name, email and type, and optionally the password.</td><td>Menu:users + inline Admin/Super Admin check</td></tr>
+</tbody>
+</table>
+<figure data-shot="users" data-caption="User Management screen (front end of the /api/users endpoints)"></figure>
+
+<h4>Screen Access (role to menu mapping)</h4>
+<table>
+<thead><tr><th>Method</th><th>Path</th><th>Purpose</th><th>Role check</th></tr></thead>
+<tbody>
+<tr><td>GET</td><td><code>/api/role-menus</code></td><td><code>{"mapping": {role: [menuKey,...]}}</code> from <code>tbl_RoleMenu</code> (<code>database.get_role_menus</code>). App.jsx reads it before login.</td><td>Public</td></tr>
+<tr><td>POST</td><td><code>/api/role-menus</code></td><td>Replaces the whole mapping (<code>database.save_role_menus</code>) and clears the security caches.</td><td><code>_require_developer</code></td></tr>
+</tbody>
+</table>
+<figure data-shot="rolemenus" data-caption="Screen Access matrix: rows are menu keys, columns are the configurable roles"></figure>
+
+<h4>Uploads, File Explorer and processing runs</h4>
+<table>
+<thead><tr><th>Method</th><th>Path</th><th>Purpose</th><th>Role check</th></tr></thead>
+<tbody>
+<tr><td>POST</td><td><code>/api/input/upload</code></td><td>Multipart upload (<code>files</code>) into <code>&lt;Input&gt;/&lt;subpath&gt;</code>. <code>subpath</code> is the template folder. Accepted extensions: <code>ACCEPTED_EXTS</code> (pdf, png, jpg/jpeg, tif/tiff, bmp, webp).</td><td><code>_require_not_viewer</code></td></tr>
+<tr><td>GET</td><td><code>/api/input/files</code></td><td>Lists the files in <code>&lt;Input&gt;/&lt;subpath&gt;</code>.</td><td>Token</td></tr>
+<tr><td>GET</td><td><code>/api/input/status-files</code></td><td>Lists the files in a retry status folder. Allowed statuses: <code>_RETRY_STATUS_FOLDERS</code> = UNSUPPORTED, PENDING IN SF, DELETED.</td><td>DELETED: <code>_require_developer</code>; others: <code>_require_not_viewer</code></td></tr>
+<tr><td>POST</td><td><code>/api/input/retry</code></td><td>Moves files from a status folder back to Input and starts a run.</td><td>Same as above</td></tr>
+<tr><td>GET</td><td><code>/api/input/waiting</code></td><td>Files waiting in Input per template, for the Dashboard graph.</td><td>Token (scope depends on <code>_is_scheduler_role</code>)</td></tr>
+<tr><td>POST</td><td><code>/api/process/start</code></td><td>Starts a processing run (<code>job_manager</code>) for the given <code>template_keys</code>.</td><td><code>_require_not_viewer</code></td></tr>
+<tr><td>GET</td><td><code>/api/process/status/{job_id}</code></td><td>Progress of a job (<code>brief=true</code> returns a light payload).</td><td>Token</td></tr>
+<tr><td>GET</td><td><code>/api/process/result/{job_id}</code></td><td>Final result of a job.</td><td>Token</td></tr>
+<tr><td>GET</td><td><code>/api/job/active</code></td><td>The active job for a mode (<code>process</code> or <code>train</code>).</td><td>Token</td></tr>
+<tr><td>GET</td><td><code>/api/jobs/active</code></td><td>Processing runs in progress, for the header progress bars. Each user sees their own runs; scheduler roles also see scheduled runs.</td><td>Token</td></tr>
+<tr><td>GET</td><td><code>/api/templates/active</code></td><td>Keys of the active templates, for the Dashboard dropdown.</td><td>Token</td></tr>
+</tbody>
+</table>
+<figure data-shot="input" data-caption="File Explorer: upload tab and the Unsupported / Pending in SF / Deleted tabs"></figure>
+
+<h4>Dashboard, statistics and invoice results</h4>
+<table>
+<thead><tr><th>Method</th><th>Path</th><th>Purpose</th><th>Role check</th></tr></thead>
+<tbody>
+<tr><td>GET</td><td><code>/api/stats/status-counts</code></td><td>Purchase-header counts per tracker status plus INITIATED (pie chart). <code>templates</code> is a JSON list.</td><td>Token</td></tr>
+<tr><td>GET</td><td><code>/api/invoices/by-status</code></td><td>Invoices in one status (pie-slice pop-up).</td><td>Token</td></tr>
+<tr><td>GET</td><td><code>/api/invoices/by-batch</code></td><td>Invoices in a batch (batch eye button).</td><td>Token</td></tr>
+<tr><td>GET</td><td><code>/api/invoices/search</code></td><td>Invoice Search: Invoice No. contains <code>q</code>.</td><td>Token</td></tr>
+<tr><td>GET</td><td><code>/api/invoices/completed</code></td><td>Completed Invoices list.</td><td>Token</td></tr>
+<tr><td>GET</td><td><code>/api/invoices/{header_id}/history</code></td><td>Who did what and when for one invoice.</td><td>Token</td></tr>
+<tr><td>GET</td><td><code>/api/invoices/{header_id}/details</code></td><td>Full Purchase Header, Line and Reservation Entry values.</td><td>Token</td></tr>
+<tr><td>GET</td><td><code>/api/invoices/{header_id}/fields</code></td><td>Field-by-field check of mandatory data.</td><td>Token</td></tr>
+<tr><td>GET</td><td><code>/api/invoices/pdf</code></td><td>Serves an invoice PDF or image inline. Optional <code>page</code>/<code>page_end</code> select a page range of a multi-invoice PDF. Opened by URL, so the token goes in <code>?access_token=</code>.</td><td>Token</td></tr>
+<tr><td>POST</td><td><code>/api/invoices/exclude</code></td><td>Includes or excludes an invoice from the Excel export.</td><td><code>_require_not_viewer</code></td></tr>
+</tbody>
+</table>
+<figure data-shot="dashboard" data-caption="Dashboard: status pie, waiting-files graph and batch list"></figure>
+
+<h4>Batches and Excel export</h4>
+<table>
+<thead><tr><th>Method</th><th>Path</th><th>Purpose</th><th>Role check</th></tr></thead>
+<tbody>
+<tr><td>GET</td><td><code>/api/batches</code></td><td>Saved batches, newest first, plus the template order.</td><td>Token</td></tr>
+<tr><td>GET</td><td><code>/api/batches/download</code></td><td>Rebuilds a batch's Excel from the three DB tables. Exports READY TO LOAD rows only.</td><td>Token</td></tr>
+<tr><td>GET</td><td><code>/api/batches/history</code></td><td>Who downloaded the batch and when.</td><td><code>_require_developer_or_viewer</code></td></tr>
+<tr><td>GET</td><td><code>/api/batches/export</code></td><td>Exports the batch's existing data as-is (<code>_export</code> file name).</td><td><code>_require_developer</code></td></tr>
+<tr><td>POST</td><td><code>/api/batches/delete</code></td><td>Soft-deletes one batch.</td><td><code>_require_developer</code> + <code>_require_not_live</code></td></tr>
+<tr><td>POST</td><td><code>/api/batches/delete-all</code></td><td>Soft-deletes every batch currently on the Dashboard.</td><td><code>_require_developer</code> + <code>_require_not_live</code></td></tr>
+</tbody>
+</table>
+
+<h4>Lifecycle (Load, Post, Complete)</h4>
+<table>
+<thead><tr><th>Method</th><th>Path</th><th>Purpose</th><th>Role check</th></tr></thead>
+<tbody>
+<tr><td>GET</td><td><code>/api/lifecycle/invoices</code></td><td>Invoices eligible for <code>stage</code> = <code>load</code>, <code>post</code> or <code>complete</code> (<code>_LIFECYCLE</code> map).</td><td>Token</td></tr>
+<tr><td>POST</td><td><code>/api/lifecycle/advance</code></td><td>Advances invoices: Load to LOADED, Post to POSTED, Complete to COMPLETED. Moves the PDFs and archives Posted/Completed copies to <code>ALL_INVOICES</code>. Duplicate [No.] values are reported back in <code>duplicate_no</code>.</td><td><code>_require_not_viewer</code>; stage <code>post</code> also needs <code>_require_post_access</code></td></tr>
+<tr><td>POST</td><td><code>/api/lifecycle/reject</code></td><td>Rejects one LOADED invoice from the Post page. A remark is required.</td><td><code>_require_post_access</code></td></tr>
+</tbody>
+</table>
+<figure data-shot="post" data-caption="Mark As Posted: the Lifecycle component with stage=&quot;post&quot;"></figure>
+
+<h4>Buyer order, vendor code and part descriptions</h4>
+<table>
+<thead><tr><th>Method</th><th>Path</th><th>Purpose</th><th>Role check</th></tr></thead>
+<tbody>
+<tr><td>GET</td><td><code>/api/invoices/buyer-order-missing</code></td><td>Invoices parked at "BUYER ORDER NO DOESN'T EXIST".</td><td>Token</td></tr>
+<tr><td>POST</td><td><code>/api/invoices/buyer-order</code></td><td>Sets a Buyer's Order No. by hand and re-validates.</td><td><code>_require_not_viewer</code></td></tr>
+<tr><td>POST</td><td><code>/api/invoices/mark-new-template</code></td><td>Moves a stuck row out as "new template".</td><td><code>_require_developer</code></td></tr>
+<tr><td>POST</td><td><code>/api/invoices/revert-new-template</code></td><td>Undoes mark-new-template.</td><td><code>_require_developer</code></td></tr>
+<tr><td>GET</td><td><code>/api/invoices/vendor-code-missing</code></td><td>SERVICE/EXPENSES invoices with no NAV vendor code.</td><td>Token</td></tr>
+<tr><td>POST</td><td><code>/api/invoices/vendor-code</code></td><td>Sets the NAV vendor code by hand.</td><td><code>_require_not_viewer</code></td></tr>
+<tr><td>GET</td><td><code>/api/part-description-update/items</code></td><td>Service First purchase-line records for the Part Description Mapping screen.</td><td>Token</td></tr>
+<tr><td>POST</td><td><code>/api/part-description-update/save</code></td><td>Pushes a corrected description back to Service First. Whitespace is collapsed first.</td><td><code>_require_not_viewer</code></td></tr>
+<tr><td>POST</td><td><code>/api/part-description-update/revalidate-all</code></td><td>Re-checks every DATA MISMATCH / PENDING IN SF invoice against Service First.</td><td><code>_require_not_viewer</code></td></tr>
+</tbody>
+</table>
+<figure data-shot="buyerorder" data-caption="Buyer Order Entry"></figure>
+
+<h4>Templates, fields and mapping</h4>
+<table>
+<thead><tr><th>Method</th><th>Path</th><th>Purpose</th><th>Role check</th></tr></thead>
+<tbody>
+<tr><td>GET</td><td><code>/api/templates</code></td><td>All templates (<code>backend.db.template_store</code>).</td><td>Token</td></tr>
+<tr><td>POST</td><td><code>/api/templates</code></td><td>Creates or updates a template and its folders.</td><td>Menu:template + <code>_require_not_viewer</code></td></tr>
+<tr><td>POST</td><td><code>/api/templates/delete</code></td><td>Deletes a template.</td><td>Menu:template + <code>_require_not_viewer</code></td></tr>
+<tr><td>POST</td><td><code>/api/templates/activate</code></td><td>Activates or deactivates a template.</td><td>Menu:template + <code>_require_not_viewer</code></td></tr>
+<tr><td>GET</td><td><code>/api/templates/history</code></td><td>Activation history for <code>key</code>.</td><td>Token</td></tr>
+<tr><td>GET</td><td><code>/api/fields</code></td><td>Effective Excel columns per sheet plus the original template columns.</td><td>Token</td></tr>
+<tr><td>POST</td><td><code>/api/fields</code></td><td>Saves the customised column lists. Column order matters.</td><td>Menu:createfield + <code>_require_not_viewer</code></td></tr>
+<tr><td>GET</td><td><code>/api/mapping</code></td><td>Excel columns, available JSON fields and the saved mapping.</td><td>Token</td></tr>
+<tr><td>POST</td><td><code>/api/mapping</code></td><td>Saves the field mapping (<code>backend.services.excel_export</code>).</td><td>Menu:mapping + <code>_require_not_viewer</code></td></tr>
+</tbody>
+</table>
+<figure data-shot="template" data-caption="Template screen"></figure>
+
+<h4>Model training and format backups</h4>
+<table>
+<thead><tr><th>Method</th><th>Path</th><th>Purpose</th><th>Role check</th></tr></thead>
+<tbody>
+<tr><td>POST</td><td><code>/api/train</code></td><td>Learns invoice formats from the PDFs in New_Format and merges them into <code>format_model.json</code>.</td><td>Menu:training + <code>_require_developer</code></td></tr>
+<tr><td>GET</td><td><code>/api/train/files</code></td><td>Files waiting in New_Format.</td><td>Menu:training</td></tr>
+<tr><td>GET</td><td><code>/api/train/file</code></td><td>Serves one New_Format file inline. Path traversal is rejected.</td><td>Menu:training</td></tr>
+<tr><td>GET</td><td><code>/api/formats</code></td><td>The learned formats.</td><td>Token</td></tr>
+<tr><td>DELETE</td><td><code>/api/formats</code></td><td>Forgets all trained formats.</td><td>Menu:training + <code>_require_developer</code></td></tr>
+<tr><td>GET</td><td><code>/api/backups</code></td><td>Model backups (newest first) plus the current live model.</td><td>Token</td></tr>
+<tr><td>POST</td><td><code>/api/backups/restore</code></td><td>Restores a model backup.</td><td><code>_require_developer</code></td></tr>
+</tbody>
+</table>
+<figure data-shot="training" data-caption="Model Training"></figure>
+
+<h4>Configuration (folder, API, database, mail)</h4>
+<table>
+<thead><tr><th>Method</th><th>Path</th><th>Purpose</th><th>Role check</th></tr></thead>
+<tbody>
+<tr><td>GET</td><td><code>/api/config</code></td><td>Public config via <code>_public_config</code>. It never contains <code>db_connection</code> or <code>auth_secret</code>, only the <code>db_configured</code> flag.</td><td>Public</td></tr>
+<tr><td>POST</td><td><code>/api/config</code></td><td>Saves the Folder Path. It must be a local, existing, writable folder. Creates the folder tree and logs <code>FOLDER_CONFIG_CHANGED</code>.</td><td>Menu:configuration</td></tr>
+<tr><td>POST</td><td><code>/api/config/scanned-pdfs</code></td><td>Global switch for accepting scanned or photocopied PDFs.</td><td><code>_require_developer</code></td></tr>
+<tr><td>GET</td><td><code>/api/config/history</code></td><td>Who changed Folder, API or DB configuration, and when.</td><td><code>_require_developer</code></td></tr>
+<tr><td>GET</td><td><code>/api/api-config</code></td><td>Service First API URL.</td><td>Token</td></tr>
+<tr><td>POST</td><td><code>/api/api-config</code></td><td>Saves the Service First API URL and logs <code>API_CONFIG_CHANGED</code>.</td><td>Menu:apiconfig</td></tr>
+<tr><td>GET</td><td><code>/api/db-config</code></td><td>Current DB server, database and auth mode. The password is never returned.</td><td>Open while no DB is configured (<code>BOOTSTRAP_PATHS</code>), then <code>_require_developer</code></td></tr>
+<tr><td>POST</td><td><code>/api/db-config</code></td><td>Tests and saves the SQL Server connection. A blank password keeps the existing one.</td><td>Same as above</td></tr>
+<tr><td>GET</td><td><code>/api/mail-settings</code></td><td>SMTP settings.</td><td><code>_require_developer</code></td></tr>
+<tr><td>POST</td><td><code>/api/mail-settings</code></td><td>Saves the SMTP settings.</td><td><code>_require_developer</code></td></tr>
+</tbody>
+</table>
+<figure data-shot="dbconfig" data-caption="Database Configuration (also shown before login when no DB is configured)"></figure>
+
+<h4>Scheduler</h4>
+<table>
+<thead><tr><th>Method</th><th>Path</th><th>Purpose</th><th>Role check</th></tr></thead>
+<tbody>
+<tr><td>GET</td><td><code>/api/schedules</code></td><td>Every schedule with its next and last run, plus <code>can_edit</code>.</td><td>Token (everyone may view)</td></tr>
+<tr><td>POST</td><td><code>/api/schedules</code></td><td>Creates or updates a schedule (<code>kind</code> = <code>daily</code> or <code>interval</code>).</td><td><code>_require_scheduler_role</code></td></tr>
+<tr><td>POST</td><td><code>/api/schedules/{schedule_id}/active</code></td><td>Switches a schedule on or off.</td><td><code>_require_scheduler_role</code></td></tr>
+<tr><td>POST</td><td><code>/api/schedules/{schedule_id}/delete</code></td><td>Soft-deletes a schedule.</td><td><code>_require_scheduler_role</code></td></tr>
+<tr><td>POST</td><td><code>/api/schedules/{schedule_id}/run-now</code></td><td>Runs a schedule once now (<code>scheduler.run_schedule</code>).</td><td><code>_require_scheduler_role</code></td></tr>
+</tbody>
+</table>
+<figure data-shot="scheduler" data-caption="Scheduler"></figure>
+
+<h4>Performance Settings</h4>
+<table>
+<thead><tr><th>Method</th><th>Path</th><th>Purpose</th><th>Role check</th></tr></thead>
+<tbody>
+<tr><td>GET</td><td><code>/api/performance</code></td><td>Server facts, saved settings, readers running now and the current speed test.</td><td><code>_require_developer</code></td></tr>
+<tr><td>GET</td><td><code>/api/performance/sql-memory</code></td><td>Databases and queries ranked by RAM use on the SQL Server (read-only).</td><td><code>_require_developer</code></td></tr>
+<tr><td>GET</td><td><code>/api/performance/sql-memory/excel</code></td><td>The same report as .xlsx.</td><td><code>_require_developer</code></td></tr>
+<tr><td>POST</td><td><code>/api/performance/plan</code></td><td>What a readers/threads/RAM combination would give on this server, and its risks.</td><td><code>_require_developer</code></td></tr>
+<tr><td>POST</td><td><code>/api/performance/test</code></td><td>Starts a timed speed test in the background.</td><td><code>_require_developer</code></td></tr>
+<tr><td>POST</td><td><code>/api/performance/save</code></td><td>Saves the settings to <code>config.json</code>. They apply from the next run.</td><td><code>_require_developer</code></td></tr>
+</tbody>
+</table>
+<figure data-shot="performance" data-caption="Performance Settings (Super Admin only)"></figure>
+
+<h4>Reports and manuals</h4>
+<table>
+<thead><tr><th>Method</th><th>Path</th><th>Purpose</th><th>Role check</th></tr></thead>
+<tbody>
+<tr><td>GET</td><td><code>/api/reports</code></td><td>The registered reports.</td><td><code>_require_developer_or_viewer</code></td></tr>
+<tr><td>GET</td><td><code>/api/reports/{key}/run</code></td><td>Runs a report and returns <code>{columns, rows}</code>.</td><td><code>_require_developer_or_viewer</code></td></tr>
+<tr><td>GET</td><td><code>/api/reports/{key}/export/excel</code></td><td>The report as .xlsx.</td><td><code>_require_developer_or_viewer</code></td></tr>
+<tr><td>GET</td><td><code>/api/reports/{key}/export/pdf</code></td><td>The report as .pdf.</td><td><code>_require_developer_or_viewer</code></td></tr>
+<tr><td>GET</td><td><code>/api/manual/download</code></td><td>A manual PDF from <code>MANUALS_DIR</code> (<code>&lt;project&gt;/manuals</code>). <code>_stamp_and_serve</code> stamps every page with "Downloaded by &lt;user&gt; (&lt;role&gt;) on &lt;time&gt;" using PyMuPDF (<code>fitz</code>). <code>kind=user</code> returns the caller's own role manual (<code>_MANUAL_FILES</code>); <code>developer</code> and <code>deployment</code> are Super Admin only.</td><td>Token + role logic inside the endpoint</td></tr>
+</tbody>
+</table>
+<figure data-shot="manual" data-caption="Manual menu: downloads the stamped PDF for the user's role"></figure>
+
+<h4>Announcements</h4>
+<table>
+<thead><tr><th>Method</th><th>Path</th><th>Purpose</th><th>Role check</th></tr></thead>
+<tbody>
+<tr><td>GET</td><td><code>/api/announcements/active</code></td><td>Announcements every signed-in user should see now (the header bell).</td><td>Token</td></tr>
+<tr><td>GET</td><td><code>/api/announcements</code></td><td>All announcements, including expired and stopped ones.</td><td><code>_require_developer</code></td></tr>
+<tr><td>POST</td><td><code>/api/announcements</code></td><td>Multipart form (title, body_text, video_url, end_datetime, optional image). The middleware does not inspect multipart bodies, so the endpoint takes the actor from the verified token in <code>request.scope["state"]</code>.</td><td><code>_require_developer</code></td></tr>
+<tr><td>POST</td><td><code>/api/announcements/{announcement_id}/stop</code></td><td>Stops an announcement immediately.</td><td><code>_require_developer</code></td></tr>
+</tbody>
+</table>
+
+<h4>Publish and deploy</h4>
+<table>
+<thead><tr><th>Method</th><th>Path</th><th>Purpose</th><th>Role check</th></tr></thead>
+<tbody>
+<tr><td>GET</td><td><code>/api/publish-config</code></td><td>Publish root folder and the last publish status per environment.</td><td><code>_require_developer</code></td></tr>
+<tr><td>POST</td><td><code>/api/publish-config</code></td><td>Saves <code>publish_root</code>.</td><td><code>_require_developer</code></td></tr>
+<tr><td>POST</td><td><code>/api/deploy/publish</code></td><td>Runs <code>backend.services.deploy.publish(environment, root)</code> for <code>environment</code> in <code>_DEPLOY_ENVIRONMENTS = {"uat","live"}</code>. This is one blocking request (git, npm build, robocopy). The outcome is stored in <code>config.json</code> under <code>publish_status</code>.</td><td><code>_require_developer</code></td></tr>
+</tbody>
+</table>
+<p><strong>Operational note:</strong> in practice, live publishing is done by hand with a robocopy block that the
+operator runs. A publish copies code and <code>dist</code> only. It must never change data or overwrite
+<code>format_model.json</code>, uploads or <code>config.json</code>.</p>
+
+<h3>6.6 Auth and security (backend/api/security.py)</h3>
+
+<h4>Tokens</h4>
+<ul>
+<li><code>issue_token(user_id, ttl=TOKEN_TTL_SECONDS)</code> builds <code>base64url(json{"uid","exp"}) + "." +
+base64url(HMAC-SHA256(secret, body))</code>. This is a compact, stateless token; it is not a JWT library token.</li>
+<li><code>TOKEN_TTL_SECONDS = 12 * 60 * 60</code>, so a token lasts 12 hours (one working day). There is no refresh token;
+after expiry the user signs in again.</li>
+<li><code>verify_token(token)</code> returns the uid only if the signature matches (<code>hmac.compare_digest</code>) and
+<code>exp</code> is in the future. Otherwise it returns <code>None</code>.</li>
+<li>The signing secret is <code>config.json["auth_secret"]</code>. <code>_secret()</code> generates it on first use with
+<code>secrets.token_hex(32)</code> and saves it. Changing or deleting it invalidates every token.
+<code>_public_config</code> never sends it to the browser.</li>
+<li><code>revoke_token(token)</code> is called by <code>/api/logout</code>. It adds the token to an in-memory
+<code>_revoked</code> map until the token would have expired anyway. Because the map is in memory, a service restart forgets
+revocations; tokens that were not revoked stay valid across restarts.</li>
+<li>Transport: <code>Authorization: Bearer &lt;token&gt;</code>. URLs the browser opens directly (PDF iframe, file
+downloads) carry the token as <code>?access_token=</code>.</li>
+</ul>
+
+<h4>AuthMiddleware: request pipeline</h4>
+<ol>
+<li>OPTIONS requests and any path outside <code>/api/</code> pass straight through.</li>
+<li><code>PUBLIC_EXACT</code> routes pass without a token: <code>GET /health</code>, <code>GET /api/version</code>,
+<code>POST /api/login</code>, <code>POST /api/forgot-password</code>, <code>GET /api/config</code> and
+<code>GET /api/role-menus</code>.</li>
+<li><code>BOOTSTRAP_PATHS = {"/api/db-config"}</code> is open while <code>config.json</code> has no
+<code>db_connection</code>. Without a database nobody can log in, so this is needed for first-time setup.</li>
+<li>Token check. A missing, invalid, expired or revoked token gets <code>401 "Your session has expired. Please sign in
+again."</code></li>
+<li>Role lookup with <code>_role_of(uid)</code>, cached for 30 s (<code>_CACHE_SECONDS</code>). An inactive or unknown user
+gets 401.</li>
+<li>"Last seen" is written about once a minute (<code>_TOUCH_SECONDS</code>) via <code>database.touch_user</code>. In the
+same pass, <code>database.sweep_idle_sessions()</code> closes sessions that have been idle for longer than
+<code>SESSION_IDLE_MINUTES = 30</code>.</li>
+<li>Viewer is read-only. Any method other than GET/HEAD gets 403, except the paths in <code>VIEWER_WRITE_OK</code>
+(<code>/api/change-password</code>, <code>/api/logout</code>).</li>
+<li>Menu gates. <code>MENU_GATES</code> is a list of (method, path prefix, menu key) entries. If a route matches, a role
+other than Super Admin/Developer must have that menu key in <code>tbl_RoleMenu</code> (cached for 30 s by
+<code>_menus_for</code>). Otherwise it gets 403. The current gates are: <code>* /api/users</code> to users,
+<code>POST /api/config</code> to configuration, <code>POST /api/api-config</code> to apiconfig,
+<code>GET|POST /api/train</code> and <code>DELETE /api/formats</code> to training, <code>POST /api/mapping</code> to mapping,
+<code>POST /api/fields</code> to createfield, and <code>POST /api/templates</code> to template.</li>
+<li>Actor match. For each key in <code>DEFAULT_ACTOR_KEYS</code> (<code>user_id, created_by, modified_by,
+started_by</code>), or the override in <code>ACTOR_KEYS_BY_PATH</code>, a value in the query string or JSON body must equal
+the token's uid. Otherwise the request gets 403. JSON bodies up to <code>MAX_BODY_CHECK_BYTES</code> (1 MB) are buffered,
+checked and replayed unchanged to the endpoint. Multipart bodies are not inspected.</li>
+<li><code>scope["state"]["user_id"]</code> and <code>["token"]</code> are set for the endpoint to use, as
+<code>/api/logout</code> and <code>/api/announcements</code> do.</li>
+</ol>
+<p><code>security.forget_user(user_id=None)</code> drops the cached role and menu data. Call it after any change to roles
+or Screen Access so the change takes effect immediately instead of within 30 s.</p>
+
+<h4>Login throttling</h4>
+<ul>
+<li><code>throttled(key, limit, window_seconds)</code> is an in-memory sliding window. Memory is bounded at about 5,000
+keys.</li>
+<li>Login: 10 attempts per 15 minutes per <code>login:&lt;client-ip&gt;:&lt;username&gt;</code>. Over the limit, the
+response is 429. A successful login clears the counter (<code>clear_attempts</code>). There is <strong>no permanent account
+lockout</strong>; the throttle window simply expires.</li>
+<li>Forgot password: 5 requests per hour per client IP, and 3 per hour per target account. Over the limit, the response
+is 429.</li>
+<li><code>_client_ip(request)</code> uses the first <code>X-Forwarded-For</code> hop when the direct peer is a
+loopback or private address (the IIS proxy). Without this, all users would share one bucket.</li>
+</ul>
+
+<h4>Passwords</h4>
+<ul>
+<li>Storage: <code>database.hash_password</code> uses PBKDF2-SHA256 with 100,000 iterations and a 16-byte random salt,
+stored as <code>pbkdf2_sha256$iter$salt$hash</code>. <code>verify_password</code> checks against it.</li>
+<li>Policy (<code>database.validate_password_policy</code>): at least 5 characters, with an uppercase letter, a lowercase
+letter, a digit and a special character from <code>_SPECIAL_CHARS</code>. <code>/api/change-password</code> also rejects a
+new password equal to the username.</li>
+<li><strong>Initial password.</strong> For a non-Viewer user created with <code>POST /api/users</code>, the initial
+password is set to the username and <code>MustChangePassword</code> is set (<code>force_change=True</code>). The policy is
+skipped only for this one-time credential. A welcome email is sent with <code>mailer.welcome_email_html</code>. A Viewer
+account instead gets a password chosen by the Super Admin; no email is required or sent, and the account is not forced to
+change it.</li>
+<li><strong>Forced change.</strong> <code>/api/login</code> returns <code>must_change_password</code>. App.jsx then shows
+only <code>ChangePassword.jsx</code> until <code>/api/change-password</code> succeeds, which calls
+<code>reset_password(..., force_change=False)</code>.</li>
+<li><strong>Forgot password.</strong> The form takes the username <em>and</em> email, because several accounts can share
+one email; the legacy single field <code>username_or_email</code> is still accepted. If the username is given, the email
+must match that account. If only an email is given and it matches several accounts, the endpoint mails that address the
+list of usernames instead of resetting anything. Otherwise it generates <code>generate_temp_password()</code>, calls
+<code>reset_password(force_change=True)</code> and emails the password. The reply is always the same generic message, so
+the endpoint cannot be used to discover which accounts exist; reasons are printed to the server log only.</li>
+<li>The default Super Admin account's password is fixed: <code>reset_password</code> refuses to change it
+(<code>DEFAULT_SUPER_ADMIN_USERNAME</code>). Default credentials are deliberately not printed in this manual. Ask the
+system owner for them.</li>
+</ul>
+
+<h4>Other hardening</h4>
+<ul>
+<li>The OpenAPI docs are turned off. <code>_public_config</code> strips secrets. <code>db_connection</code> is stored in
+<code>config.json</code> and its password is never returned by <code>/api/db-config</code>.</li>
+<li>File-serving endpoints never take a raw path from the client. <code>/api/train/file</code> and the input subpath helpers resolve the path and reject anything outside the configured folder. <code>/api/invoices/pdf</code> looks the file up by name inside the Folder Path (<code>config_store.find_pdf</code>).</li>
+<li>Retry and status-file endpoints accept only the statuses in <code>_RETRY_STATUS_FOLDERS</code>, so posted invoices
+cannot be pulled back into Input.</li>
+<li>The frontend's DevTools/right-click blocking and single-tab guard (App.jsx) only discourage casual users. They are
+<em>not</em> security; every real check is done on the server.</li>
+</ul>

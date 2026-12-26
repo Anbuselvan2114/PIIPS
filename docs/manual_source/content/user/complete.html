@@ -1,0 +1,56 @@
+<h2>Mark As Completed</h2>
+<p>Use this screen to close off posted invoices once everything is finished in NAV. It moves them from POSTED IN NAV to COMPLETED IN NAV, the last step for an invoice.</p>
+<p><b>Who can use it:</b> Accounts, Admin and Super Admin. Viewers can open it and look, but cannot mark anything.</p>
+
+<h3>Where this step fits</h3>
+<ol>
+  <li>An invoice is marked on <b>Mark As Loaded</b> (LOADED IN NAV), then on <b>Mark As Posted</b> (POSTED IN NAV).</li>
+  <li>When all the work on it in NAV is done and checked, Accounts mark it here. It becomes <b>COMPLETED IN NAV</b>.</li>
+  <li>Completed invoices leave the working screens. They can still be found with <b>Invoice Search</b>.</li>
+</ol>
+<p>There is no Reject on this screen. Only invoices that are LOADED IN NAV can be rejected, on Mark As Posted.</p>
+
+<h3>What the screen shows</h3>
+<p>The card is titled <b>Complete in NAV</b>, with the note "Select invoices and mark as completed." The list shows every invoice that is POSTED IN NAV.</p>
+<figure data-shot="complete" data-caption="The Mark As Completed screen (Complete in NAV)"></figure>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>Refresh</td><td>Reloads the list.</td></tr>
+  <tr><td>Batch</td><td>Shows only the invoices of one batch. Choose <b>All batches</b> to see everything again. This makes it easy to complete a whole batch at once.</td></tr>
+  <tr><td>Tick box in the heading</td><td>Selects (or clears) every invoice in the list. When a batch is chosen, it selects only that batch's invoices.</td></tr>
+  <tr><td>Tick box on a row</td><td>Selects that one invoice.</td></tr>
+  <tr><td>Invoice No.</td><td>The vendor's invoice number. Click it to open the invoice PDF in a viewer.</td></tr>
+  <tr><td>Navision Document No.</td><td>The document number of the invoice in NAV.</td></tr>
+  <tr><td>File</td><td>The PDF file name.</td></tr>
+  <tr><td>Vendor</td><td>The vendor name.</td></tr>
+  <tr><td>Status</td><td>POSTED for every row on this screen (shown elsewhere as POSTED IN NAV).</td></tr>
+  <tr><td>Batch</td><td>The batch the invoice belongs to.</td></tr>
+  <tr><td>Reject Remark</td><td>The remark from an earlier rejection, if the invoice was ever rejected. Otherwise "—".</td></tr>
+  <tr><td>N selected</td><td>How many invoices you have ticked.</td></tr>
+  <tr><td>Mark as Completed</td><td>Moves the ticked invoices to COMPLETED IN NAV. It is greyed out until you tick at least one invoice.</td></tr>
+</table>
+<p>Use the <b>Search…</b> box to find invoices by invoice number, document number, file name, vendor, batch or status. Click a column heading to sort. At the bottom choose how many <b>Rows</b> to show (10, 20, 30 or All) and use <b>‹ Prev</b> and <b>Next ›</b> to change page.</p>
+
+<h3>Mark invoices as completed</h3>
+<ol>
+  <li>Make sure the invoices are fully finished in NAV.</li>
+  <li>In PIIPS, click <b>Mark As Completed</b> in the sidebar.</li>
+  <li>To work batch by batch, choose the batch in the <b>Batch</b> list.</li>
+  <li>Tick the invoices to complete, or tick the box in the heading to select all of them.</li>
+  <li>Click <b>Mark as Completed</b>. The button shows "Working…" for a moment.</li>
+  <li>A green message such as "12 invoice(s) → COMPLETED." appears and the list refreshes.</li>
+</ol>
+<p>PIIPS moves each PDF into the folder for its new status, and puts a copy into the <b>ALL_INVOICES</b> folder, named with the invoice number and the vendor name.</p>
+<p>Completing is the final step and cannot be undone from the screen. Check your ticks before you click.</p>
+
+<h3>Messages</h3>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>N invoice(s) → COMPLETED.</td><td>The invoices were marked as completed.</td></tr>
+  <tr><td>Select at least one invoice.</td><td>Nothing is ticked. Tick one or more invoices first.</td></tr>
+  <tr><td>No invoices are eligible for this step.</td><td>No invoice is POSTED IN NAV right now.</td></tr>
+  <tr><td>Viewers have read-only access.</td><td>Shown to a Viewer who clicks Mark as Completed. Nothing is changed.</td></tr>
+</table>
+
+<div class="role-note" data-roles="viewer"><p>As a Viewer you see the full list, can filter it by batch, search it and open any PDF. The tick boxes and the Mark as Completed button still work on the screen, but pressing the button is refused with "Viewers have read-only access." and no invoice is completed.</p></div>
+<div class="role-note" data-roles="superadmin,viewer"><p>Completed invoices, with their PDFs, can also be looked at and downloaded on the <b>Completed Invoices</b> screen.</p></div>

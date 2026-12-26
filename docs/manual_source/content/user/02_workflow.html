@@ -1,0 +1,85 @@
+<h2>How an invoice moves through PIIPS</h2>
+<p>This chapter follows one invoice from the moment its PDF is uploaded until it is Completed in NAV. Each step names the screen where it happens and the role that does it. The later chapters explain each screen in detail.</p>
+<p><b>Who should read it:</b> everyone. Even if you only do one step, it helps to know what happens before and after it.</p>
+
+<h3>The journey at a glance</h3>
+<table>
+  <tr><th>Step</th><th>What happens</th><th>Screen</th><th>Who</th></tr>
+  <tr><td>1. Upload</td><td>The vendor invoice PDFs are copied into PIIPS for the right template.</td><td>File Explorer</td><td>User, Admin, Super Admin</td></tr>
+  <tr><td>2. Start</td><td>PIIPS reads every waiting PDF, picks out the invoice details and checks them.</td><td>Dashboard (or a schedule on the Scheduler)</td><td>User, Admin, Super Admin</td></tr>
+  <tr><td>3. Fix</td><td>Invoices that need attention are corrected: missing Buyer Order No., part descriptions that do not match Service First, unclear scans re-uploaded.</td><td>Buyer Order Entry, Part Description Mapping, File Explorer</td><td>User, Admin, Super Admin</td></tr>
+  <tr><td>4. Download</td><td>The batch Excel (READY TO LOAD invoices only) is downloaded with its Document Nos. and loaded into NAV.</td><td>Dashboard</td><td>User, Admin, Super Admin</td></tr>
+  <tr><td>5. Mark as Loaded</td><td>After loading the Excel into NAV, the invoices are marked as Loaded.</td><td>Mark As Loaded</td><td>User, Admin, Super Admin</td></tr>
+  <tr><td>6. Mark as Posted</td><td>Accounts checks each loaded invoice in NAV and marks it as Posted, or rejects it with a remark.</td><td>Mark As Posted</td><td>Accounts, Admin, Super Admin</td></tr>
+  <tr><td>7. Mark as Completed</td><td>When everything is finished in NAV, the invoice is marked as Completed. It now appears under Completed Invoices.</td><td>Mark As Completed</td><td>Accounts, Admin, Super Admin</td></tr>
+</table>
+<div class="role-note" data-roles="viewer"><p>As a Viewer you can follow every step on these screens, but you cannot do any of them. Buttons that change data show "Viewers have read-only access."</p></div>
+
+<h3>Step 1: Upload the PDFs</h3>
+<ol>
+  <li>Open <b>File Explorer</b> and choose the template (the vendor format) the invoices belong to.</li>
+  <li>Click <b>Upload PDFs</b>, or drag the files onto the screen.</li>
+  <li>PIIPS lists each file as loaded, already initiated or skipped.</li>
+</ol>
+<p>Tips that save work later:</p>
+<ul>
+  <li>For a PART invoice, you can put the PO No. at the end of the file name (for example <i>_SPRPUR-2026-12-01-00123</i>). PIIPS uses it if the PO cannot be read from the invoice.</li>
+  <li>For SERVICE and EXPENSES invoices, the NAV Vendor Code comes from the end of the file name or is written by hand on the PDF. EXPENSES invoices also need the G/L Code written by hand.</li>
+  <li>Upload clear PDFs. A poor scan is not guessed at: it goes to Unsupported with the reason "Poor PDF - not clear: ...", and you are asked to upload a clearer copy.</li>
+</ul>
+
+<h3>Step 2: Start processing</h3>
+<ol>
+  <li>Open the <b>Dashboard</b>, choose your templates and click <b>Start</b>.</li>
+  <li>The progress bar in the top bar fills as the files are read (its colour goes from green to blue as the run moves on). You can open other screens while it runs.</li>
+  <li>When the run ends, every invoice has a status, shown in the Run results, the Batches table and the status charts.</li>
+</ol>
+<p>Runs can also start on their own at set times. These are set up on the <b>Scheduler</b> by an Admin or Super Admin.</p>
+
+<h4>A PDF holding several invoices</h4>
+<p>Some vendors send several invoices in one PDF. PIIPS splits such a PDF into one PDF per invoice:</p>
+<ul>
+  <li>Each new PDF is named with the invoice number in front of the original file name, for example <i>INV1234</i> + <i>Vendor_Bills.pdf</i> becomes <i>INV1234Vendor_Bills.pdf</i>.</li>
+  <li>Copy pages and e-Way Bill pages go with their own invoice. An invoice printed twice is kept once.</li>
+  <li>The original upload is kept, unchanged, in the <b>ORIGINAL_UPLOADS</b> folder.</li>
+  <li>Each invoice is checked on its own. One invoice from the PDF can be READY TO LOAD while another goes to Unsupported, so look at each invoice's status, not just the file.</li>
+  <li>For EXPENSES, one G/L Code written anywhere in the PDF is used for every invoice in it that has no code of its own.</li>
+</ul>
+
+<h4>What PIIPS checks</h4>
+<ul>
+  <li><b>The format:</b> the invoice must match a trained template, recognised by the seller's GSTIN (or, for GST Unregistered vendors, by their own template). An unknown format becomes NEW TEMPLATE.</li>
+  <li><b>The scan quality:</b> every value the invoice needs must be read clearly. If not, the invoice goes to UNSUPPORTED with the reason.</li>
+  <li><b>Duplicates:</b> an invoice that was already processed becomes DUPLICATE.</li>
+  <li><b>PART invoices:</b> the Buyer's Order No. (SPRPUR number) must be found, and every part is checked against Service First (part, quantity, price).</li>
+  <li><b>SERVICE and EXPENSES invoices:</b> no Service First check. The NAV Vendor Code must be found, and for EXPENSES the G/L Code too.</li>
+</ul>
+
+<h3>Step 3: Fix what needs attention</h3>
+<table>
+  <tr><th>Status</th><th>Where to fix it</th></tr>
+  <tr><td>BUYER ORDER NO DOESN'T EXIST</td><td>Type the correct PO on <b>Buyer Order Entry</b>, or re-upload the PDF with the PO No. at the end of the file name.</td></tr>
+  <tr><td>DATA MISMATCH</td><td>Open the invoice on the Dashboard to see why. If the part description does not match Service First, use <b>Part Description Mapping</b>.</td></tr>
+  <tr><td>PENDING IN SF</td><td>Wait for the purchase to appear in Service First. The invoice is checked again on the next run.</td></tr>
+  <tr><td>UNSUPPORTED, NEW TEMPLATE, G/L CODE DOESN'T EXIST</td><td>Fix the cause (clearer scan, written G/L Code, vendor code in the file name) and upload the PDF again. A new vendor format needs training by the Super Admin.</td></tr>
+</table>
+<p>Statuses marked with a red <b>*</b> on the Dashboard can be processed again simply by re-uploading the PDF.</p>
+
+<h3>Step 4: Download the batch Excel and load it into NAV</h3>
+<ol>
+  <li>On the <b>Dashboard</b>, find the batch in the Batches table and click <b>Download</b>.</li>
+  <li>Enter the Document No. and Entry No. to start from, as asked. PIIPS fills in the Document Nos. using the template's PO Number Format.</li>
+  <li>The Excel contains only the batch's READY TO LOAD invoices.</li>
+  <li>Load the Excel into NAV.</li>
+</ol>
+<p>Only one batch per Document No. format can be downloaded or in progress at a time, so two people never use the same Document Nos. Teams with different formats (PART, SERVICE, EXPENSES) can work side by side.</p>
+
+<h3>Steps 5 to 7: Loaded, Posted, Completed</h3>
+<ol>
+  <li>On <b>Mark As Loaded</b>, tick the invoices you loaded into NAV and click <b>Mark as Loaded</b>. They move to LOADED (shown as LOADED IN NAV).</li>
+  <li>Accounts opens <b>Mark As Posted</b>, checks each invoice in NAV and clicks <b>Mark as Posted</b>. If something is wrong, Accounts clicks <b>Reject</b> and types a remark. A rejected invoice (REJECTED BY ACCOUNTS) returns to Mark As Loaded, at the top of the list, to be corrected and loaded again.</li>
+  <li>Finally, on <b>Mark As Completed</b>, the posted invoices are marked as Completed. A copy of each finished invoice is kept in the ALL_INVOICES folder, and the invoice is listed under <b>Completed Invoices</b>.</li>
+</ol>
+
+<h3>Finding an invoice at any step</h3>
+<p>Use <b>Invoice Search</b> to look up any invoice by its number or file name, open its PDF, see its details and its history. You can also ask <b>PIIPS GPT</b>, the chat button at the bottom-left of every screen (see the PIIPS GPT chapter).</p>

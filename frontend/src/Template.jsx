@@ -69,9 +69,14 @@ export default function Template({ user }) {
             const isActive = t.IsActive !== false;
             return { _key: key, template: key, entity: key.split("\\")[0],
                      invoiceType: key.split("\\")[1],
-                     po: t.PO_Number_Format || "", statics: count, isActive };
+                     po: t.PO_Number_Format || "", statics: count, isActive,
+                     allowScanned: !!t.AllowScannedPdfs, gstUnregistered: !!t.GstUnregistered };
           })}
           searchKeys={["template", "entity", "invoiceType", "po"]} empty="No templates yet."
+          defaultSortKey="invoiceType"
+          groupBy={(row) => row.invoiceType}
+          renderGroupHeader={(invoiceType) => <strong>{invoiceType}</strong>}
+          hidePaging
           columns={[
             { key: "template", label: "Template",
               render: (r) => <button className="btn-link mono" style={{ fontWeight: 600 }}
@@ -80,6 +85,14 @@ export default function Template({ user }) {
             { key: "invoiceType", label: "Invoice Type" },
             { key: "po", label: "PO Number Format" },
             { key: "statics", label: "Static values" },
+            { key: "gstUnregistered", label: "GST",
+              render: (r) => <span style={{ fontWeight: 600, color: r.gstUnregistered ? "var(--warning, #b45309)" : "var(--muted)" }}>
+                                {r.gstUnregistered ? "Unregistered" : "Registered"}
+                              </span> },
+            { key: "allowScanned", label: "Scanned/Photocopied",
+              render: (r) => <span style={{ fontWeight: 600, color: r.allowScanned ? "var(--success)" : "var(--muted)" }}>
+                                {r.allowScanned ? "Allowed" : "Not allowed"}
+                              </span> },
             { key: "isActive", label: "Status",
               render: (r) => <span style={{ fontWeight: 600, color: r.isActive ? "var(--success)" : "var(--danger)" }}>
                                 {r.isActive ? "Active" : "Inactive"}
@@ -130,8 +143,24 @@ function TemplateEdit({ data, sources, editKey, user, onBack }) {
 
   const [entity, setEntity] = useState(editKey ? editKey.split("\\")[0] : entities[0] || "");
   const [invoiceType, setInvoiceType] = useState(editKey ? editKey.split("\\")[1] : (invoiceTypes || [])[0] || "");
-  const [name, setName] = useState(editKey ? editKey.split("\\").slice(2).join("\\") : "");
+  // An unregistered vendor template is saved under the UnRegistered level
+  // (PT\\SERVICE\\UnRegistered\\Outlocation); the name box shows only the
+  // plain name and the tick below says which level it lives under.
+  const [gstUnregistered, setGstUnregistered] = useState(!!existing?.GstUnregistered);
+  const [name, setName] = useState(() => {
+    if (!editKey) return "";
+    const plain = editKey.split("\\").slice(2).join("\\");
+    return existing?.GstUnregistered ? plain.replace(/^unregistered[\\/]+/i, "") : plain;
+  });
+  const fullKey = `${entity}\\${invoiceType}\\${gstUnregistered ? "UnRegistered\\" : ""}${name.trim()}`;
   const [poFormat, setPoFormat] = useState(existing?.PO_Number_Format || "");
+  // Default when creating a new template, every invoice type: unchecked.
+  // A Super Admin can still turn it on per template - this is just the
+  // starting point, not a lock.
+  const defaultAllowScanned = () => false;
+  const [allowScannedPdfs, setAllowScannedPdfs] = useState(
+    editKey ? !!existing?.AllowScannedPdfs : defaultAllowScanned(invoiceType)
+  );
   const [values, setValues] = useState(() => {
     const v = {}; (sheets || []).forEach((s) => (v[s] = { ...(existing?.[s] || {}) })); return v;
   });
@@ -147,6 +176,7 @@ function TemplateEdit({ data, sources, editKey, user, onBack }) {
   // this screen first) renames again in place instead of looking up a
   // key that no longer exists and creating a duplicate row.
   const [currentKey, setCurrentKey] = useState(editKey || null);
+  const [saving, setSaving] = useState(false);
 
   // Purchase Line "No." is globally mapped to Service First (PART's own
   // Nav Item lookup), so the ordinary "already mapped -> not template-
@@ -157,11 +187,32 @@ function TemplateEdit({ data, sources, editKey, user, onBack }) {
   // is the one deliberate carve-out; PART's own "No." stays exactly as
   // hidden/Service-First-sourced as it always was.
   const isServiceNo = (sheet, col) => invoiceType === "SERVICE" && sheet === "Purchase Line" && col === "No.";
+  // "Location GST Reg. No." is this one receiving location's own fixed
+  // GST registration number - it never changes from one vendor's bill to
+  // the next, so it's configured once here same as any other Template
+  // static value, but it's read PDF-first at export time (see
+  // excel_export._link_override): a vendor that DOES print this
+  // consumer/buyer's GSTIN still wins, this static value only fills the
+  // gap when a particular bill states none at all (e.g. a GST-
+  // unregistered recipient, or a layout that just never prints it).
+  const isLocationGstReg = (sheet, col) => sheet === "Purchase Header" && col === "Location GST Reg. No.";
+  // Purchase Line "Description" is normally PDF-read (per-line, varies by
+  // invoice) so the ordinary "already mapped -> not template-editable" rule
+  // hides it - but a vendor whose own printed description is noise-filled
+  // can have it deliberately overridden here with one clean static value
+  // instead. When set, the invoice's real extracted description isn't
+  // discarded - it's diverted into "Narration" instead (see
+  // excel_export._description_override). Leave this field unconfigured
+  // (the ordinary case) and nothing changes: Description stays PDF-read,
+  // Narration stays blank, exactly as before.
+  const isDescriptionOverride = (sheet, col) => sheet === "Purchase Line" && col === "Description";
   const unmapped = (sheet) => (columns[sheet] || []).filter((c) =>
-    isServiceNo(sheet, c) || !(mapping[sheet] && mapping[sheet][c]));
+    isServiceNo(sheet, c) || isLocationGstReg(sheet, c) || isDescriptionOverride(sheet, c)
+    || !(mapping[sheet] && mapping[sheet][c]));
   const setVal = (sheet, col, val) => setValues((v) => ({ ...v, [sheet]: { ...v[sheet], [col]: val } }));
   const sourceOf = (sheet, col) => {
-    const base = isServiceNo(sheet, col) ? "Template" : ((sources[sheet] || {})[col] || "Template");
+    const base = (isServiceNo(sheet, col) || isLocationGstReg(sheet, col) || isDescriptionOverride(sheet, col))
+      ? "Template" : ((sources[sheet] || {})[col] || "Template");
     const hasStatic = Boolean((values[sheet] || {})[col]);
     return base === "Template" && !hasStatic ? "None" : base;
   };
@@ -171,8 +222,29 @@ function TemplateEdit({ data, sources, editKey, user, onBack }) {
     setAddedFields((a) => ({ ...a, [sheet]: [...(a[sheet] || []), col] }));
     setPendingField((p) => ({ ...p, [sheet]: "" }));
   };
+  // Clears this column's static value (so Save drops it, deactivating the
+  // row server-side - see usp_SaveTemplate's "NOT MATCHED BY SOURCE" merge
+  // branch) and un-adds it, so the row disappears from the list via an
+  // explicit action instead of vanishing the instant its text field is
+  // typed down to empty.
+  const removeField = (sheet, col) => {
+    setValues((v) => {
+      const next = { ...v, [sheet]: { ...(v[sheet] || {}) } };
+      delete next[sheet][col];
+      return next;
+    });
+    setAddedFields((a) => ({ ...a, [sheet]: (a[sheet] || []).filter((c) => c !== col) }));
+  };
+
+  const isSuperAdmin = ["super admin", "developer"].includes((user?.user_type || "").toLowerCase());
+  const onInvoiceTypeChange = (it) => {
+    setInvoiceType(it);
+    if (!editKey) setAllowScannedPdfs(defaultAllowScanned(it));
+  };
 
   const onSave = async () => {
+    if (saving) return;                 // ignore a second click while the save is in flight
+    setSaving(true);
     setMessage(null);
     const staticObj = {};
     (sheets || []).forEach((s) => {
@@ -183,10 +255,19 @@ function TemplateEdit({ data, sources, editKey, user, onBack }) {
       const r = await saveTemplate({
         entity, invoice_type: invoiceType, name, po_format: poFormat, static: staticObj,
         user_id: user?.user_id, original_key: currentKey || undefined,
+        allow_scanned_pdfs: allowScannedPdfs,
+        gst_unregistered: gstUnregistered,
       });
       setMessage({ ok: true, text: currentKey && currentKey !== r.key ? `Renamed to "${r.key}".` : `Saved "${r.key}".` });
       setCurrentKey(r.key);
-    } catch (e) { setMessage({ ok: false, text: e.message }); }
+      // On success, go back to the Templates list (it refreshes there, so the
+      // new/updated template shows up). Short pause so the "Saved" message is
+      // seen first. Button stays disabled until we leave.
+      setTimeout(() => onBack(), 800);
+    } catch (e) {
+      setMessage({ ok: false, text: e.message });
+      setSaving(false);
+    }
   };
 
   return (
@@ -206,7 +287,7 @@ function TemplateEdit({ data, sources, editKey, user, onBack }) {
           </div>
           <div className="field" style={{ flex: "0 0 140px" }}>
             <label className="label">Invoice Type</label>
-            <select value={invoiceType} disabled={!!editKey} onChange={(e) => setInvoiceType(e.target.value)}>
+            <select value={invoiceType} disabled={!!editKey} onChange={(e) => onInvoiceTypeChange(e.target.value)}>
               {(invoiceTypes || []).map((it) => <option key={it} value={it}>{it}</option>)}
             </select>
           </div>
@@ -219,10 +300,46 @@ function TemplateEdit({ data, sources, editKey, user, onBack }) {
             <input value={poFormat} onChange={(e) => setPoFormat(e.target.value)} placeholder="PO-2627-" />
           </div>
         </div>
+        <div className="field" style={{ marginTop: 10 }}>
+          <label style={{ display: "inline-flex", alignItems: "center", gap: 10, cursor: "pointer" }}>
+            <input type="checkbox" checked={gstUnregistered}
+                   onChange={(e) => setGstUnregistered(e.target.checked)} />
+            <span>GST Unregistered vendor template</span>
+          </label>
+          <p className="hint" style={{ marginTop: 4 }}>
+            Tick for vendors with no GST number. The template is kept under its own
+            UnRegistered level, apart from the GST-registered templates.
+            Template path: <b className="mono">{fullKey}</b>
+          </p>
+        </div>
+        {isSuperAdmin && (
+          <div className="field" style={{ marginTop: 10 }}>
+            <label style={{ display: "inline-flex", alignItems: "center", gap: 10, cursor: "pointer" }}>
+              <input type="checkbox" checked={allowScannedPdfs}
+                     onChange={(e) => setAllowScannedPdfs(e.target.checked)} />
+              <span>Allow scanned/photocopied PDFs for this template</span>
+            </label>
+            <p className="hint" style={{ marginTop: 4 }}>
+              By default a scanned/photocopied invoice (no embedded text layer) under this
+              template is rejected as unsupported rather than OCR-read. Turning this on lets
+              one be OCR-extracted instead — safe here since this template's layout is already
+              trained, so it'll simply match (or fail to match) the same trained format as any
+              other invoice. A genuine handheld photo is still rejected either way.
+            </p>
+          </div>
+        )}
         <p className="hint">Enter static values for columns <b>not mapped</b> in Field Mapping. Mapped columns are filled from the invoice JSON and hidden here.</p>
       </div>
 
-      {(sheets || []).map((sheet) => {
+      {(sheets || [])
+        // SERVICE/EXPENSES never call Service First at all, so Reservation
+        // Entry has no real data source for either - every field in it
+        // would only ever be a meaningless static placeholder (Positive,
+        // Reservation Status, Qty. to Handle (Base), ...), never anything
+        // an actual invoice needs. Hidden entirely for these two types;
+        // PART still configures it exactly as before.
+        .filter((sheet) => !(sheet === "Reservation Entry" && ["SERVICE", "EXPENSES"].includes(invoiceType)))
+        .map((sheet) => {
         const added = addedFields[sheet] || [];
         // On load, only columns that already have a saved value (source
         // "Template") - blank/"None" columns stay hidden unless explicitly
@@ -233,9 +350,22 @@ function TemplateEdit({ data, sources, editKey, user, onBack }) {
           .map((col) => ({ _key: col, column: col, source: sourceOf(sheet, col) }));
 
         // Candidates for the dropdown: blank, not-yet-added "None" columns.
-        const noneOptions = unmapped(sheet).filter(
-          (col) => sourceOf(sheet, col) === "None" && !added.includes(col)
-        );
+        // Purchase Line's "Description"/"Narration" are mutually exclusive -
+        // Narration only ever holds the invoice's own real description as
+        // an automatic side effect of overriding Description with a static
+        // value (see excel_export._description_override), so once either
+        // one is configured the other is hidden rather than offered as a
+        // second, independently-set static field.
+        const configuredCols = rows.map((r) => r.column);
+        const descNarrationPair = ["Description", "Narration"];
+        const noneOptions = unmapped(sheet).filter((col) => {
+          if (sourceOf(sheet, col) !== "None" || added.includes(col)) return false;
+          if (sheet === "Purchase Line" && descNarrationPair.includes(col)) {
+            const other = col === "Description" ? "Narration" : "Description";
+            if (configuredCols.includes(other)) return false;
+          }
+          return true;
+        });
 
         const addControls = (
           <>
@@ -267,13 +397,18 @@ function TemplateEdit({ data, sources, editKey, user, onBack }) {
                            onChange={(e) => setVal(sheet, r.column, e.target.value)}
                            placeholder="static value" />
                   ) },
+                { key: "remove", label: "", sortable: false,
+                  render: (r) => (
+                    <button className="btn btn-subtle btn-sm"
+                            onClick={() => removeField(sheet, r.column)}>Remove</button>
+                  ) },
               ]} />
           </div>
         );
       })}
 
       <div className="card">
-        <button className="btn btn-primary" onClick={onSave} disabled={!entity || !invoiceType || !name.trim()}>Save Template</button>
+        <button className="btn btn-primary" onClick={onSave} disabled={saving || !entity || !invoiceType || !name.trim()}>{saving ? "Saving…" : "Save Template"}</button>
         {message && <span style={{ marginLeft: 14, fontWeight: 600, color: message.ok ? "var(--success)" : "var(--danger)" }}>{message.text}</span>}
       </div>
     </div>

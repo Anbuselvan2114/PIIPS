@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { Logo, AnnouncementBell, JobBanner } from "./components";
+import { Logo, AnnouncementBell, HeaderProgress, fmtPct } from "./components";
 import Dashboard from "./Dashboard";
 import Configuration from "./Configuration";
 import DatabaseConfig from "./DatabaseConfig";
@@ -22,11 +22,15 @@ import ForgotPassword from "./ForgotPassword";
 import ChangePassword from "./ChangePassword";
 import MailSettings from "./MailSettings";
 import Announcement from "./Announcement";
+import Scheduler from "./Scheduler";
+import PerformanceSettings from "./PerformanceSettings";
 import Manuals from "./Manuals";
 import Publish from "./Publish";
 import Reports from "./Reports";
+import GptChat from "./GptChat";
 import { getConfig, getVersion, getRoleMenus, setToken, getToken, logoutSession } from "./api";
-import { MENU, HIDDEN_MENU_KEYS } from "./menuConfig";
+import { MENU, HIDDEN_MENU_KEYS, SUPER_ADMIN_ONLY_KEYS } from "./menuConfig";
+import MenuIcon from "./menuIcons";
 
 // Fallback used until /api/role-menus answers (and if it ever fails) - also
 // exactly what a brand new deployment's tbl_RoleMenu is seeded with (see
@@ -77,7 +81,7 @@ const PAGES = {
   vendorcode: VendorCodeEntry,
   partdescupdate: PartDescriptionUpdate,
   load: Load, post: Post, complete: Complete, manual: Manuals,
-  publish: Publish, mailsettings: MailSettings, announcement: Announcement,
+  publish: Publish, mailsettings: MailSettings, announcement: Announcement, scheduler: Scheduler, performance: PerformanceSettings,
   rolemenus: RoleMenuAccess,
   reports: Reports,
 };
@@ -105,8 +109,14 @@ const loadUser = () => {
 export default function App() {
   const [user, setUser] = useState(loadUser);
   const [authView, setAuthView] = useState("login");
-  const [page, setPage] = useState("dashboard");
+  // Remember the page across a browser refresh (otherwise F5 always drops
+  // you back on the Dashboard). A fresh login still starts on Dashboard
+  // (see onSuccess below); only a reload restores the last page.
+  const [page, setPage] = useState(() => localStorage.getItem("piips_page") || "dashboard");
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem("piips_collapsed") === "1");
+  // How far a scheduled run has got (null = none going): the Scheduler menu
+  // button fills like a progress bar, with a flash moving left to right.
+  const [scheduledPct, setScheduledPct] = useState(null);
   const [theme, setTheme] = useState(() => localStorage.getItem("piips_theme") || "standard");
   // null = still checking. Logging in needs a working DB, so a fresh
   // deploy with an empty/missing config.json would otherwise strand
@@ -182,12 +192,22 @@ export default function App() {
     localStorage.setItem("piips_theme", theme);
   }, [theme]);
 
+  // Keep the remembered page in step with where the user is, so a refresh
+  // returns here instead of the Dashboard.
+  useEffect(() => { localStorage.setItem("piips_page", page); }, [page]);
+
   // Casual deterrents only, not real security - DevTools is a feature of
   // the user's own browser and cannot be blocked from the page they're
   // viewing (a different shortcut, the browser menu, or an external tool
   // always gets there). Anything that actually matters is enforced
   // server-side regardless of what's visible here.
+  // The Super Admin is exempt: they may right-click and open DevTools to
+  // inspect the page. Everyone else has right-click and the DevTools
+  // shortcuts blocked. Re-runs on login/logout so the exemption follows
+  // whoever is signed in.
   useEffect(() => {
+    const isSuperAdmin = (user?.user_type || "").toLowerCase() === "super admin";
+    if (isSuperAdmin) return undefined;   // Super Admin may inspect the page
     const blockContextMenu = (e) => e.preventDefault();
     const blockDevToolsKeys = (e) => {
       const key = e.key.toUpperCase();
@@ -201,7 +221,7 @@ export default function App() {
       document.removeEventListener("contextmenu", blockContextMenu);
       document.removeEventListener("keydown", blockDevToolsKeys);
     };
-  }, []);
+  }, [user]);
 
   const toggleCollapsed = () => {
     setCollapsed((c) => { localStorage.setItem("piips_collapsed", c ? "0" : "1"); return !c; });
@@ -273,9 +293,21 @@ export default function App() {
   const roleKey = (user.user_type || "").toLowerCase();
   const allowed = ["super admin", "developer"].includes(roleKey)
     ? MENU.map(([k]) => k)
-    : roleMenus[roleKey] || DEFAULT_ROLE_MENUS.user;
-  const menu = MENU.filter(([k]) => allowed.includes(k));
-  const activePage = allowed.includes(page) ? page : menu[0][0];
+    : (roleMenus[roleKey] || DEFAULT_ROLE_MENUS.user)
+        // Every user sees the Scheduler; only Super Admin + Admin can change it
+        // (Scheduler.jsx hides the buttons, app.py enforces it).
+        .concat(["scheduler"]);
+  // Publish stages a build from the developer's own machine, so it is only
+  // meaningful on the local dev URL (http://localhost:5000). It must never
+  // show on the UAT (10.0.1.210:8080) or live (…:8010) servers - gate it on
+  // the browser host, on top of the existing Super Admin-only visibility.
+  const isLocalDev =
+    ["localhost", "127.0.0.1"].includes(window.location.hostname) &&
+    window.location.port === "5000";
+  const menu = MENU.filter(([k]) => allowed.includes(k)
+    && (!SUPER_ADMIN_ONLY_KEYS.includes(k) || roleKey === "super admin")
+    && (k !== "publish" || isLocalDev));
+  const activePage = menu.some(([k]) => k === page) ? page : menu[0][0];
   const Active = PAGES[activePage];
   const title = (MENU.find(([k]) => k === activePage) || [, "PIIPS"])[1];
 
@@ -303,19 +335,25 @@ export default function App() {
           </div>
         </div>
 
+        <div className="sidebar-menu">
         {groups.map((g) => (
           <div key={g.name}>
             <div className="nav-group-label">{g.name}</div>
             {g.items.map(([k, label, ico]) => (
-              <div key={k} title={label}
+              <div key={k}
+                   title={k === "scheduler" && scheduledPct != null
+                     ? `${label} - scheduled run ${fmtPct(scheduledPct)}% done` : label}
                    className={`nav-item${activePage === k ? " active" : ""}${
-                     HIDDEN_MENU_KEYS.includes(k) ? " nav-item-hidden" : ""}`}
+                     HIDDEN_MENU_KEYS.includes(k) ? " nav-item-hidden" : ""}${
+                     k === "scheduler" && scheduledPct != null ? " nav-progress" : ""}`}
+                   style={k === "scheduler" && scheduledPct != null ? { "--pct": `${scheduledPct}%` } : undefined}
                    onClick={() => setPage(k)}>
-                <span className="ico">{ico}</span><span className="nav-label">{label}</span>
+                <span className="ico"><MenuIcon k={k} fallback={ico} /></span><span className="nav-label">{label}</span>
               </div>
             ))}
           </div>
         ))}
+        </div>
 
         <div className="sidebar-footer">
           <div className="user-chip">
@@ -326,7 +364,7 @@ export default function App() {
             </div>
           </div>
           <div className="nav-item" onClick={logout} title="Logout" style={{ color: "#fca5a5" }}>
-            <span className="ico">⏻</span><span className="nav-label">Logout</span>
+            <span className="ico"><MenuIcon k="logout" fallback="⏻" /></span><span className="nav-label">Logout</span>
           </div>
         </div>
       </nav>
@@ -336,6 +374,7 @@ export default function App() {
           <button className="toggle" onClick={toggleCollapsed} title={collapsed ? "Expand menu" : "Collapse menu"}>☰</button>
           <h1>{title}</h1>
           <div style={{ flex: 1 }} />
+          <HeaderProgress user={user} onScheduledChange={setScheduledPct} />
           <AnnouncementBell />
           <label className="theme-select" title="Theme">
             <span className="ico">🎨</span>
@@ -348,15 +387,16 @@ export default function App() {
           </label>
         </header>
         <div className="content" style={{ flex: 1 }}>
-          <JobBanner hidden={activePage === "dashboard"} />
           {Active ? <Active user={user} onRoleMenusSaved={refreshRoleMenus} /> : null}
         </div>
-        <div className="hint" style={{ textAlign: "center", padding: "14px 28px",
+        {/* stays at the bottom of the screen while the page scrolls */}
+        <div className="hint app-footer" style={{ textAlign: "center", padding: "10px 28px",
                                         borderTop: "1px solid var(--border)", whiteSpace: "nowrap" }}>
           © 2026 Precision Techserve Madras Pvt. Ltd. All Rights Reserved. —
           Precision Intelligent Invoice Processing Suite (PIIPS){appVersion ? ` v${appVersion}` : ""}
         </div>
       </div>
+      <GptChat collapsed={collapsed} />
     </div>
   );
 }

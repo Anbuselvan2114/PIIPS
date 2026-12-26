@@ -1,0 +1,74 @@
+<h2>Welcome to PIIPS</h2>
+<p>PIIPS (Precision Intelligent Invoice Processing Suite) is a Precision Group product. It reads vendor invoice PDFs, picks out the details NAV needs (vendor, invoice number, dates, items, amounts, GST and so on), checks them, and prepares them as an Excel file that is loaded into NAV. After that, PIIPS keeps track of each invoice until it is Loaded, Posted and Completed in NAV.</p>
+<p>In short, PIIPS saves you from typing invoices by hand. You upload the PDFs, PIIPS reads them, you fix the few that need attention, and the rest are ready to load.</p>
+
+<h3>The three kinds of invoice</h3>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>PART</td><td>Invoices for spare parts bought against a purchase order. PIIPS reads the Buyer's Order No. (an SPRPUR number) and checks each part against Service First.</td></tr>
+  <tr><td>SERVICE</td><td>Invoices for services. There is no purchase order and Service First is not checked. The NAV Vendor Code comes from the end of the file name or is written by hand on the PDF.</td></tr>
+  <tr><td>EXPENSES</td><td>Expense bills such as telephone or utility bills. Like SERVICE, but every line also needs a G/L Code written by hand on the PDF.</td></tr>
+</table>
+
+<h3>Roles and what each one does</h3>
+<p>Every person has one role. The role decides which menus you see in the sidebar. The server checks the same rules, so a screen you cannot see cannot be used another way either.</p>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>User</td><td>Uploads invoice PDFs, starts processing, fixes missing Buyer Order Nos and part descriptions, and marks invoices as Loaded after loading the Excel into NAV.</td></tr>
+  <tr><td>Accounts</td><td>Checks loaded invoices in NAV, marks them as Posted (or rejects them with a remark), and later marks them as Completed.</td></tr>
+  <tr><td>Admin</td><td>Does everything a User and Accounts person can do, and also looks after folders, the Service First link, templates, Excel columns and user accounts for User and Accounts staff.</td></tr>
+  <tr><td>Super Admin</td><td>Sees every menu. Also sets up the database, mail server, field mapping, screen access, announcements, schedules, performance, training and publishing.</td></tr>
+  <tr><td>Viewer</td><td>Can look at invoice screens and reports but cannot change anything. Any button that would change data is refused with the message "Viewers have read-only access."</td></tr>
+</table>
+
+<h3>Which menus each role sees (default setup)</h3>
+<p>A Super Admin can change this on the Screen Access menu, so your sidebar may differ a little.</p>
+<table>
+  <tr><th>Menu</th><th>User</th><th>Accounts</th><th>Admin</th><th>Super Admin</th><th>Viewer</th></tr>
+  <tr><td>Dashboard</td><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes (read only)</td></tr>
+  <tr><td>File Explorer</td><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes (read only)</td></tr>
+  <tr><td>Manual</td><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes</td><td>Only if a Super Admin adds it</td></tr>
+  <tr><td>Invoice Search</td><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
+  <tr><td>Scheduler</td><td>View only</td><td>View only</td><td>Yes</td><td>Yes</td><td>View only</td></tr>
+  <tr><td>Buyer Order Entry</td><td>Yes</td><td>-</td><td>Yes</td><td>Yes</td><td>Yes (read only)</td></tr>
+  <tr><td>Part Description Mapping</td><td>Yes</td><td>-</td><td>Yes</td><td>Yes</td><td>Yes (read only)</td></tr>
+  <tr><td>Mark As Loaded</td><td>Yes</td><td>-</td><td>Yes</td><td>Yes</td><td>Yes (read only)</td></tr>
+  <tr><td>Mark As Posted</td><td>-</td><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes (read only)</td></tr>
+  <tr><td>Mark As Completed</td><td>-</td><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes (read only)</td></tr>
+  <tr><td>Completed Invoices</td><td>-</td><td>-</td><td>-</td><td>Yes</td><td>Yes</td></tr>
+  <tr><td>Reports</td><td>-</td><td>-</td><td>-</td><td>Yes</td><td>Yes</td></tr>
+  <tr><td>Folder Configuration</td><td>-</td><td>-</td><td>Yes</td><td>Yes</td><td>-</td></tr>
+  <tr><td>Database Configuration</td><td>-</td><td>-</td><td>-</td><td>Yes</td><td>-</td></tr>
+  <tr><td>API Configuration</td><td>-</td><td>-</td><td>Yes</td><td>Yes</td><td>-</td></tr>
+  <tr><td>Template</td><td>-</td><td>-</td><td>Yes</td><td>Yes</td><td>-</td></tr>
+  <tr><td>Mail Server Configuration</td><td>-</td><td>-</td><td>-</td><td>Yes</td><td>-</td></tr>
+  <tr><td>Performance Settings</td><td>-</td><td>-</td><td>-</td><td>Yes</td><td>-</td></tr>
+  <tr><td>Create Field</td><td>-</td><td>-</td><td>Yes</td><td>Yes</td><td>-</td></tr>
+  <tr><td>Field Mapping</td><td>-</td><td>-</td><td>-</td><td>Yes</td><td>-</td></tr>
+  <tr><td>User Management</td><td>-</td><td>-</td><td>Yes</td><td>Yes</td><td>-</td></tr>
+  <tr><td>Screen Access</td><td>-</td><td>-</td><td>-</td><td>Yes</td><td>-</td></tr>
+  <tr><td>Announcement</td><td>-</td><td>-</td><td>-</td><td>Yes</td><td>-</td></tr>
+  <tr><td>Publish</td><td>-</td><td>-</td><td>-</td><td>Yes</td><td>-</td></tr>
+  <tr><td>Model Training</td><td>-</td><td>-</td><td>-</td><td>Yes</td><td>-</td></tr>
+</table>
+<div class="role-note" data-roles="viewer"><p>As a Viewer you can open the screens listed for you and look at everything on them, but every change (Save, Start, Upload, Mark as ..., and so on) is refused. Some screens still show these buttons; pressing them simply shows "Viewers have read-only access."</p></div>
+<div class="role-note" data-roles="superadmin"><p>As Super Admin you always see every menu, whatever the Screen Access settings say.</p></div>
+
+<h3>Getting this manual</h3>
+<ol>
+  <li>Sign in to PIIPS.</li>
+  <li>Click <b>Manual</b> in the sidebar (in the Main group).</li>
+  <li>Next to <b>User Manual</b>, click <b>Download</b>. You always get the manual for your own role.</li>
+</ol>
+<p>Every downloaded PDF is stamped with your user name, your role and the download date.</p>
+<div class="role-note" data-roles="superadmin"><p>The Manual screen also offers the <b>Developer Manual</b> and the <b>Deployment Guide</b>. These are for Super Admin only.</p></div>
+<div class="role-note" data-roles="viewer"><p>The Manual menu is not part of the Viewer's default menus. If you need it, ask a Super Admin to tick it for Viewer on the Screen Access menu.</p></div>
+
+<h3>How this manual is arranged</h3>
+<ul>
+  <li><b>Signing in and finding your way around</b>: signing in, passwords, themes and the sidebar.</li>
+  <li><b>How an invoice moves through PIIPS</b>: the whole journey from upload to Completed.</li>
+  <li><b>Invoice statuses</b>: what every status means and what to do about it.</li>
+  <li><b>PIIPS GPT</b>: the chat helper at the bottom-left of every screen.</li>
+  <li>Then one chapter for each menu you can see, in sidebar order.</li>
+</ul>

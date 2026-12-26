@@ -1,0 +1,42 @@
+<h2>Screen Access</h2>
+<p>This screen decides which menus each role sees in the sidebar.</p>
+<p><b>Who can use it:</b> Super Admin only.</p>
+
+<h3>What this screen shows</h3>
+<p>The screen is one table. Each row is a menu, grouped under the same headings as the sidebar (Main, Review &amp; Update, Accounts, Configuration, Mapping, Access Control, Others). Each column is a role: <b>Admin</b>, <b>User</b>, <b>Accounts</b> and <b>Viewer</b>. A tick means that role sees that menu.</p>
+<figure data-shot="rolemenus" data-caption="The Screen Access table"></figure>
+<p>Super Admin is not in the table. A Super Admin always sees every menu, including this one.</p>
+
+<h3>Menus that are not in the table</h3>
+<p>Some menus are fixed and cannot be changed here:</p>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>Screen Access</td><td>Super Admin only, always. It controls who can reach every other screen, so it can never be given to another role.</td></tr>
+  <tr><td>Scheduler</td><td>Shown to everyone. Only Super Admin and Admin can change schedules; everyone else sees it read only.</td></tr>
+  <tr><td>Performance Settings</td><td>Super Admin only, always.</td></tr>
+  <tr><td>Completed Invoices and Reports</td><td>Super Admin, and Viewer by default. They cannot be given to Admin, User or Accounts.</td></tr>
+</table>
+
+<h3>Change which menus a role sees</h3>
+<ol>
+  <li>Find the menu's row.</li>
+  <li>Tick the box in a role's column to show the menu to that role, or untick it to hide it.</li>
+  <li>Repeat for any other menus and roles.</li>
+  <li>Click <b>Save Screen Access</b>. The button shows "Saving…", then the message "Screen access saved." appears.</li>
+</ol>
+<p>The new settings are used straight away. People who are already signed in may need to reload the page to see their new sidebar.</p>
+<p>PIIPS checks the same settings on the server, so hiding a menu also blocks its actions for that role. The default settings are shown in the table "Which menus each role sees (default setup)" at the start of this manual.</p>
+
+<h3>Things to keep in mind</h3>
+<ul>
+  <li>Giving a Viewer a menu lets them look at it, but they still cannot change anything. Every change is refused with "Viewers have read-only access."</li>
+  <li>Some screens also have their own limits whatever is ticked here. For example, Model Training, Publish, Announcement and Mail Server Configuration actions are always Super Admin only, and an Admin on User Management can only change User, Accounts and Viewer accounts.</li>
+  <li>If you untick everything for a role, people with that role have no menus after signing in.</li>
+</ul>
+
+<h3>Messages you may see</h3>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>Screen access saved.</td><td>Your changes are saved.</td></tr>
+  <tr><td>Couldn't load screen access: ...</td><td>The settings could not be read. Click <b>Retry</b>. If it keeps failing, check that the database is reachable.</td></tr>
+</table>

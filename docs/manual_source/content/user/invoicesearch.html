@@ -1,0 +1,71 @@
+<h2>Invoice Search</h2>
+<p>Invoice Search finds an invoice by its Invoice No. and shows its file, vendor, batch, current status and the full history of who did what and when.</p>
+<p><b>Who can use it:</b> everyone (User, Accounts, Admin, Super Admin and Viewer). It is a look-up screen only; nothing is changed here.</p>
+
+<figure data-shot="invoicesearch" data-caption="The Invoice Search screen"></figure>
+
+<h3>Search for an invoice</h3>
+<ol>
+  <li>Click <b>Invoice Search</b> in the sidebar (Main group).</li>
+  <li>In the box <i>Invoice No., e.g. AVS/26-27/00668</i>, type the invoice number or a part of it.</li>
+  <li>After you type two or more characters, a short list of matching invoices drops down under the box. Each entry shows the Invoice No. and, below it, the file name and vendor. Click one to search for it straight away.</li>
+  <li>Or press <b>Enter</b>, or click <b>Search</b>. The button shows "Searching…" while PIIPS looks.</li>
+  <li>The results table appears under the box. If nothing matches, you see "No invoice matches that Invoice No."</li>
+</ol>
+<figure data-shot="invoicesearch__results" data-caption="Search results, with the drop-down list of matching invoices"></figure>
+
+<h3>The results table</h3>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>File Name</td><td>The name of the invoice's PDF. Click it to open the PDF in a viewer.</td></tr>
+  <tr><td>Invoice No.</td><td>The vendor's invoice number as read by PIIPS.</td></tr>
+  <tr><td>Vendor Name</td><td>The vendor (seller) on the invoice.</td></tr>
+  <tr><td>Batch</td><td>The batch the invoice was read in. The name shows the date, time, template and invoice type.</td></tr>
+  <tr><td>Batch Status</td><td>How far the whole batch has got (for example CREATED, IN PROGRESS, LOADED).</td></tr>
+  <tr><td>File Status</td><td>The invoice's own current status (for example READY TO LOAD, DATA MISMATCH, POSTED). See the chapter on invoice statuses for what each one means.</td></tr>
+  <tr><td>Details</td><td>Shows every NAV field PIIPS has for the invoice. PART invoices only.</td></tr>
+  <tr><td>History</td><td>Shows the invoice's timeline of events.</td></tr>
+</table>
+<p>Click a column heading to sort by it. Use <b>Rows</b> at the bottom to show 10, 20, 30 or All rows per page, and <b>‹ Prev</b> / <b>Next ›</b> to move between pages.</p>
+
+<h3>View the PDF</h3>
+<ol>
+  <li>Click the file name in the <b>File Name</b> column.</li>
+  <li>The PDF opens in a window inside PIIPS. "Opening the PDF…" shows while it loads.</li>
+  <li>Only the pages of this invoice are shown. If the vendor sent several invoices in one PDF, you see just the pages of the invoice you clicked.</li>
+  <li>Use the viewer's own buttons to zoom, print or save the PDF. Click <b>Close</b> (or the X) to go back.</li>
+</ol>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>This PDF is no longer available</td><td>The file has been deleted or moved out of the PIIPS folders. The invoice details saved in PIIPS are not affected. Ask your administrator to put the file back, or upload the PDF again.</td></tr>
+  <tr><td>The PDF could not be opened</td><td>PIIPS could not reach the file just now. Try again in a moment.</td></tr>
+</table>
+
+<h3>Details (PART invoices)</h3>
+<p>The <b>Details</b> button opens a window titled "Details — &lt;Invoice No.&gt;" with every field that goes to NAV and its current value, arranged in tabs:</p>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>Purchase Header</td><td>The invoice-level fields, such as vendor numbers, Pay-to and Ship-to name and address, dates, Location Code and Vendor Invoice No.</td></tr>
+  <tr><td>Purchase Line</td><td>One box per item line (Purchase Line 1, Purchase Line 2 ...), with No., Description, Quantity, Direct Unit Cost, Line Amount, HSN/SAC Code, GST details and so on.</td></tr>
+  <tr><td>Reservation</td><td>One box per reservation entry. This tab appears only when the invoice has reservation entries.</td></tr>
+</table>
+<p>Every field is listed, including blank ones. A blank field shows a dash (—). Nothing is hidden for being empty or optional. Who changed what is not shown here; use History for that.</p>
+<figure data-shot="invoicesearch__details" data-caption="The Details window, Purchase Header tab"></figure>
+
+<h3>History</h3>
+<p>The <b>History</b> button opens a window titled "History — &lt;Invoice No.&gt;" with a timeline of events in date order. Each entry shows:</p>
+<ul>
+  <li>what happened (for example processed, Buyer Order No. set, part description updated, Loaded, Posted, Completed),</li>
+  <li>the date and time,</li>
+  <li>who did it, and the status change, for example "READY TO LOAD → LOADED",</li>
+  <li>any extra detail, such as a remark.</li>
+</ul>
+<p>If a part of an entry was not recorded, it shows "Unknown". If nothing has been recorded yet, you see "No tracking history recorded for this invoice yet."</p>
+
+<h3>Tips</h3>
+<ul>
+  <li>Search for the last few digits of the invoice number if you are not sure of the full format.</li>
+  <li>The same invoice number can belong to more than one vendor. Check the Vendor Name column.</li>
+  <li>An invoice split from a multi-invoice PDF has its own row, with its own file name (the invoice number in front of the original name).</li>
+</ul>
+<div class="role-note" data-roles="viewer"><p>Invoice Search is fully available to Viewers. Viewing the PDF, Details and History does not change anything.</p></div>

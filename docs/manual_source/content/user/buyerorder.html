@@ -1,0 +1,57 @@
+<h2>Buyer Order Entry</h2>
+<p>Buyer Order Entry lists the PART invoices whose Buyer's Order No. (the SPRPUR purchase order number) could not be read, so you can type in the correct number and send the invoice on its way.</p>
+<p><b>Who can use it:</b> User, Admin and Super Admin. Viewer can open it read only.</p>
+
+<figure data-shot="buyerorder" data-caption="The Buyer Order Entry screen"></figure>
+
+<h3>Why invoices come here</h3>
+<p>Every PART invoice must carry a Buyer's Order No. in the form SPRPUR/YYYY/MM/DD-NNNNN, for example SPRPUR/2026/04/27-83650. PIIPS reads it from the PDF. When the number is missing, unreadable or doubtful, the invoice gets the status BUYER ORDER NO DOESN'T EXIST and appears on this screen. Nothing reaches the Load step without a confirmed PO number, and a batch cannot be downloaded while one of its invoices still has no Buyer Order No.</p>
+
+<h3>What the screen shows</h3>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>Invoice No.</td><td>The invoice number, underlined. Click it to open the invoice PDF (only this invoice's pages) so you can read the PO, for example one written by hand.</td></tr>
+  <tr><td>File</td><td>The PDF file name. For an invoice split from a multi-invoice PDF, the name starts with the invoice number, for example <i>BIS096BABA INFOTECH SOLUTION.pdf</i>.</td></tr>
+  <tr><td>Vendor</td><td>The vendor on the invoice.</td></tr>
+  <tr><td>Batch</td><td>The batch the invoice was read in.</td></tr>
+  <tr><td>Buyer Order No</td><td>The box where you type the correct PO number. The grey example text shows the format.</td></tr>
+  <tr><td>Save</td><td>Saves the PO number for that row and checks the invoice again.</td></tr>
+  <tr><td>Refresh</td><td>Reads the list again.</td></tr>
+  <tr><td>Search…</td><td>Finds rows by Invoice No., file name, vendor or batch.</td></tr>
+</table>
+<p>Use <b>Rows</b> at the bottom to show 10, 20, 30 or All rows per page. When the list is empty you see "No invoices are waiting for a Buyer Order No."</p>
+
+<h3>Enter a Buyer Order No.</h3>
+<ol>
+  <li>Click <b>Buyer Order Entry</b> in the sidebar (Review &amp; Update group).</li>
+  <li>Find the invoice. Use <b>Search…</b> if the list is long.</li>
+  <li>Click the <b>Invoice No.</b> to open the PDF and find the PO number. Close the PDF window.</li>
+  <li>Type the full PO number in the <b>Buyer Order No</b> box on that row, with the slashes, for example SPRPUR/2026/04/27-83650.</li>
+  <li>Click <b>Save</b>. The button shows "Saving…".</li>
+  <li>PIIPS checks the invoice again, including against Service First. A green message shows the result, for example "11645: READY TO LOAD".</li>
+  <li>If no other problem remains, the invoice leaves this list and moves on (for example to READY TO LOAD). If another problem is found, the message gives the new status and the reason, for example DATA MISMATCH with the reason; follow up on the right screen.</li>
+</ol>
+
+<h3>Another way: put the PO number in the file name</h3>
+<p>Instead of typing the number here, you can add it to the end of the PDF's file name and upload the file again on File Explorer:</p>
+<ol>
+  <li>Rename the PDF on your computer. After the existing name, add an underscore and the PO number with dashes instead of slashes (a file name cannot contain "/"): <b>_SPRPUR-YYYY-MM-DD-NNNNN</b>. For example <i>Avantika - 194.pdf</i> becomes <i>Avantika - 194_SPRPUR-2026-09-10-86617.pdf</i>.</li>
+  <li>Upload the renamed file on <b>File Explorer</b> under the same template, then click <b>Start</b> on the Dashboard.</li>
+  <li>PIIPS uses the PO from the file name and updates the same invoice. It does not create a second one.</li>
+</ol>
+<p>This is handy when you have many invoices to fix, or when you rename files before the first upload. If the number in the file name is not a valid PO (for example a wrong date or a date in the future), the invoice comes back to this screen with the reason "PO in the file name is not valid".</p>
+
+<h3>Messages you may see</h3>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>Enter a Buyer Order No first.</td><td>You clicked Save with an empty box. Type the PO number.</td></tr>
+  <tr><td>&lt;Invoice No.&gt;: &lt;status&gt;</td><td>The PO was saved. The status shows where the invoice went next. A reason after a dash explains any remaining problem.</td></tr>
+  <tr><td>Invoice not found</td><td>The invoice was changed or removed in the meantime. Click Refresh.</td></tr>
+</table>
+
+<h3>Tips</h3>
+<ul>
+  <li>Type the PO exactly as in Service First. A wrong number usually sends the invoice to DATA MISMATCH or back here.</li>
+  <li>Every saved PO is recorded with your name and the time. You can see it in Invoice Search under History.</li>
+</ul>
+<div class="role-note" data-roles="viewer"><p>As a Viewer you can see the list and open each invoice's PDF. The Buyer Order No box and the Save button are shown, but saving is refused with "Viewers have read-only access." Only a User, Admin or Super Admin can save a PO number.</p></div>

@@ -1,0 +1,90 @@
+<h2>File Explorer</h2>
+<p>File Explorer is where you upload new invoice PDFs into a template's Input folder, and where you can see the files waiting there or sitting in the Unsupported, Pending in SF and Deleted folders.</p>
+<p><b>Who can use it:</b> User, Accounts, Admin and Super Admin. Viewer can open it read only.</p>
+
+<figure data-shot="input" data-caption="File Explorer with the Upload tab open"></figure>
+
+<h3>The tabs at the top</h3>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>Upload</td><td>Choose a template and upload invoice PDFs into it. This tab opens first.</td></tr>
+  <tr><td>Unsupported</td><td>Lists the files PIIPS could not read safely (for example a poor scan, an unknown layout or a missing vendor code), with the reason for each file.</td></tr>
+  <tr><td>Pending in SF</td><td>Lists the files whose invoice is still waiting for Service First (for example the purchase order is not yet received there).</td></tr>
+  <tr><td>Deleted</td><td>Lists the files of batches that a Super Admin has deleted. Super Admin only.</td></tr>
+</table>
+<div class="role-note" data-roles="user,accounts,admin,viewer"><p>The <b>Deleted</b> tab is shown to Super Admin only, so you see three tabs.</p></div>
+
+<h3>Choosing a template</h3>
+<p>Every upload goes into one template. The template tells PIIPS which vendor layout to expect and which invoice type (PART, SERVICE or EXPENSES) the bills are.</p>
+<ul>
+  <li>The <b>Template</b> list follows your choice on the Dashboard. It offers only the templates you ticked in the Dashboard's template list. A hint under the box says, for example, "Showing the 3 templates ticked in the Dashboard's template list."</li>
+  <li>If you have not ticked any templates on the Dashboard, the list is empty and the hint says "Tick your templates in the Dashboard's template list first - only those are offered here." Go to the Dashboard, tick your templates, then come back.</li>
+  <li>Only active templates are offered. A template that has been made Inactive on the Template menu cannot receive new uploads.</li>
+  <li>The templates are grouped by invoice type. Type a few letters of the name to find a template quickly.</li>
+</ul>
+<div class="role-note" data-roles="admin,superadmin"><p>If you have not ticked any templates on the Dashboard ("All templates"), you see every active template here. If there are none at all, the hint says "No templates yet — create one under the Template menu."</p></div>
+
+<h3>Upload invoice PDFs</h3>
+<ol>
+  <li>Click <b>File Explorer</b> in the sidebar. The <b>Upload</b> tab is open.</li>
+  <li>Click in the <b>Template</b> box and pick the template for the bills you are uploading.</li>
+  <li>Click <b>Upload PDFs</b> and select one or more files. You can also drag the files from your computer and drop them on the box that says "Drag &amp; drop PDF files here to copy into ...".</li>
+  <li>While the files are copied, the button shows "Copying…".</li>
+  <li>A green message sums up the upload, for example "loaded 5 new, ignored 1 already initiated".</li>
+  <li>The <b>Upload result</b> table lists every file and what happened to it (see below).</li>
+  <li>Go to the Dashboard and click <b>Start</b> to have PIIPS read the files. Uploading alone does not start reading.</li>
+</ol>
+<p>PDF files are the normal choice. Picture files (PNG, JPG, TIF, BMP, WEBP) are also accepted. Any other kind of file is skipped.</p>
+<p>The line "Target folder: ..." under the drop box shows where the files are copied.</p>
+
+<h3>The Upload result table</h3>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>File</td><td>The name of the file you uploaded.</td></tr>
+  <tr><td>Status: Loaded</td><td>A new file. It is copied into the template's Input folder and is ready for Start. Details says "New file loaded".</td></tr>
+  <tr><td>Status: Already initiated</td><td>This file (same name, same template) was uploaded before, by you or someone else. It is ignored so the same bill is not read twice. Details says who uploaded it and when, for example "Already initiated by 12345 on 2026-12-20 10:15:00".</td></tr>
+  <tr><td>Status: Skipped</td><td>The file is not a PDF or picture. Details says "Unsupported file type".</td></tr>
+</table>
+
+<h3>Files in the template</h3>
+<p>The lower box, <b>Files in &lt;template&gt;</b>, lists the files now waiting in the chosen template's Input folder, with their <b>File</b> name and <b>Size</b>. Use the <b>Search…</b> box to find a file and <b>Refresh</b> to read the list again. When PIIPS has read a file, it leaves the Input folder and moves on to the folder of its status, so a short list after a run is normal.</p>
+
+<h3>Typing the PO No. or vendor code into the file name</h3>
+<p>You can help PIIPS by adding a value at the end of the file name, after an underscore, before you upload:</p>
+<ul>
+  <li><b>PART bills:</b> when the Buyer's Order No. is missing or unreadable on the PDF, type it at the end of the file name with dashes instead of slashes, for example <i>Avantika - 194_SPRPUR-2026-09-10-86617.pdf</i> for SPRPUR/2026/09/10-86617. A PO typed this way is used instead of the printed one. If it is not a valid PO (for example a wrong date), the invoice goes to Buyer Order Entry with the reason "PO in the file name is not valid".</li>
+  <li><b>SERVICE and EXPENSES bills:</b> the NAV Vendor Code is read from the last part of the file name after an underscore. If it is not there, PIIPS looks for it on the page.</li>
+</ul>
+<p>A PART bill waiting at BUYER ORDER NO DOESN'T EXIST can be renamed this way and uploaded again. PIIPS updates the same invoice instead of making a second one.</p>
+
+<h3>PDFs that hold several invoices</h3>
+<p>Some vendors send one PDF with several invoices in it. PIIPS splits such a PDF into one PDF per invoice when it reads it:</p>
+<ul>
+  <li>Each new PDF is named with the invoice number in front of the original name. For example, invoice 194 from <i>Avantika.pdf</i> becomes <i>194Avantika.pdf</i>.</li>
+  <li>Each invoice is judged on its own. One invoice can be READY TO LOAD while another from the same PDF goes to Unsupported.</li>
+  <li>Duplicate copy pages and e-Way Bill pages stay with their own invoice. An invoice printed twice is kept once.</li>
+  <li>The original upload is kept untouched in the <b>ORIGINAL_UPLOADS</b> folder, so nothing is lost. Ask your Admin if you need it.</li>
+</ul>
+<p>A PDF with a single invoice keeps its own name, as before.</p>
+
+<h3>The Unsupported, Pending in SF and Deleted tabs</h3>
+<ol>
+  <li>Click the tab you want. The box <b>Files in &lt;folder&gt;</b> lists the files in that folder, with the count in brackets.</li>
+  <li>Each row shows the <b>File</b> name and its <b>Size</b>. On the Unsupported tab the <b>Reason</b> column says why the file could not be read, for example "Poor PDF" with the fields that could not be proven, or "Vendor code missing".</li>
+  <li>Type in <b>Search…</b> to find a file. Click <b>Refresh</b> to read the folder again.</li>
+</ol>
+<p>These tabs are a list to look at. To have a file read again, fix the cause first (for example get a clearer scan, add the vendor code to the file name, or wait for Service First), then upload it again on the Upload tab under a new name if needed. Ask your Admin if you are not sure what to do with a file.</p>
+<div class="role-note" data-roles="superadmin"><p>The <b>Deleted</b> tab lists the PDFs of batches you deleted from the Dashboard. Deleting is a soft delete: the files are kept in the DELETED folder and can be looked at here.</p></div>
+
+<h3>Messages you may see</h3>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>Select a template first.</td><td>You tried to upload before choosing a template. Pick one in the Template box.</td></tr>
+  <tr><td>Select a template above, then drop files here</td><td>The drop box is greyed out until a template is chosen.</td></tr>
+  <tr><td>Select a template to see its files.</td><td>No template is chosen yet, so there is no list to show.</td></tr>
+  <tr><td>No files in this template folder yet.</td><td>Nothing is waiting in this template's Input folder.</td></tr>
+  <tr><td>Nothing uploaded</td><td>None of the chosen files could be added.</td></tr>
+  <tr><td>Network issue ...</td><td>PIIPS could not be reached for a moment. Wait and try again.</td></tr>
+</table>
+
+<div class="role-note" data-roles="viewer"><p>As a Viewer you can open File Explorer, choose a template and see the files waiting in it. The <b>Upload PDFs</b> button and the drop box are shown, but any upload is refused with "Viewers have read-only access." The Unsupported and Pending in SF tabs are also refused with the same message.</p></div>

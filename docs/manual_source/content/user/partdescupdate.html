@@ -1,0 +1,69 @@
+<h2>Part Description Mapping</h2>
+<p>Part Description Mapping shows Service First's part records for every PART invoice stuck at DATA MISMATCH, side by side with the descriptions printed on the invoice, so you can tell Service First which invoice description belongs to which part.</p>
+<p><b>Who can use it:</b> User, Admin and Super Admin. Viewer can open it read only.</p>
+
+<figure data-shot="partdescupdate" data-caption="The Part Description Mapping screen (title: Part Description Mapping In Service First)"></figure>
+
+<h3>Why invoices come here</h3>
+<p>For a PART invoice, PIIPS checks each item line against the purchase order in Service First. Service First matches a part by its description. When the description printed on the invoice does not match the part's description in Service First, the invoice goes to DATA MISMATCH. On this screen you choose the invoice's own description for each part. Service First then remembers it, and the invoice is checked again straight away.</p>
+
+<h3>How the list is arranged</h3>
+<ul>
+  <li>Rows are grouped by invoice. Each group starts with a heading line, for example "Invoice: 233 · PO: SPRPUR/2026/07/30-85677 · 0 of 2 description(s) updated". The count turns green when every part of the invoice is updated.</li>
+  <li>Each row is one part on that purchase order.</li>
+  <li>Amber rows are still pending. Green rows are already updated.</li>
+</ul>
+
+<h3>The columns</h3>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>Status</td><td><b>Pending</b> (amber): no matching description yet. <b>Updated</b> (green): a description has been confirmed for this part.</td></tr>
+  <tr><td>Purchase Details</td><td>The PO number, and for each invoice on that PO: the Invoice number, the File name (click it to open the PDF) and the date and time it was Processed.</td></tr>
+  <tr><td>Part Details</td><td>The Part No, Quantity and Unit Price from Service First, and the SF Part Specification (Service First's own name for the part). A red warning "Same description also used by another part on this PO" means two parts carry the same description, which must be put right.</td></tr>
+  <tr><td>Invoice Part Description (IN SF)</td><td>The description Service First holds now for this part. Change it here to the description printed on the invoice.</td></tr>
+  <tr><td>Action</td><td>The <b>Update</b> button that sends the description to Service First. It stays visible at the right edge even when you scroll the table sideways.</td></tr>
+</table>
+
+<h3>Map a description</h3>
+<ol>
+  <li>Click <b>Part Description Mapping</b> in the sidebar (Review &amp; Update group).</li>
+  <li>Find the invoice. Use the <b>Search…</b> box to search by Invoice No., PO, Part No., SF Part Specification or the current description.</li>
+  <li>If you need to, click the <b>File</b> name to open the invoice PDF and read the item lines. Close the PDF window.</li>
+  <li>Click in the <b>Invoice Part Description (IN SF)</b> box of the part. The text in the box is selected, so whatever you type replaces it.</li>
+  <li>A drop-down list opens with the descriptions read from the invoice. Click the one that belongs to this part. Type a few words to narrow the list. You can also type the description yourself.</li>
+  <li>Click <b>Update</b>. The button shows "Updating…".</li>
+  <li>A green message confirms it, for example "Updated Service First's description for the part no KB216." The row turns green.</li>
+  <li>Do the same for every pending part of the invoice. When all its parts match, the invoice is checked again and moves forward; the message then adds, for example, "Invoice Sales 233.pdf moved to READY TO LOAD." and the invoice drops off the list.</li>
+</ol>
+
+<h3>One description per part</h3>
+<p>On one purchase order, each invoice description can belong to only one part. Using it twice would bring back the very confusion this screen is meant to remove. So:</p>
+<ul>
+  <li>In the drop-down list, a description already given to another part on the same PO is greyed out and cannot be picked. Point at it to see "Already assigned to another part on this PO".</li>
+  <li>If you type such a description, PIIPS shows a message and puts back the value you had before.</li>
+</ul>
+
+<h3>Buttons at the top</h3>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>Recheck All</td><td>Checks every invoice now at DATA MISMATCH or PENDING IN SF against Service First again. Use it when a description was fixed directly in Service First rather than with the Update button here. The button shows "Rechecking…", then a message says how many invoices were checked and which ones moved forward, for example "Checked 12 invoice(s) against Service First. 2 moved forward: ...", or "None moved - nothing new to resolve yet."</td></tr>
+  <tr><td>Refresh</td><td>Reads the list again.</td></tr>
+</table>
+<p>Use <b>Rows</b> at the bottom to show 10, 20, 30 or All rows per page, and <b>‹ Prev</b> / <b>Next ›</b> to move between pages.</p>
+
+<h3>Messages you may see</h3>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>Enter or pick a description before updating.</td><td>The description box is empty. Type or pick one.</td></tr>
+  <tr><td>"..." is already assigned to another part on PO ...</td><td>This description is already used by another part on the same purchase order. Pick the right description for this part.</td></tr>
+  <tr><td>No Service First records found for the current DATA MISMATCH invoices.</td><td>Nothing is waiting here.</td></tr>
+</table>
+
+<h3>Tips</h3>
+<ul>
+  <li>Compare the Part No, Quantity and Unit Price with the invoice line before choosing a description.</li>
+  <li>Some Service First records hold a meaningless placeholder such as "1" as their description. Replace it with the real description from the invoice.</li>
+  <li>If an invoice still does not move forward after all its parts are updated, look at the reason on the Dashboard; it may have another problem, such as a quantity or price difference.</li>
+  <li>Every update is recorded with your name and the time, and appears in the invoice's History on Invoice Search.</li>
+</ul>
+<div class="role-note" data-roles="viewer"><p>As a Viewer you can see every row and open the PDFs, which helps you see why a part did not match. The description box and the Update and Recheck All buttons respond, but saving is refused with "Viewers have read-only access." Only a User, Admin or Super Admin can send a description to Service First.</p></div>

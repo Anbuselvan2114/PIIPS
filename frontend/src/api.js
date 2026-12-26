@@ -41,6 +41,13 @@ const endSessionIfExpired = (res, sentToken) => {
   }
 };
 
+// 502/503/504 with no PIIPS message in the body come from the web server in
+// front of PIIPS when it can't reach the PIIPS service (restarting, network
+// drop) - its own text ("Bad Gateway") means nothing to a user. A PIIPS
+// message sent with one of these codes is still shown as it is.
+const NETWORK_ISSUE = "Network issue: could not connect to the PIIPS server. Please try again in a moment.";
+const isGatewayError = (res) => [502, 503, 504].includes(res.status);
+
 // Shared by request() and downloadBatchFile(): pull a clean message out of
 // a non-ok response's {"detail": ...} body (FastAPI's error shape).
 async function errorMessageFor(res) {
@@ -48,6 +55,7 @@ async function errorMessageFor(res) {
   try {
     detail = (await res.json()).detail;
   } catch {
+    if (isGatewayError(res)) return NETWORK_ISSUE;
     detail = res.statusText;
   }
   const message =
@@ -95,10 +103,10 @@ export const saveConfig = (folderPath, userId) =>
     body: JSON.stringify({ folder_path: folderPath, user_id: userId }),
   });
 
-export const setScannedPdfsEnabled = (enabled, invoiceType, user_id) =>
+export const setScannedPdfsEnabled = (enabled, user_id) =>
   request("/api/config/scanned-pdfs", {
     method: "POST",
-    body: JSON.stringify({ enabled, invoice_type: invoiceType, user_id }),
+    body: JSON.stringify({ enabled, user_id }),
   });
 
 export const getApiConfig = () => request("/api/api-config");
@@ -112,10 +120,15 @@ export const saveApiConfig = (sfApiUrl, userId) =>
 export const getConfigHistory = (kind, userId) =>
   request(`/api/config/history?kind=${encodeURIComponent(kind)}&user_id=${encodeURIComponent(userId)}`);
 
-export const getStatusCounts = () => request("/api/stats/status-counts");
+// `templates`: the Dashboard's chosen templates (empty = all).
+const templatesQuery = (templates) =>
+  templates && templates.length ? `templates=${encodeURIComponent(JSON.stringify(templates))}` : "";
 
-export const getInvoicesByStatus = (statusId) =>
-  request(`/api/invoices/by-status?status_id=${encodeURIComponent(statusId)}`);
+export const getStatusCounts = (templates, userId) =>
+  request(`/api/stats/status-counts?${templatesQuery(templates)}&user_id=${encodeURIComponent(userId || "")}`);
+
+export const getInvoicesByStatus = (statusId, templates, userId) =>
+  request(`/api/invoices/by-status?status_id=${encodeURIComponent(statusId)}&${templatesQuery(templates)}&user_id=${encodeURIComponent(userId || "")}`);
 
 export const getInvoicesByBatch = (batch) =>
   request(`/api/invoices/by-batch?batch=${encodeURIComponent(batch)}`);
@@ -223,11 +236,36 @@ export const saveDbConfig = (payload) =>
     body: JSON.stringify(payload),
   });
 
-export const startProcessing = (user_id) =>
+// Super Admin: turn automatic database-schema updates on/off.
+export const setAutoSchema = (payload) =>
+  request("/api/db-config/auto-schema", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+// template_keys [] = every template's PDFs; else only those templates'.
+export const startProcessing = (user_id, template_keys = []) =>
   request("/api/process/start", {
     method: "POST",
-    body: JSON.stringify({ user_id }),
+    body: JSON.stringify({ user_id, template_keys }),
   });
+
+export const getActiveTemplates = () => request("/api/templates/active");
+
+// Files in Input per template: waiting / being processed now.
+export const getInputWaiting = (userId) =>
+  request(`/api/input/waiting${userId ? `?user_id=${encodeURIComponent(userId)}` : ""}`);
+
+// Scheduler menu (Super Admin / Admin).
+export const getSchedules = (userId) => request(`/api/schedules?user_id=${encodeURIComponent(userId)}`);
+export const saveSchedule = (schedule) =>
+  request("/api/schedules", { method: "POST", body: JSON.stringify(schedule) });
+export const setScheduleActive = (id, userId, active) =>
+  request(`/api/schedules/${id}/active`, { method: "POST", body: JSON.stringify({ user_id: userId, active }) });
+export const deleteSchedule = (id, userId) =>
+  request(`/api/schedules/${id}/delete`, { method: "POST", body: JSON.stringify({ user_id: userId }) });
+export const runScheduleNow = (id, userId) =>
+  request(`/api/schedules/${id}/run-now`, { method: "POST", body: JSON.stringify({ user_id: userId }) });
 
 export const startTraining = (user_id) =>
   request(`/api/train${user_id != null ? `?user_id=${user_id}` : ""}`, { method: "POST" });
@@ -239,8 +277,12 @@ export const trainFileUrl = (name) =>
 
 // `brief` leaves out the per-file result list - use it for progress polling
 // (every signed-in user's screen polls while a run is going).
-export const getActiveJob = (mode, brief = false) =>
-  request(`/api/job/active?${mode ? `mode=${mode}&` : ""}${brief ? "brief=1" : ""}`);
+// A process job is the given user's own (users process side by side).
+export const getActiveJob = (mode, brief = false, user_id = null) =>
+  request(`/api/job/active?${mode ? `mode=${mode}&` : ""}${brief ? "brief=1&" : ""}${user_id ? `user_id=${user_id}` : ""}`);
+
+// Progress bars: a user's own runs; a Super Admin gets every user's.
+export const getActiveJobs = (user_id) => request(`/api/jobs/active?user_id=${user_id || ""}`);
 
 export const getStatus = (jobId, brief = false) =>
   request(`/api/process/status/${jobId}${brief ? "?brief=1" : ""}`);
@@ -248,7 +290,7 @@ export const getStatus = (jobId, brief = false) =>
 export const getResult = (jobId) =>
   request(`/api/process/result/${jobId}`);
 
-export const getBatches = () => request("/api/batches");
+export const getBatches = (templates) => request(`/api/batches?${templatesQuery(templates)}`);
 
 export const manualDownloadUrl = (userId, kind = "user") =>
   withToken(`${API_BASE}/api/manual/download?user_id=${encodeURIComponent(userId)}&kind=${kind}`);
@@ -309,6 +351,21 @@ export const exportBatchFile = async (batch, userId) => {
   const match = disposition.match(/filename="?([^"]+)"?/);
   return { blob, filename: match ? match[1] : `${batch}_export.xlsx` };
 };
+
+// Super Admin only - soft-deletes one batch (marks its tracker rows
+// deleted rather than removing any record - see database.soft_delete_batch).
+export const deleteBatch = (batch, user_id) =>
+  request("/api/batches/delete", {
+    method: "POST",
+    body: JSON.stringify({ batch, user_id }),
+  });
+
+// Super Admin only - soft-deletes every batch currently on the Dashboard.
+export const deleteAllBatches = (user_id) =>
+  request("/api/batches/delete-all", {
+    method: "POST",
+    body: JSON.stringify({ user_id }),
+  });
 
 // Super Admin only - the Reports menu. Each report runs a parameterless
 // stored procedure server-side (see database.REPORTS/run_report); this
@@ -414,10 +471,10 @@ export const getUserLoginHistory = (targetUserId, callerUserId) =>
 // Sign out on the server too (stamps the logout time, cancels the token).
 export const logoutSession = () => request("/api/logout", { method: "POST", body: "{}" });
 
-export const createUser = (username, email, user_type_id, created_by, password) =>
+export const createUser = (username, email, user_type_id, created_by, password, full_name) =>
   request("/api/users", {
     method: "POST",
-    body: JSON.stringify({ username, email, user_type_id, created_by, password }),
+    body: JSON.stringify({ username, email, user_type_id, created_by, password, full_name }),
   });
 
 export const setUserActive = (user_id, is_active, modified_by) =>
@@ -432,11 +489,43 @@ export const adminResetPassword = (user_id, target_user_id, new_password) =>
     body: JSON.stringify({ user_id, target_user_id, new_password: new_password || null }),
   });
 
+// new_password blank = keep the user's current password.
+export const adminUpdateUser = (user_id, target_user_id, { full_name, email, user_type_id, new_password }) =>
+  request("/api/users/update", {
+    method: "POST",
+    body: JSON.stringify({ user_id, target_user_id, full_name, email, user_type_id,
+                           new_password: new_password || null }),
+  });
+
 export const adminChangeUserType = (user_id, target_user_id, new_user_type_id) =>
   request("/api/users/change-type", {
     method: "POST",
     body: JSON.stringify({ user_id, target_user_id, new_user_type_id }),
   });
+
+// Performance Settings (Super Admin only): readers, OCR threads, RAM budget.
+export const getPerformance = (user_id) => request(`/api/performance?user_id=${user_id || ""}`);
+const perfPost = (path, payload) => request(path, { method: "POST", body: JSON.stringify(payload) });
+export const planPerformance = (payload) => perfPost("/api/performance/plan", payload);
+export const testPerformance = (payload) => perfPost("/api/performance/test", payload);
+export const savePerformance = (payload) => perfPost("/api/performance/save", payload);
+export const getSqlMemory = (user_id) => request(`/api/performance/sql-memory?user_id=${user_id || ""}`);
+export const downloadSqlMemoryExcel = async (user_id) => {
+  let res;
+  try {
+    res = await fetch(withToken(`${API_BASE}/api/performance/sql-memory/excel?user_id=${encodeURIComponent(user_id || "")}`),
+                      { headers: authHeaders() });
+  } catch {
+    throw new Error("Could not reach the server. Check your connection and try again.");
+  }
+  if (!res.ok) {
+    endSessionIfExpired(res, !!getToken());
+    throw new Error(await errorMessageFor(res));
+  }
+  const blob = await res.blob();
+  const match = (res.headers.get("Content-Disposition") || "").match(/filename="?([^"]+)"?/);
+  return { blob, filename: match ? match[1] : "SQL_Server_Memory.xlsx" };
+};
 
 export const getMailSettings = (user_id) =>
   request(`/api/mail-settings${user_id != null ? `?user_id=${user_id}` : ""}`);
@@ -470,7 +559,10 @@ export const createAnnouncement = async ({ title, body_text, video_url, end_date
   if (!res.ok) {
     endSessionIfExpired(res, !!getToken());
     let detail;
-    try { detail = (await res.json()).detail; } catch { detail = res.statusText; }
+    try { detail = (await res.json()).detail; } catch {
+      if (isGatewayError(res)) throw new Error(NETWORK_ISSUE);
+      detail = res.statusText;
+    }
     throw new Error((typeof detail === "string" ? detail : detail?.message) || `Request failed (${res.status})`);
   }
   return res.json();
@@ -519,6 +611,7 @@ export const uploadInputFiles = async (fileList, subpath = "", user_id) => {
     try {
       detail = (await res.json()).detail;
     } catch {
+      if (isGatewayError(res)) throw new Error(NETWORK_ISSUE);
       detail = res.statusText;
     }
     throw new Error(
@@ -529,6 +622,19 @@ export const uploadInputFiles = async (fileList, subpath = "", user_id) => {
   return res.json();
 };
 
+// File Explorer's retry tabs (Unsupported / Pending in SF / Deleted) - list
+// the files sitting in that status folder, and retry one or more of them
+// (move back into Input, mark re-initiated, start a processing run).
+export const getStatusFiles = (status, user_id) =>
+  request(`/api/input/status-files?status=${encodeURIComponent(status)}`
+    + (user_id != null ? `&user_id=${encodeURIComponent(user_id)}` : ""));
+
+export const retryInputFiles = (status, filenames, user_id) =>
+  request("/api/input/retry", {
+    method: "POST",
+    body: JSON.stringify({ status, filenames, user_id }),
+  });
+
 export const getPublishConfig = (user_id) =>
   request(`/api/publish-config${user_id != null ? `?user_id=${user_id}` : ""}`);
 
@@ -537,6 +643,9 @@ export const savePublishConfig = (publish_root, user_id) =>
     method: "POST",
     body: JSON.stringify({ publish_root, user_id }),
   });
+
+export const getPublishStatus = (environment, user_id) =>
+  request(`/api/deploy/status?environment=${environment}${user_id != null ? `&user_id=${user_id}` : ""}`);
 
 export const publishDeploy = (environment, user_id) =>
   request("/api/deploy/publish", {
@@ -551,3 +660,13 @@ export const restoreBackup = (name, user_id) =>
     method: "POST",
     body: JSON.stringify({ name, user_id }),
   });
+
+// PIIPS GPT chat (the PIIPS server asks the separate PIIPS GPT application).
+export const askGpt = (text, chat) =>
+  request("/api/gpt/ask", { method: "POST", body: JSON.stringify({ text, chat }) });
+
+// Is the PIIPS GPT chat switched on (Super Admin controls it)?
+export const gptConfig = () => request("/api/gpt/config");
+// opts: { enabled?, url?, key?, user_id }
+export const setGptConfig = (opts) =>
+  request("/api/gpt/config", { method: "POST", body: JSON.stringify(opts) });

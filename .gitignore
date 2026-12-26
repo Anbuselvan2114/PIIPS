@@ -33,8 +33,20 @@ Thumbs.db
 # Local Claude Code tooling (not part of the application)
 .claude/
 
-# Local scratch/diagnostic scripts and their sample test data - never commit
-clean_db.py
-check_all_vendor.py
-check_full_sample_input.py
+# Local developer scripts (tools/), logs and sample test PDFs - never commit
+tools/
+logs/
 sample_input/
+
+# Manual builder working files (regenerate with docs/manual_source/shoot.py + build_manuals.py)
+docs/manual_source/screens/
+docs/manual_source/build/
+docs/manual_source/progress.txt
+docs/manual_source/shoot_log.txt
+
+# Testing workspace - experiments only, never committed or published
+sandbox/*
+!sandbox/README.md
+
+# Unrelated local spreadsheet - not part of PIIPS
+Team_Daily_Timesheet.xlsx

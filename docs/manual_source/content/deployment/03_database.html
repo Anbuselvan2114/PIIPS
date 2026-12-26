@@ -1,0 +1,54 @@
+<h2>Database and in-app configuration</h2>
+
+<p>Each environment points at its own SQL Server database (for example <code>PIIPS_LIVE</code> for Live).
+The connection string lives in that server's own <code>config.json</code> and is never copied between
+servers.</p>
+
+<h3>4.1 Fresh database bootstrap</h3>
+<p>For a brand-new environment with no existing database, <code>PIIPS.sql</code> drops and recreates the
+target database with the full current schema and master data only: user types, invoice types, statuses,
+a clean default Super Admin, the business templates, and a blank mail-settings password.
+<code>PIIPS.sql</code> is built on the dev machine and is <strong>not</strong> tracked in git (it contains
+a real password hash), so it is also excluded from every publish. Run it once against the target SQL
+Server, then complete the in-app steps in section 4.3.</p>
+
+<h3>4.2 Schema upgrades on an existing database</h3>
+<p>On every start, if a database is configured, the backend runs
+<code>database.ensure_full_schema()</code>. This adds any missing tables, columns, procedures, types and
+status rows; it never deletes or changes saved data. For most releases there is nothing more to do.</p>
+<p>The 2.4 go-live additionally shipped a one-time script, <code>sql/PIIPS_Live_OneTime_Update.sql</code>,
+for the Live database (templates, statuses and keys). Run a release's one-time SQL, where the release
+notes call for one, against the environment's database in SSMS after the files are in place and before
+restarting the service. A one-time script is additive &mdash; it never touches invoice data.</p>
+
+<h3>4.3 In-app configuration after a fresh install</h3>
+<p>On a fresh server with no <code>config.json</code>, the app shows a <strong>Database
+Configuration</strong> screen <em>before</em> login (no login is possible until a database is set), so
+this is normally a fill-in-the-form step, not a file edit.</p>
+<ol>
+<li><strong>Database Configuration</strong> &mdash; enter the server, database, user and password and
+confirm the connection test succeeds. (A copied <code>config.json</code> cannot be trusted across
+machines; re-enter the connection here.)</li>
+<li><strong>Folder Configuration</strong> &mdash; set the server's real working-folder path. It must be a
+local, existing, writable folder. The app creates the Input/status/template/uploads tree inside it.</li>
+<li><strong>Mail Server Setting</strong> &mdash; enter the real SMTP password. The seeded row is
+deliberately blank, because a password encrypted on another machine cannot be decrypted here.</li>
+<li><strong>Performance Settings</strong> &mdash; choose <em>Automatic</em> (or set readers/threads/memory
+for this server). They apply from the next run.</li>
+<li>Sign in as the default Super Admin, change its password, or create a personal Super Admin account.
+The default Super Admin account's password is fixed in code and cannot be changed through the app; ask
+the system owner for the default credentials (they are deliberately not printed in the manuals).</li>
+</ol>
+
+<div class="role-note" data-roles="superadmin"><p><strong>Editing <code>config.json</code> by hand.</strong>
+Only needed when you have no browser access to the server yet. <code>db_connection</code> is stored as
+plain, human-readable text (not encrypted):</p>
+<pre><code>$configPath = "E:\PIIPS_Application\config.json"
+$config = Get-Content $configPath -Raw | ConvertFrom-Json
+$config.db_connection = "Server=&lt;host&gt;;Database=&lt;db&gt;;User Id=&lt;user&gt;;Password=&lt;password&gt;;"
+$config | ConvertTo-Json | Set-Content $configPath -Encoding utf8
+Restart-Service PIIPS_Backend</code></pre>
+<p>If an older <code>config.json</code> on this server still holds an <code>enc:dpapi:...</code> value from
+before the switch to plain text, the app decrypts it back automatically on the next restart &mdash; but
+only on the same machine it was encrypted on. A blob copied from another machine cannot be recovered;
+overwrite it with a fresh plain value instead.</p></div>

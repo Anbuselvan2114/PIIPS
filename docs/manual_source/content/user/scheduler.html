@@ -1,0 +1,82 @@
+<h2>Scheduler</h2>
+<p>The Scheduler runs invoice processing by itself at set times, so the PDFs waiting in the Input folder are read without anyone clicking Start.</p>
+<p><b>Who can use it:</b> everyone can see the schedules. Only Admin and Super Admin can add, change, switch on or off, run or delete them.</p>
+
+<figure data-shot="scheduler" data-caption="The Scheduler screen"></figure>
+
+<h3>How a schedule works</h3>
+<ul>
+  <li>A schedule processes every user's files waiting in its templates, in the background. It works just like clicking Start on the Dashboard.</li>
+  <li>A schedule can run at set times of the day (for example 13:00 and 18:00), or repeat every so many minutes or hours, optionally only between a From and a To time.</li>
+  <li>It can run every day, or only on the days you tick.</li>
+  <li>If nothing is waiting in its templates, the schedule does nothing and notes "No files waiting."</li>
+  <li>If PIIPS was stopped when a schedule should have run, that run happens once when PIIPS starts again.</li>
+</ul>
+
+<h3>Following a scheduled run</h3>
+<p>While a scheduled run is going, the <b>Scheduler</b> button in the sidebar fills from left to right like a progress bar. Everyone sees this, on every screen. Point at the button to see how far the run has got. When the run ends, the Dashboard's charts and Batches table refresh by themselves, and the invoices appear in new batches like any other run.</p>
+
+<h3>The Schedules list</h3>
+<p>Use the search box to find a schedule by name, creator or last result. A schedule that is switched off is shown faded.</p>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>Schedule</td><td>The schedule's name.</td></tr>
+  <tr><td>Templates</td><td>The templates it processes, or "All templates".</td></tr>
+  <tr><td>When</td><td>When it runs, for example "Daily at 13:00 · every day" or "Every 15 minutes from 09:00 to 18:00 · Mon, Tue, Wed, Thu, Fri".</td></tr>
+  <tr><td>Next run</td><td>The date and time of the next run, or "Off" if the schedule is switched off.</td></tr>
+  <tr><td>Last run</td><td>The date and time it last ran.</td></tr>
+  <tr><td>Last result</td><td>What happened last time (see below).</td></tr>
+  <tr><td>Created by</td><td>Who made the schedule.</td></tr>
+  <tr><td>Actions</td><td>Edit, Switch off / Switch on, Run now and Delete. Shown to Admin and Super Admin only.</td></tr>
+</table>
+<p>The list refreshes by itself every 15 seconds, so Next run, Last run and Last result stay up to date.</p>
+
+<h3>What the Last result means</h3>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>Running: 12 files.</td><td>The run is going now with that many files.</td></tr>
+  <tr><td>Done: 12 files, batch ...</td><td>The run finished. The batch names show where the invoices went.</td></tr>
+  <tr><td>No files waiting.</td><td>Nothing was waiting in the Input folder for its templates, so nothing ran.</td></tr>
+  <tr><td>Skipped: its templates are switched off.</td><td>All the schedule's templates have been switched off on the Template menu.</td></tr>
+  <tr><td>Not started: ...</td><td>The run could not start. The rest of the text says why, for example another run already has those files.</td></tr>
+  <tr><td>Stopped: the service restarted during the run.</td><td>PIIPS was restarted while the run was going. The files not yet read are still in the Input folder and are picked up by the next run.</td></tr>
+</table>
+
+<div class="role-note" data-roles="user,accounts,viewer"><p>The Scheduler is view only for you. The list shows a <b>View only</b> badge instead of the + New schedule button, and there is no Actions column. If a schedule needs to change, ask your Admin.</p></div>
+
+<div class="role-note" data-roles="admin,superadmin"><p><b>Add a schedule</b></p>
+<ol>
+  <li>Click <b>+ New schedule</b>. The New schedule form opens.</li>
+  <li>Type a <b>Name</b>, for example "Daily 1 PM".</li>
+  <li>Under <b>Templates</b>, tick the templates to process. Leave all unticked to process all templates.</li>
+  <li>Choose how it runs:
+    <ul>
+      <li><b>At set times every day</b>: set one or more <b>Times of day</b>. Click <b>+ Add time</b> for another time and the ✕ button to remove one.</li>
+      <li><b>Repeat every …</b>: choose from 15 minutes to 12 hours in <b>Every</b>. To run only during part of the day, fill in both <b>From</b> and <b>To</b>; leave both empty for all day.</li>
+    </ul>
+  </li>
+  <li>Under <b>Days</b>, tick the days it should run (Mon to Sun). Leave all unticked for every day.</li>
+  <li>Leave <b>Switched on</b> ticked so the schedule starts working, or untick it to save it switched off.</li>
+  <li>Click <b>Save schedule</b>. The message "Schedule "..." saved." appears and the schedule shows in the list with its Next run. Click <b>Cancel</b> to leave without saving.</li>
+</ol>
+<figure data-shot="scheduler__new" data-caption="The New schedule form"></figure>
+<p><b>Change, switch off, run or delete a schedule</b></p>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>Edit</td><td>Opens the Edit schedule form with the schedule's settings. Change them and click Save schedule.</td></tr>
+  <tr><td>Switch off / Switch on</td><td>Stops the schedule from running, or starts it again, without deleting it. The message "Schedule switched off." or "Schedule switched on." appears.</td></tr>
+  <tr><td>Run now</td><td>Runs the schedule straight away. The message shows the result, for example "Running: 12 files." or "No files waiting."</td></tr>
+  <tr><td>Delete</td><td>Asks you to confirm, then deletes the schedule. The message "Schedule deleted." appears.</td></tr>
+</table>
+<p><b>Messages when saving</b></p>
+<table>
+  <tr><th>Item</th><th>What it does</th></tr>
+  <tr><td>Give the schedule a name.</td><td>The Name box is empty.</td></tr>
+  <tr><td>Add at least one time of day.</td><td>"At set times every day" is chosen but no time is set.</td></tr>
+  <tr><td>Time "..." is not a valid HH:MM time.</td><td>A time is not a proper time of day. Pick it again.</td></tr>
+  <tr><td>The shortest repeat is every 15 minutes.</td><td>Choose 15 minutes or more.</td></tr>
+  <tr><td>Give both a From and a To time, or neither.</td><td>Only one of From and To is filled in.</td></tr>
+  <tr><td>The From time must be a valid HH:MM before the To time.</td><td>The From time is the same as or later than the To time.</td></tr>
+  <tr><td>Template ... does not exist.</td><td>A ticked template has been removed. Untick it.</td></tr>
+  <tr><td>Only Super Admin and Admin can change the Scheduler.</td><td>Your role cannot change schedules.</td></tr>
+</table></div>

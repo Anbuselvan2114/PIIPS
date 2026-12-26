@@ -1,0 +1,69 @@
+<h2>First-time server setup</h2>
+
+<p>Everything below runs on the destination server itself (for example over RDP), as Administrator,
+after the application files have been copied there. The fullest version of this runbook lives in
+<code>docs/Deploy_To_Network.txt</code> at the project root; this chapter is the summary. The example
+uses <code>E:\PIIPS_Application</code> as the server path and port <code>8080</code> &mdash; adjust both,
+and the service name, for your environment.</p>
+
+<h3>2.1 Copy the application to the server</h3>
+<p>Mirror the project to the server, leaving out local-only, generated and machine-specific folders and
+files. The key exclusions are <code>config.json</code> and <code>format_model.json</code> (each server
+keeps its own &mdash; see Chapter 5), plus <code>venv</code>, <code>node_modules</code>,
+<code>__pycache__</code>, <code>dist</code>, <code>logs</code> and the data folders.</p>
+<pre><code>robocopy $Source $Destination /E /XJ /R:2 /W:5 /MT:8 ^
+  /XD ".git" ".claude" "venv" ".venv" "__pycache__" "node_modules" "dist" ^
+      "logs" "output" "New_Format" "model_backups" "old" ^
+  /XF "config.json" "format_model.json" "*.log" "*.pyc"</code></pre>
+<p>robocopy exit codes 0&ndash;7 mean success; 8 or higher is a real copy failure worth investigating.</p>
+
+<h3>2.2 Python environment</h3>
+<p>PIIPS needs <strong>Python 3.10.x, 64-bit</strong>. Other versions have no matching
+PaddleOCR/opencv wheels. Create the virtual environment and install the pinned requirements:</p>
+<pre><code>cd $AppPath
+python -m venv venv
+venv\Scripts\pip install --upgrade pip
+venv\Scripts\pip install --no-deps -r requirements.txt
+venv\Scripts\python.exe --version            # expect Python 3.10.x
+venv\Scripts\python.exe -c "import main; print('OK')"   # must print OK</code></pre>
+<p><code>--no-deps</code> matters: <code>requirements.txt</code> is a full <code>pip freeze</code>, so
+letting pip re-resolve it fights the pinned <code>opencv-python==4.6.0.66</code> that PaddleOCR 2.7.3
+requires (it declares <code>opencv-python&lt;=4.6.0.66</code>), and the pinned
+<code>numpy==1.26.4</code>. The freeze deliberately does not include
+<code>opencv-python-headless</code>, which would duplicate <code>cv2</code> and pull in numpy&nbsp;2.</p>
+
+<h3>2.3 Build the frontend</h3>
+<p>Skip this if a pre-built <code>frontend/dist</code> was copied over.</p>
+<pre><code>cd $AppPath\frontend
+npm install
+npm run build</code></pre>
+<p>The backend only serves the single-page app if <code>frontend/dist</code> exists, so the build must
+have run before the site will load.</p>
+
+<h3>2.4 Install the backend as a Windows service (NSSM)</h3>
+<p>The service runs Uvicorn on loopback port 8000. NSSM is bundled in
+<code>required_softwares\nssm-2.24\win64</code>.</p>
+<pre><code>cd $AppPath\required_softwares\nssm-2.24\win64
+New-Item -ItemType Directory -Path "$AppPath\logs" -Force | Out-Null
+
+.\nssm.exe install PIIPS_Backend "$AppPath\venv\Scripts\python.exe" "-m uvicorn main:app --host 127.0.0.1 --port 8000"
+.\nssm.exe set PIIPS_Backend AppDirectory "$AppPath"
+.\nssm.exe set PIIPS_Backend Start SERVICE_AUTO_START
+.\nssm.exe set PIIPS_Backend AppStdout "$AppPath\logs\service_stdout.log"
+.\nssm.exe set PIIPS_Backend AppStderr "$AppPath\logs\service_stderr.log"
+.\nssm.exe set PIIPS_Backend AppExit Default Restart
+
+net start PIIPS_Backend
+Invoke-RestMethod http://127.0.0.1:8000/health   # expect {"status":"Healthy"}</code></pre>
+<p>The first start can take 15&ndash;30 seconds while PaddleOCR initialises; retry a few times before
+assuming a failure.</p>
+
+<h3>2.5 Other prerequisites on the server</h3>
+<table>
+<thead><tr><th>Requirement</th><th>Why</th><th>What to do</th></tr></thead>
+<tbody>
+<tr><td><strong>ODBC Driver 17 for SQL Server</strong></td><td>The app hard-codes this exact driver name. A different version (for example 18) will not match and SQL connections fail with "Data source name not found".</td><td>Install Microsoft's <code>msodbcsql17.msi</code>. Check with <code>Get-OdbcDriver -Name "ODBC Driver 17 for SQL Server"</code>.</td></tr>
+<tr><td><strong>Poppler on the system PATH</strong></td><td>PDF page rendering uses Poppler's <code>pdfinfo</code>. If its <code>Library\bin</code> is not on the <em>system</em> PATH, processing fails with a poppler/pdfinfo error.</td><td>Add <code>...\Poppler\Library\bin</code> to the machine PATH, then restart the service.</td></tr>
+<tr><td><strong>PaddleOCR model cache</strong></td><td>NSSM runs the service as Local System, whose model cache is separate from any interactive profile. The first PDF can fail with a DNS error for <code>paddleocr.bj.bcebos.com</code>.</td><td>Let it download once (if the server has internet), or pre-seed <code>C:\Windows\System32\config\systemprofile\.paddleocr</code> from a machine that already has the models.</td></tr>
+</tbody>
+</table>

@@ -3,7 +3,7 @@
 // always come from the network, since a stale cached response here could
 // show a wrong dashboard state or silently drop a change.
 
-const CACHE = "piips-shell-v2";
+const CACHE = "piips-shell-v4";
 // "/" (index.html) is deliberately NOT precached/cache-first (see the fetch
 // handler below) - unlike the hashed JS/CSS it references, index.html's own
 // content changes every build (to point at that build's new hashes), so
