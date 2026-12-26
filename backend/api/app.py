@@ -681,6 +681,10 @@ def get_db_config(user_id: Optional[int] = None):
         "username": p["uid"],
         "password_set": p["has_password"],
         "db_configured": bool(raw.strip()),
+        # "Automatic schema updates" switch - defaults OFF (see database.py
+        # _schema_sync_disabled). When off, the app never changes the database
+        # structure at startup; saving this screen still builds a fresh DB.
+        "auto_schema_sync": bool(config_store.load_config().get("auto_schema_sync", False)),
     }
 
 
@@ -743,14 +747,35 @@ def save_db_config(payload: DbConfigModel):
         "DB_CONFIG_CHANGED", entity="CONFIG", user_id=payload.user_id,
         detail=f"Database connection: '{old_desc}' -> '{new_desc}' (credentials not logged)")
 
-    # Make sure the target database has the app's tables/procedures.
+    # Make sure the target database has the app's tables/procedures. force=True
+    # runs the full build even when "Automatic schema updates" is turned off,
+    # so pointing PIIPS at a brand-new or rebuilt database always sets it up.
     try:
-        database.ensure_menu_schema(force=True)
+        database.ensure_full_schema(force=True)
     except Exception:  # noqa: BLE001 - connection already tested OK
         import traceback
         traceback.print_exc()
 
     return {"ok": True, "db_configured": True}
+
+
+class AutoSchemaModel(BaseModel):
+    user_id: Optional[int] = None
+    enabled: bool
+
+
+@app.post("/api/db-config/auto-schema")
+def set_auto_schema(payload: AutoSchemaModel):
+    """Super Admin only: turn 'Automatic schema updates' on or off. When off
+    (the default) PIIPS never changes the database structure at service start;
+    saving the Database Configuration still builds a fresh database."""
+    from backend.db import database
+    _require_developer(payload.user_id)
+    config_store.save_config({"auto_schema_sync": bool(payload.enabled)})
+    database.log_event(
+        "DB_CONFIG_CHANGED", entity="CONFIG", user_id=payload.user_id,
+        detail=f"Automatic schema updates turned {'ON' if payload.enabled else 'OFF'}")
+    return {"auto_schema_sync": bool(payload.enabled)}
 
 
 class PublishConfigModel(BaseModel):

@@ -236,6 +236,13 @@ export const saveDbConfig = (payload) =>
     body: JSON.stringify(payload),
   });
 
+// Super Admin: turn automatic database-schema updates on/off.
+export const setAutoSchema = (payload) =>
+  request("/api/db-config/auto-schema", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
 // template_keys [] = every template's PDFs; else only those templates'.
 export const startProcessing = (user_id, template_keys = []) =>
   request("/api/process/start", {

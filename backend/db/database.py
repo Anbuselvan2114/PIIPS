@@ -6795,6 +6795,24 @@ def _apply_rename_migrations(cur):
         cur.execute(stmt)
 
 
+def _schema_sync_disabled():
+    """True when automatic schema creation/update is turned OFF - both at
+    service start and on first use. Controlled by the "Automatic schema
+    updates" switch on the Database Configuration screen, stored in
+    config.json as "auto_schema_sync". It DEFAULTS TO OFF: the app changes the
+    database structure only when that switch is turned on, or by an explicit
+    action (saving the Database Configuration runs it with force=True, so a
+    fresh database is always built and nobody is locked out). Setting
+    PIIPS_SKIP_SCHEMA_SYNC=1 also forces it off.
+    Sample: _schema_sync_disabled() -> True"""
+    if os.environ.get("PIIPS_SKIP_SCHEMA_SYNC") == "1":
+        return True
+    try:
+        return not bool(config_store.load_config().get("auto_schema_sync", False))
+    except Exception:  # noqa: BLE001 - if config can't be read, stay off (never touch schema blind)
+        return True
+
+
 def ensure_menu_schema(force=False):
     """Create the tables, table types and stored procedures used by the
     menus (Create Field / Field Mapping / Template), User Management and the
@@ -6803,6 +6821,15 @@ def ensure_menu_schema(force=False):
     Sample: ensure_menu_schema(force=True)"""
     global _menu_schema_ready
     if _menu_schema_ready and not force:
+        return
+    if not force and _schema_sync_disabled():
+        # Automatic schema updates are turned off (Database Configuration
+        # screen / config.json "auto_schema_sync", or PIIPS_SKIP_SCHEMA_SYNC=1).
+        # Skip the automatic path and treat the schema as already in place so
+        # callers proceed to read/write. An explicit force=True call (saving
+        # the Database Configuration) still runs below, so a fresh database is
+        # always built and nobody is locked out.
+        _menu_schema_ready = True
         return
 
     import traceback
@@ -6978,7 +7005,7 @@ def _schema_snapshot(cur):
     return {"tables": tables, "columns": columns, "procedures": procedures, "types": types}
 
 
-def ensure_full_schema():
+def ensure_full_schema(force=False):
     """Every service start: check the whole database structure and create
     whatever is missing - tables, columns (the invoice tables get every
     column set up under Create Field), table types, stored procedures and
@@ -6987,7 +7014,20 @@ def ensure_full_schema():
     renames of pre-release names, which do nothing on a current database.)
     Returns what had to be added: {"tables": [...], "columns": [...],
     "procedures": [...], "types": [...]}.
+
+    force=True runs it regardless of the "Automatic schema updates" switch -
+    used when the Database Configuration is saved, so a brand-new or rebuilt
+    database is always built even while automatic updates are turned off.
     Sample: ensure_full_schema() -> {"tables": [], "columns": ["tbl_Schedule.Name"], ...}"""
+    if not force and _schema_sync_disabled():
+        # Automatic schema updates are turned off (Database Configuration
+        # screen). Do nothing at startup; nothing was added. Saving the
+        # Database Configuration calls this with force=True, which still
+        # builds/repairs the database on demand.
+        print("[startup] automatic schema updates are OFF "
+              "(Database Configuration switch); skipping schema sync.", flush=True)
+        return {"tables": [], "columns": [], "procedures": [], "types": []}
+
     conn = get_connection()
     try:
         before = _schema_snapshot(conn.cursor())
