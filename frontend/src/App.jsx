@@ -194,7 +194,13 @@ export default function App() {
   // viewing (a different shortcut, the browser menu, or an external tool
   // always gets there). Anything that actually matters is enforced
   // server-side regardless of what's visible here.
+  // The Super Admin is exempt: they may right-click and open DevTools to
+  // inspect the page. Everyone else has right-click and the DevTools
+  // shortcuts blocked. Re-runs on login/logout so the exemption follows
+  // whoever is signed in.
   useEffect(() => {
+    const isSuperAdmin = (user?.user_type || "").toLowerCase() === "super admin";
+    if (isSuperAdmin) return undefined;   // Super Admin may inspect the page
     const blockContextMenu = (e) => e.preventDefault();
     const blockDevToolsKeys = (e) => {
       const key = e.key.toUpperCase();
@@ -208,7 +214,7 @@ export default function App() {
       document.removeEventListener("contextmenu", blockContextMenu);
       document.removeEventListener("keydown", blockDevToolsKeys);
     };
-  }, []);
+  }, [user]);
 
   const toggleCollapsed = () => {
     setCollapsed((c) => { localStorage.setItem("piips_collapsed", c ? "0" : "1"); return !c; });
