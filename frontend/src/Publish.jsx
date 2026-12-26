@@ -1,42 +1,128 @@
 import { useEffect, useRef, useState } from "react";
-import { getPublishConfig, savePublishConfig, publishDeploy } from "./api";
+import { getPublishConfig, savePublishConfig, publishDeploy, getPublishStatus } from "./api";
 
-// Publish runs several minutes of real work (git, npm install/build,
-// robocopy) behind one blocking request - the backend has no step-by-step
-// progress API, so this is a timed approximation of where it's likely at,
-// not a true percentage. It always jumps to the final state the moment the
-// real request actually resolves.
-const PUBLISH_STAGES = [
-  { label: "Checking out the right branch", percent: 8 },
-  { label: "Pulling the latest code", percent: 18 },
-  { label: "Installing frontend dependencies", percent: 35 },
-  { label: "Building the web app", percent: 60 },
-  { label: "Copying files to the staging folder", percent: 88 },
-];
-const PUBLISH_STAGE_MS = 6000;
+// Plain-English steps per environment - MUST match the labels reported by
+// backend/services/deploy.py publish() so the checklist lines up with the
+// real progress coming back from the server.
+const STAGES = {
+  uat: [
+    "Saving your latest changes",
+    "Checking out the right branch",
+    "Pulling the latest code",
+    "Updating the UAT branch",
+    "Installing frontend dependencies",
+    "Building the web app",
+    "Copying files to the staging folder",
+  ],
+  live: [
+    "Checking out the right branch",
+    "Pulling the latest code",
+    "Updating the Live branch",
+    "Installing frontend dependencies",
+    "Building the web app",
+    "Copying files to the staging folder",
+  ],
+};
 
 export default function Publish({ user }) {
   const [root, setRoot] = useState("");
+  const [defaultRoot, setDefaultRoot] = useState("");
   const [status, setStatus] = useState({});
   const [saving, setSaving] = useState(false);
   const [showRoot, setShowRoot] = useState(false);
-  const [publishing, setPublishing] = useState(false); // false | "uat" | "live"
+  const [publishing, setPublishing] = useState(false); // env while a publish runs
+  const [job, setJob] = useState(null);                // latest server status
+  const [displayPct, setDisplayPct] = useState(0);     // smoothed bar
   const [message, setMessage] = useState(null);
-  const [log, setLog] = useState(null);
-  const [stageIdx, setStageIdx] = useState(0);
-  const [done, setDone] = useState(false);
-  const [failed, setFailed] = useState(false);
-  const timerRef = useRef(null);
-  const lastEnvRef = useRef(null); // which env the progress panel shows after the request resolves
+  const pollRef = useRef(null);
+  const creepRef = useRef(null);
+  const jobRef = useRef(null);
+  const envRef = useRef(null);  // env the panel shows, even after it finishes
+  jobRef.current = job;
 
-  const refresh = () => {
-    getPublishConfig(user?.user_id)
-      .then((r) => { setRoot(r.publish_root || ""); setStatus(r.status || {}); })
-      .catch((e) => setMessage({ ok: false, text: e.message }));
+  const stopTimers = () => {
+    clearInterval(pollRef.current); clearInterval(creepRef.current);
+    pollRef.current = null; creepRef.current = null;
+  };
+  useEffect(() => () => stopTimers(), []);
+
+  const loadConfig = async () => {
+    try {
+      const r = await getPublishConfig(user?.user_id);
+      setDefaultRoot(r.default_root || "");
+      // Pre-fill the default path when none is saved yet, so the field is
+      // never blank - but publishing still insists on a value (see onPublish).
+      setRoot((r.publish_root && r.publish_root.trim()) ? r.publish_root : (r.default_root || ""));
+      setStatus(r.status || {});
+    } catch (e) { setMessage({ ok: false, text: e.message }); }
   };
 
-  useEffect(refresh, []);
-  useEffect(() => () => clearInterval(timerRef.current), []);
+  // After a refresh, reconnect to a publish that is still running in the
+  // background on the server and keep showing its progress.
+  const resume = async () => {
+    for (const env of ["uat", "live"]) {
+      try {
+        const s = await getPublishStatus(env, user?.user_id);
+        if (s && s.running) { track(env, s); break; }
+      } catch { /* ignore */ }
+    }
+  };
+
+  useEffect(() => { loadConfig().then(resume); /* eslint-disable-next-line */ }, []);
+
+  const track = (env, initial) => {
+    envRef.current = env;
+    setPublishing(env);
+    if (initial) { setJob(initial); setDisplayPct(initial.percent || 0); }
+    stopTimers();
+    pollRef.current = setInterval(async () => {
+      try {
+        const s = await getPublishStatus(env, user?.user_id);
+        setJob(s);
+        if (!s.running) {
+          stopTimers();
+          setPublishing(false);
+          setDisplayPct(s.ok ? 100 : (s.percent || 0));
+          setMessage(s.ok
+            ? { ok: true, text: `${env.toUpperCase()} package built in the staging folder.` }
+            : { ok: false, text: "Publish failed — see the details below." });
+          loadConfig(); // refresh the "last published" lines
+        }
+      } catch { /* keep polling */ }
+    }, 1500);
+    // Gentle creep so the bar keeps visibly moving within a long step.
+    creepRef.current = setInterval(() => {
+      const j = jobRef.current;
+      if (!j || !j.running) return;
+      const stages = STAGES[env] || [];
+      const span = stages.length ? Math.floor(100 / stages.length) : 15;
+      const target = Math.min(99, (j.percent || 0) + span - 1);
+      setDisplayPct((d) => (d < target ? d + 1 : Math.max(d, j.percent || 0)));
+    }, 450);
+  };
+
+  const onPublish = async (env) => {
+    if (publishing) return;
+    if (!root.trim()) {
+      setMessage({ ok: false, text: "Please set a staging folder first, then publish." });
+      setShowRoot(true);
+      return;
+    }
+    if (env === "live" &&
+        !window.confirm("Publish to LIVE? This updates the live branch and builds a LIVE package in the staging folder.")) {
+      return;
+    }
+    setMessage(null);
+    try {
+      await savePublishConfig(root.trim(), user?.user_id); // use exactly what's shown
+      await publishDeploy(env, user?.user_id);             // starts in the background
+      setJob({ running: true, index: 0, percent: 0, label: "Starting…" });
+      setDisplayPct(0);
+      track(env);
+    } catch (e) {
+      setMessage({ ok: false, text: e.message });
+    }
+  };
 
   const onSaveRoot = async () => {
     setSaving(true); setMessage(null);
@@ -45,50 +131,22 @@ export default function Publish({ user }) {
       setMessage({ ok: true, text: "Staging folder saved." });
     } catch (e) {
       setMessage({ ok: false, text: e.message });
-    } finally {
-      setSaving(false);
-    }
+    } finally { setSaving(false); }
   };
 
-  const onPublish = async (environment) => {
-    if (publishing) return;
-    if (environment === "live" &&
-        !window.confirm("Publish to LIVE? This builds a fresh LIVE package in the staging folder.")) {
-      return;
-    }
-    setPublishing(environment);
-    lastEnvRef.current = environment;
-    setMessage(null); setLog(null); setFailed(false); setDone(false); setStageIdx(0);
-    timerRef.current = setInterval(() => {
-      setStageIdx((i) => Math.min(i + 1, PUBLISH_STAGES.length - 1));
-    }, PUBLISH_STAGE_MS);
-
-    try {
-      const r = await publishDeploy(environment, user?.user_id);
-      clearInterval(timerRef.current);
-      setStageIdx(PUBLISH_STAGES.length - 1);
-      setDone(true);
-      setLog(r.log);
-      setMessage({ ok: true, text: `${environment.toUpperCase()} package built in the staging folder.` });
-      refresh();
-    } catch (e) {
-      clearInterval(timerRef.current);
-      setFailed(true);
-      setLog(e.message);
-      setMessage({ ok: false, text: "Publish failed — see the details below." });
-    } finally {
-      setPublishing(false);
-    }
-  };
-
-  const pct = failed ? 100 : done ? 100 : PUBLISH_STAGES[stageIdx].percent;
-  const panelEnv = publishing || lastEnvRef.current;
+  const env = publishing || envRef.current;
+  const stages = STAGES[env] || [];
+  const idx = job ? (job.index ?? -1) : -1;
+  const running = !!job?.running;
+  const failed = !!job && job.running === false && job.ok === false;
+  const done = !!job && job.running === false && job.ok === true;
+  const pct = failed ? 100 : done ? 100 : Math.max(displayPct, job?.percent || 0);
 
   const stepState = (i) => {
-    if (failed) return i < stageIdx ? "done" : i === stageIdx ? "failed" : "pending";
+    if (failed) return i < idx ? "done" : i === idx ? "failed" : "pending";
     if (done) return "done";
-    if (!publishing) return "pending";
-    return i < stageIdx ? "done" : i === stageIdx ? "running" : "pending";
+    if (running) return i < idx ? "done" : i === idx ? "running" : "pending";
+    return "pending";
   };
 
   return (
@@ -141,17 +199,17 @@ export default function Publish({ user }) {
           </button>
         </div>
 
-        {(publishing || done || failed) && panelEnv && (
+        {job && env && (
           <div style={{ marginTop: 20 }}>
             <div className="progress-meta">
-              <span>{failed ? `${panelEnv.toUpperCase()} publish failed`
-                    : done ? `${panelEnv.toUpperCase()} publish complete`
-                    : `Publishing to ${panelEnv.toUpperCase()}…`}</span>
+              <span>{failed ? `${env.toUpperCase()} publish failed`
+                    : done ? `${env.toUpperCase()} publish complete`
+                    : `Publishing to ${env.toUpperCase()}…`}</span>
               <span>{pct}%</span>
             </div>
             <div className="progress"><div className="progress-bar" style={{ width: `${pct}%` }} /></div>
             <ul className="pub-steps">
-              {PUBLISH_STAGES.map((s, i) => {
+              {stages.map((s, i) => {
                 const st = stepState(i);
                 return (
                   <li key={i} className={st}>
@@ -159,7 +217,7 @@ export default function Publish({ user }) {
                     {st === "failed" && <span className="pub-ic failed">✕</span>}
                     {st === "running" && <span className="pub-ic spin" />}
                     {st === "pending" && <span className="pub-ic pending">{i + 1}</span>}
-                    <span className="lbl">{s.label}</span>
+                    <span className="lbl">{s}</span>
                   </li>
                 );
               })}
@@ -173,8 +231,8 @@ export default function Publish({ user }) {
           </div>
         )}
 
-        {log && (
-          <pre style={{ maxHeight: 300, overflow: "auto", fontSize: 12, marginTop: 8 }}>{log}</pre>
+        {job && (job.log || job.error) && (
+          <pre style={{ maxHeight: 300, overflow: "auto", fontSize: 12, marginTop: 8 }}>{job.log || job.error}</pre>
         )}
 
         <div style={{ marginTop: 22 }}>
@@ -186,14 +244,13 @@ export default function Publish({ user }) {
               <label className="label">Root path (local)</label>
               <div className="hint">
                 Where a published build is staged on this machine, e.g.{" "}
-                <code>D:\WorkSpace\Projects\Python\PIIPS_Published</code>. Each environment
-                gets its own subfolder (<code>\uat</code>, <code>\live</code>) — move it onto
-                the real server by hand from there.
+                <code>{defaultRoot || "D:\\WorkSpace\\Projects\\Python\\PIIPS_Published"}</code>. Each environment
+                gets its own subfolder (<code>\uat</code>, <code>\live</code>) — move it onto the real server by hand.
               </div>
               <div className="path-field">
                 <span className="ico">📁</span>
                 <input value={root} onChange={(e) => setRoot(e.target.value)}
-                       placeholder={"D:\\WorkSpace\\Projects\\Python\\PIIPS_Published"} />
+                       placeholder={defaultRoot || "D:\\WorkSpace\\Projects\\Python\\PIIPS_Published"} />
               </div>
               <button className="btn btn-subtle" style={{ marginTop: 8 }} onClick={onSaveRoot} disabled={saving}>
                 {saving ? "Saving…" : "Save root path"}

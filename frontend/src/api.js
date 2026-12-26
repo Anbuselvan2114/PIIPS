@@ -637,6 +637,9 @@ export const savePublishConfig = (publish_root, user_id) =>
     body: JSON.stringify({ publish_root, user_id }),
   });
 
+export const getPublishStatus = (environment, user_id) =>
+  request(`/api/deploy/status?environment=${environment}${user_id != null ? `&user_id=${user_id}` : ""}`);
+
 export const publishDeploy = (environment, user_id) =>
   request("/api/deploy/publish", {
     method: "POST",

@@ -765,13 +765,36 @@ class PublishModel(BaseModel):
 
 _DEPLOY_ENVIRONMENTS = {"uat", "live"}
 
+# Live progress for an in-flight publish, per environment. A publish runs in a
+# background thread (so it survives a page refresh); the browser polls
+# GET /api/deploy/status to show where it's at. Guarded by a lock because the
+# worker thread writes while request threads read.
+import threading as _threading
+_PUBLISH_JOBS = {}
+_PUBLISH_LOCK = _threading.Lock()
+
+
+def _publish_job(environment):
+    with _PUBLISH_LOCK:
+        return dict(_PUBLISH_JOBS.get(environment) or {})
+
+
+def _set_publish_job(environment, **fields):
+    with _PUBLISH_LOCK:
+        job = dict(_PUBLISH_JOBS.get(environment) or {})
+        job.update(fields)
+        _PUBLISH_JOBS[environment] = job
+        return job
+
 
 @app.get("/api/publish-config")
 def get_publish_config(user_id: Optional[int] = None):
     _require_developer(user_id)
+    from backend.services import deploy
     cfg = config_store.load_config()
     return {
         "publish_root": cfg.get("publish_root") or "",
+        "default_root": deploy.DEFAULT_PUBLISHED_ROOT,
         "status": cfg.get("publish_status") or {},
     }
 
@@ -798,31 +821,78 @@ def publish_deploy(payload: PublishModel):
     if environment not in _DEPLOY_ENVIRONMENTS:
         raise HTTPException(status_code=400, detail="environment must be 'uat' or 'live'.")
 
+    # Insist on a staging folder before starting - do not fall back to a
+    # default silently (the person asked to be prompted when it's empty).
     root = (config_store.load_config().get("publish_root") or "").strip()
+    if not root:
+        raise HTTPException(
+            status_code=400,
+            detail="Please set a staging folder first, then try again.",
+        )
+
+    # Don't start a second publish for the same environment while one runs.
+    if _publish_job(environment).get("running"):
+        return {"started": False, "already_running": True, **_publish_job(environment)}
+
     who = database.get_username_and_role(payload.user_id) or {}
+    user_id = payload.user_id
 
     def _record(status, log):
         cfg = config_store.load_config()
         publish_status = dict(cfg.get("publish_status") or {})
         publish_status[environment] = {
             "at": datetime.now(timezone.utc).isoformat(),
-            "by": who.get("username") or f"user #{payload.user_id}",
+            "by": who.get("username") or f"user #{user_id}",
             "status": status,
             "log": log,
         }
         config_store.save_config({"publish_status": publish_status})
 
-    try:
-        log = deploy.publish(environment, root or None)
-    except deploy.PublishError as exc:
-        _record("Failed", str(exc))
-        raise HTTPException(status_code=500, detail=str(exc))
-    except Exception as exc:  # noqa: BLE001
-        _record("Failed", str(exc))
-        raise HTTPException(status_code=500, detail=f"Publish failed: {exc}")
+    def _progress(label, index, total):
+        pct = int((index / total) * 100) if total else 0
+        _set_publish_job(environment, running=True, label=label,
+                         index=index, total=total, percent=pct)
 
-    _record("Success", log)
-    return {"ok": True, "log": log}
+    def _worker():
+        _set_publish_job(environment, running=True, label="Starting…", index=0,
+                         total=1, percent=0, ok=None, error=None, log=None,
+                         environment=environment,
+                         started_at=datetime.now(timezone.utc).isoformat())
+        try:
+            log = deploy.publish(environment, root, progress=_progress)
+            _set_publish_job(environment, running=False, ok=True, percent=100,
+                             label="Done", log=log,
+                             finished_at=datetime.now(timezone.utc).isoformat())
+            _record("Success", log)
+        except deploy.PublishError as exc:
+            _set_publish_job(environment, running=False, ok=False,
+                             error=str(exc), log=str(exc),
+                             finished_at=datetime.now(timezone.utc).isoformat())
+            _record("Failed", str(exc))
+        except Exception as exc:  # noqa: BLE001
+            msg = f"Publish failed: {exc}"
+            _set_publish_job(environment, running=False, ok=False,
+                             error=msg, log=msg,
+                             finished_at=datetime.now(timezone.utc).isoformat())
+            _record("Failed", msg)
+
+    _threading.Thread(target=_worker, daemon=True, name=f"publish-{environment}").start()
+    return {"started": True, "environment": environment}
+
+
+@app.get("/api/deploy/status")
+def deploy_status(environment: str, user_id: Optional[int] = None):
+    """Live progress of the current/last publish for one environment, so the
+    Publish screen can reconnect and keep showing progress after a refresh."""
+    _require_developer(user_id)
+    env = (environment or "").strip().lower()
+    if env not in _DEPLOY_ENVIRONMENTS:
+        raise HTTPException(status_code=400, detail="environment must be 'uat' or 'live'.")
+    job = _publish_job(env)
+    if not job:
+        return {"running": False, "idle": True, "environment": env}
+    job["environment"] = env
+    return job
 
 
 def _require_folders():

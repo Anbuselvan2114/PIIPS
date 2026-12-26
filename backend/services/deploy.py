@@ -103,7 +103,25 @@ def _push_local_changes_to_development(log):
         log.append("[WARNING] git push to Development failed - commit(s) are local-only for now.")
 
 
-def publish(environment, published_root=None):
+def _sync_env_branch(environment, log):
+    """Advance the remote branch named after this environment to its source
+    branch (UAT <- Development, Live <- uat), so the git branches track what
+    was just published. Call it only AFTER the source branch is checked out
+    and pulled, so the local ref is current. A push failure is a warning, not
+    a hard stop - the staged build is already correct; the branch can be
+    pushed by hand later."""
+    src = BRANCH_FOR_ENV.get(environment)
+    if not src:
+        return
+    try:
+        _run(["git", "push", "origin", f"{src}:{environment}"], BASE_DIR, log)
+        log.append(f"Updated the remote '{environment}' branch to match '{src}'.")
+    except PublishError:
+        log.append(f"[WARNING] Could not update the '{environment}' branch "
+                   f"(push {src} -> {environment}) - do it by hand later.")
+
+
+def publish(environment, published_root=None, progress=None):
     """Push local edits to Development, pull the mapped branch, rebuild the
     frontend, and copy the result into <published_root>/<environment> on
     this machine (published_root defaults to DEFAULT_PUBLISHED_ROOT). Does
@@ -120,23 +138,38 @@ def publish(environment, published_root=None):
     dest = os.path.join(published_root or DEFAULT_PUBLISHED_ROOT, environment)
     log = [f"Publishing '{environment}' from branch '{branch}' to {dest} (local only)"]
 
+    # Ordered, plain-English stages reported to the live progress view. The
+    # branch named after the environment is advanced automatically after the
+    # pull (UAT -> uat from Development, Live -> live from uat).
+    sync_label = "Updating the UAT branch" if environment == "uat" else "Updating the Live branch"
+    stages = (["Saving your latest changes"] if environment == "uat" else [])
+    stages += ["Checking out the right branch", "Pulling the latest code", sync_label,
+               "Installing frontend dependencies", "Building the web app",
+               "Copying files to the staging folder"]
+    total = len(stages)
+
+    def step(label):
+        if progress:
+            progress(label, stages.index(label), total)
+
     if environment == "uat":
-        # UAT builds straight from Development: back up whatever's sitting
-        # uncommitted here, then the checkout+pull below (branch=
-        # "Development") picks it right back up.
+        # UAT builds straight from Development: commit+push whatever's sitting
+        # uncommitted here, then (after the pull below) advance the uat branch.
+        step("Saving your latest changes")
         _push_local_changes_to_development(log)
     else:
         # Live is a pure promotion of whatever the uat branch already has -
-        # it must never pull in edits Development hasn't been promoted
-        # through first.
+        # it must never pull in edits Development hasn't been promoted through.
         log.append("Live publish does not touch Development - deploying uat as-is.")
 
+    step("Checking out the right branch")
     _run(["git", "checkout", branch], BASE_DIR, log)
     # A failed pull (no network to GitHub, etc.) is a warning, not a hard
     # stop - whatever's already on disk in this folder (already-committed
     # history plus any uncommitted edits) still gets built and copied below.
     # Skipping this only risks publishing something slightly behind origin,
     # never something broken.
+    step("Pulling the latest code")
     try:
         _run(["git", "pull", "origin", branch], BASE_DIR, log)
     except PublishError:
@@ -144,14 +177,22 @@ def publish(environment, published_root=None):
         # to `log` above; just note that we're pressing on regardless.
         log.append("[WARNING] git pull failed - continuing with what's on disk.")
 
+    # Advance the environment's own branch now that its source branch is
+    # checked out and current.
+    step(sync_label)
+    _sync_env_branch(environment, log)
+
     # On Windows, npm ships as npm.cmd - subprocess with shell=False resolves
     # bare "npm" via CreateProcess, which (unlike cmd.exe) does not try
     # PATHEXT extensions, so it fails with WinError 2 even though npm.cmd is
     # right there on PATH.
     frontend_dir = os.path.join(BASE_DIR, "frontend")
+    step("Installing frontend dependencies")
     _run(["npm.cmd", "install"], frontend_dir, log)
+    step("Building the web app")
     _run(["npm.cmd", "run", "build"], frontend_dir, log)
 
+    step("Copying files to the staging folder")
     os.makedirs(dest, exist_ok=True)
     robocopy_cmd = (
         ["robocopy", BASE_DIR, dest, "/E", "/XJ",
@@ -170,6 +211,8 @@ def publish(environment, published_root=None):
     _tag_webconfig_environment(dest, "UAT" if environment == "uat" else "Live", log)
 
     log.append(f"Publish complete - staged at {dest}. Move it to the real server by hand.")
+    if progress:
+        progress("Done", total, total)
     return "\n".join(log)
 
 

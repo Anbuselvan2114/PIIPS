@@ -47,3 +47,6 @@ docs/manual_source/shoot_log.txt
 # Testing workspace - experiments only, never committed or published
 sandbox/*
 !sandbox/README.md
+
+# Unrelated local spreadsheet - not part of PIIPS
+Team_Daily_Timesheet.xlsx
