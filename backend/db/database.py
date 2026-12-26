@@ -6805,12 +6805,34 @@ def ensure_menu_schema(force=False):
     if _menu_schema_ready and not force:
         return
 
+    import traceback
+
     conn = get_connection()
     try:
         cur = conn.cursor()
+
+        # Each phase below is isolated: a single step that a drifted live
+        # database trips on (e.g. a one-off migration it no longer needs)
+        # must NOT abort the whole function. Historically a failure in an
+        # early phase skipped the stored-procedure phase at the end, so
+        # usp_GetTemplates was never refreshed to match the columns this
+        # code unpacks - and the Template screen silently showed nothing.
+        # Now every step is committed on its own and any failure is logged
+        # and stepped over, so the procedures always get (re)created.
+        def _run(label, ddl):
+            try:
+                cur.execute(ddl)
+                conn.commit()
+            except Exception:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                print(f"[ensure_menu_schema] step failed ({label}), continuing:")
+                traceback.print_exc()
+
         for ddl in _MENU_TABLE_DDL:
-            cur.execute(ddl)
-        conn.commit()
+            _run("table DDL", ddl)
 
         # A brand new deployment's tbl_RoleMenu is empty and gets the full
         # _ROLE_MENU_DEFAULTS the first time get_role_menus() is called - but
@@ -6820,39 +6842,64 @@ def ensure_menu_schema(force=False):
         # re-saving. Backfill it for every configurable role whenever it's
         # missing, so it's available everywhere immediately - safe/idempotent
         # to run on every startup (a no-op once each role already has it).
-        cur.execute("SELECT 1 FROM sys.tables WHERE name = 'tbl_RoleMenu'")
-        if cur.fetchone():
-            for role in ("admin", "user", "accounts", "viewer"):
-                cur.execute(
-                    "IF NOT EXISTS (SELECT 1 FROM dbo.tbl_RoleMenu WHERE RoleName = ? AND MenuKey = ?) "
-                    "INSERT INTO dbo.tbl_RoleMenu (RoleName, MenuKey) VALUES (?, ?)",
-                    role, "invoicesearch", role, "invoicesearch")
-            # Same backfill for the "Super Admin" sidebar group now also
-            # granted to viewer (vendorcode/completedinvoices/reports) - an
-            # existing deployment's tbl_RoleMenu predates this and would
-            # otherwise never pick it up without a Super Admin re-saving
-            # Screen Access.
-            for key in ("vendorcode", "completedinvoices", "reports"):
-                cur.execute(
-                    "IF NOT EXISTS (SELECT 1 FROM dbo.tbl_RoleMenu WHERE RoleName = ? AND MenuKey = ?) "
-                    "INSERT INTO dbo.tbl_RoleMenu (RoleName, MenuKey) VALUES (?, ?)",
-                    "viewer", key, "viewer", key)
-            conn.commit()
+        try:
+            cur.execute("SELECT 1 FROM sys.tables WHERE name = 'tbl_RoleMenu'")
+            if cur.fetchone():
+                for role in ("admin", "user", "accounts", "viewer"):
+                    cur.execute(
+                        "IF NOT EXISTS (SELECT 1 FROM dbo.tbl_RoleMenu WHERE RoleName = ? AND MenuKey = ?) "
+                        "INSERT INTO dbo.tbl_RoleMenu (RoleName, MenuKey) VALUES (?, ?)",
+                        role, "invoicesearch", role, "invoicesearch")
+                # Same backfill for the "Super Admin" sidebar group now also
+                # granted to viewer (vendorcode/completedinvoices/reports) - an
+                # existing deployment's tbl_RoleMenu predates this and would
+                # otherwise never pick it up without a Super Admin re-saving
+                # Screen Access.
+                for key in ("vendorcode", "completedinvoices", "reports"):
+                    cur.execute(
+                        "IF NOT EXISTS (SELECT 1 FROM dbo.tbl_RoleMenu WHERE RoleName = ? AND MenuKey = ?) "
+                        "INSERT INTO dbo.tbl_RoleMenu (RoleName, MenuKey) VALUES (?, ?)",
+                        "viewer", key, "viewer", key)
+                conn.commit()
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            print("[ensure_menu_schema] role-menu backfill failed, continuing:")
+            traceback.print_exc()
 
         # Normalise legacy table/column names BEFORE (re)creating the
         # procedures, whose static references use the final names.
-        _apply_rename_migrations(cur)
-        conn.commit()
+        try:
+            _apply_rename_migrations(cur)
+            conn.commit()
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            print("[ensure_menu_schema] rename migrations failed, continuing:")
+            traceback.print_exc()
 
         # Table types can't be wrapped in IF; check the catalog first.
         for type_name, type_ddl in _MENU_TYPE_DDL:
-            if not _table_type_exists(cur, type_name):
-                cur.execute(type_ddl)
-        conn.commit()
+            try:
+                if not _table_type_exists(cur, type_name):
+                    cur.execute(type_ddl)
+                    conn.commit()
+            except Exception:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                print(f"[ensure_menu_schema] table-type {type_name} failed, continuing:")
+                traceback.print_exc()
 
+        # Stored procedures - MUST run even if an earlier phase failed, so
+        # the read procedures always match the columns this code unpacks.
         for proc_ddl in _MENU_PROC_DDL:
-            cur.execute(proc_ddl)
-        conn.commit()
+            _run("proc DDL", proc_ddl)
     finally:
         conn.close()
 
@@ -7072,7 +7119,12 @@ def get_templates_data():
     "IsActive" on the entry it looks up - this function no longer filters
     that for them (see template_store.static_for_path).
     Sample: get_templates_data()"""
-    ensure_menu_schema()
+    try:
+        ensure_menu_schema()
+    except Exception:
+        import traceback
+        print("[get_templates_data] ensure_menu_schema failed, reading existing templates anyway:")
+        traceback.print_exc()
     conn = get_connection()
     try:
         cur = conn.cursor()

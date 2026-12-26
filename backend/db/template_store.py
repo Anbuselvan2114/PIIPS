@@ -65,6 +65,13 @@ def load():
         from backend.db import database
         return {"Static_Values": database.get_templates_data()}
     except Exception:  # noqa: BLE001 - DB optional at read time
+        # Do NOT hide the cause: historically this silently returned an
+        # empty set, so a template-read failure looked exactly like
+        # "no templates" on screen with nothing in the log. Print the
+        # real error so the Template screen going empty is diagnosable.
+        import traceback
+        print("[template_store.load] get_templates_data failed, returning empty template list:")
+        traceback.print_exc()
         return {"Static_Values": {}}
 
 
