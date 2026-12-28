@@ -1225,6 +1225,24 @@ def _batch_status_and_lock(counts, downloaded, ever_reincluded=False):
     if total > 0 and completed_or_excluded == total:
         return "COMPLETED", locked
 
+    # Every invoice left in this batch is in a parked/ignored status - all
+    # MANUALLY UPDATED, all Data Mismatch, or a mix of ignored statuses
+    # (anything in _BATCH_IGNORED_STATUSES other than the all-Excluded case
+    # already handled above). There is no live invoice a future download
+    # could mint a Document No. for, so - exactly like an all-Excluded batch -
+    # this batch must NOT keep holding up a later batch on the same Document
+    # No. format. Without this it falls through to "DOWNLOADED" below (it
+    # still carries a tbl_BatchDownload row) and blocks forever even though
+    # its work is finished/parked. Label it by its most common parked status
+    # so the Dashboard still shows what happened; any label other than
+    # DOWNLOADED/IN PROGRESS drops it out of the per-format block set (see
+    # list_batches 'busy_by').
+    if total > 0 and sum(c for s, c in counts.items()
+                         if s not in _BATCH_IGNORED_STATUSES) == 0:
+        parked = max((kv for kv in counts.items() if kv[1] > 0),
+                     key=lambda kv: kv[1])[0]
+        return parked, locked
+
     # Rejected By Accounts is folded into the LOADED tier for this label,
     # not treated as its own stage or ignored: an invoice must have already
     # been Loaded to be rejected, and needs exactly the same next step a
