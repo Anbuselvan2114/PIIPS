@@ -661,9 +661,17 @@ export const restoreBackup = (name, user_id) =>
     body: JSON.stringify({ name, user_id }),
   });
 
-// PIIPS GPT chat (the PIIPS server asks the separate PIIPS GPT application).
+// Cortex chat (the PIIPS server asks the separate Cortex application with PIIPS's access key).
 export const askGpt = (text, chat) =>
   request("/api/gpt/ask", { method: "POST", body: JSON.stringify({ text, chat }) });
+
+// Open a chat: Cortex mints a fresh chat id for this logged-in user (one live chat per user).
+export const newGptChat = () =>
+  request("/api/gpt/new", { method: "POST", body: JSON.stringify({}) });
+
+// New chat: Cortex refreshes (replaces) this user's chat id; the old one is expired.
+export const refreshGptChat = () =>
+  request("/api/gpt/refresh", { method: "POST", body: JSON.stringify({}) });
 
 // Is the PIIPS GPT chat switched on (Super Admin controls it)?
 export const gptConfig = () => request("/api/gpt/config");

@@ -50,7 +50,7 @@ export default function DatabaseConfig({ user, onSaved }) {
     try {
       const c = await setGptConfig({ db_access: !gptDbAccess, user_id: user?.user_id });
       setGptDbAccess(!!c.db_access);
-      setMessage({ ok: true, text: `Chat bot database access ${c.db_access ? "allowed" : "blocked"}.` });
+      setMessage({ ok: true, text: `Cortex chat database access ${c.db_access ? "allowed" : "blocked"}.` });
     } catch (e) {
       setMessage({ ok: false, text: e.message });
     } finally {
@@ -225,10 +225,10 @@ export default function DatabaseConfig({ user, onSaved }) {
 
         {isSuperAdmin && (
           <div style={{ marginTop: 22, paddingTop: 18, borderTop: "1px solid var(--border)", maxWidth: 420 }}>
-            <label className="label">PIIPS GPT chat bot — database access</label>
+            <label className="label">Cortex chat — database access</label>
             <div className="hint">
-              By default the chat bot answers only from invoices and data already read into PIIPS GPT, and never
-              touches this database. Allow it here only if you want the chat bot to read live PIIPS tables.
+              By default the Cortex chat answers only from invoices and data already read into Cortex, and never
+              touches this database. Allow it here only if you want the chat to read live PIIPS tables.
               Super Admin only.
             </div>
             <button className={`btn ${gptDbAccess ? "btn-danger" : "btn-primary"}`}
@@ -240,6 +240,7 @@ export default function DatabaseConfig({ user, onSaved }) {
             </span>
           </div>
         )}
+
       </div>
 
       {history && (

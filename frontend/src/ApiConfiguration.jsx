@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { getApiConfig, saveApiConfig, getConfigHistory, gptConfig, setGptConfig } from "./api";
+import { getApiConfig, saveApiConfig, getConfigHistory, gptConfig, setGptConfig, askGpt } from "./api";
 import { Modal } from "./components";
 
 export default function ApiConfiguration({ user }) {
@@ -11,29 +11,51 @@ export default function ApiConfiguration({ user }) {
   const [gptOn, setGptOn] = useState(false);
   const [gptReady, setGptReady] = useState(false);
   const [gptSaving, setGptSaving] = useState(false);
-  const [gptUrl, setGptUrl] = useState("");
+  const [gptAskUrl, setGptAskUrl] = useState("");
+  const [gptNewUrl, setGptNewUrl] = useState("");
+  const [gptRefreshUrl, setGptRefreshUrl] = useState("");
   const [gptKey, setGptKey] = useState("");
+  const [testMsg, setTestMsg] = useState(null);
 
   const isSuperAdmin = ["super admin", "developer"].includes((user?.user_type || "").toLowerCase());
+
+  const applyGptCfg = (c) => {
+    setGptOn(!!c.enabled); setGptReady(!!c.configured);
+    setGptAskUrl(c.ask_url || ""); setGptNewUrl(c.new_url || ""); setGptRefreshUrl(c.refresh_url || "");
+  };
 
   useEffect(() => {
     getApiConfig()
       .then((c) => setSfApiUrl(c.sf_api_url || ""))
       .catch((e) => setMessage({ ok: false, text: e.message }));
-    gptConfig().then((c) => { setGptOn(!!c.enabled); setGptReady(!!c.configured); setGptUrl(c.url || ""); }).catch(() => {});
+    gptConfig().then(applyGptCfg).catch(() => {});
   }, []);
 
-  // Save the GPT address + key (key kept if left blank), then refresh the on/ready state.
+  // Save the three Cortex API addresses + access key (key kept if left blank), then refresh state.
   const saveGpt = async () => {
-    setGptSaving(true); setMessage(null);
+    setGptSaving(true); setMessage(null); setTestMsg(null);
     try {
-      const c = await setGptConfig({ url: gptUrl.trim(), key: gptKey.trim() || undefined, user_id: user?.user_id });
-      setGptReady(!!c.configured); setGptOn(!!c.enabled); setGptUrl(c.url || ""); setGptKey("");
-      setMessage({ ok: true, text: "PIIPS GPT connection saved." });
+      const c = await setGptConfig({
+        ask_url: gptAskUrl.trim(), new_url: gptNewUrl.trim(), refresh_url: gptRefreshUrl.trim(),
+        key: gptKey.trim() || undefined, user_id: user?.user_id,
+      });
+      applyGptCfg(c); setGptKey("");
+      setMessage({ ok: true, text: "Cortex connection saved." });
     } catch (e) {
       setMessage({ ok: false, text: e.message });
     } finally {
       setGptSaving(false);
+    }
+  };
+
+  // Ask Cortex a tiny question through the PIIPS server to prove the key works.
+  const testGpt = async () => {
+    setTestMsg({ ok: true, text: "Testing…" });
+    try {
+      await askGpt("hello", "connection-test");
+      setTestMsg({ ok: true, text: "Cortex answered. The connection works." });
+    } catch (e) {
+      setTestMsg({ ok: false, text: `No reply from Cortex: ${e.message}` });
     }
   };
 
@@ -42,7 +64,7 @@ export default function ApiConfiguration({ user }) {
     try {
       const c = await setGptConfig({ enabled: !gptOn, user_id: user?.user_id });
       setGptOn(!!c.enabled);
-      setMessage({ ok: true, text: `PIIPS GPT chat ${c.enabled ? "enabled" : "disabled"}.` });
+      setMessage({ ok: true, text: `Cortex chat ${c.enabled ? "turned on" : "turned off"}.` });
     } catch (e) {
       setMessage({ ok: false, text: e.message });
     } finally {
@@ -107,39 +129,72 @@ export default function ApiConfiguration({ user }) {
 
         {isSuperAdmin && (
           <div style={{ marginTop: 22, paddingTop: 18, borderTop: "1px solid var(--border)" }}>
-            <label className="label">PIIPS GPT chat</label>
+            <label className="label">Cortex integration (the help chat)</label>
             <div className="hint">
-              The round chat button at the bottom-right of every screen, where any user can ask about invoices
-              processed in PIIPS, calculations, or how to use PIIPS. Set the PIIPS GPT address and key below, then
-              enable it. Turn it off to hide the button for everyone.
+              This connects PIIPS to Cortex — the round chat button at the bottom-left of every screen, where any
+              user can ask about invoices processed in PIIPS, do a calculation, or ask how to use PIIPS. Paste the
+              Cortex access key your Cortex licence email gives you, save it, test the connection, then turn the chat
+              on. Without a valid key the chat will not answer. Turn it off to hide the button for everyone.
+            </div>
+            <div className="hint" style={{ marginBottom: 10 }}>
+              These are the <b>Cortex server</b> addresses PIIPS forwards to — the Cortex brain (default
+              <code>127.0.0.1:8770</code>). Do not point them at PIIPS itself (<code>localhost:5000</code>), or
+              the request loops back and fails.
             </div>
             <div className="field">
-              <label className="label">PIIPS GPT API URL</label>
+              <label className="label">Ask API</label>
+              <div className="hint">Where PIIPS sends each question, with the access key. e.g. <code>http://127.0.0.1:8770/api/gpt/ask</code></div>
               <div className="path-field">
                 <span className="ico">🔗</span>
-                <input value={gptUrl} onChange={(e) => setGptUrl(e.target.value)}
-                       placeholder="http://127.0.0.1:8770" />
+                <input value={gptAskUrl} onChange={(e) => setGptAskUrl(e.target.value)}
+                       placeholder="http://127.0.0.1:8770/api/gpt/ask" />
               </div>
             </div>
             <div className="field">
-              <label className="label">PIIPS GPT access key</label>
-              <div className="hint">PIIPS's own key for PIIPS GPT (from PIIPS GPT's company_keys.json). Leave blank to keep the saved key.</div>
+              <label className="label">New-chat API</label>
+              <div className="hint">Called when a user opens the chat, to get a fresh chat id for that user. e.g. <code>http://127.0.0.1:8770/api/gpt/new</code></div>
+              <div className="path-field">
+                <span className="ico">🔗</span>
+                <input value={gptNewUrl} onChange={(e) => setGptNewUrl(e.target.value)}
+                       placeholder="http://127.0.0.1:8770/api/gpt/new" />
+              </div>
+            </div>
+            <div className="field">
+              <label className="label">Refresh API</label>
+              <div className="hint">Called when a user clicks “New chat”, to replace their chat id (the old one expires). e.g. <code>http://127.0.0.1:8770/api/gpt/refresh</code></div>
+              <div className="path-field">
+                <span className="ico">🔗</span>
+                <input value={gptRefreshUrl} onChange={(e) => setGptRefreshUrl(e.target.value)}
+                       placeholder="http://127.0.0.1:8770/api/gpt/refresh" />
+              </div>
+            </div>
+            <div className="field">
+              <label className="label">Cortex access key</label>
+              <div className="hint">The access key from your Cortex licence email. It stays on this server and is never shown to users. Leave blank to keep the saved key.</div>
               <div className="path-field">
                 <span className="ico">🔑</span>
                 <input type="password" value={gptKey} onChange={(e) => setGptKey(e.target.value)}
-                       placeholder={gptReady ? "•••••••• (saved)" : "paste the key"} autoComplete="new-password" />
+                       placeholder={gptReady ? "•••••••• (saved)" : "paste the access key"} autoComplete="new-password" />
               </div>
             </div>
             <button className="btn btn-primary" onClick={saveGpt} disabled={gptSaving}>
               {gptSaving ? "Saving…" : "Save connection"}
             </button>
+            <button className="btn" style={{ marginLeft: 8 }} onClick={testGpt} disabled={gptSaving || !gptReady}>
+              Test connection
+            </button>
             <button className={`btn ${gptOn ? "btn-danger" : "btn-primary"}`} style={{ marginLeft: 8 }} onClick={toggleGpt}
                     disabled={gptSaving || (!gptOn && !gptReady)}>
-              {gptSaving ? "Saving…" : gptOn ? "Disable chat" : "Enable chat"}
+              {gptSaving ? "Saving…" : gptOn ? "Turn chat off" : "Turn chat on"}
             </button>
             <span style={{ marginLeft: 10 }} className="hint">
-              {gptReady ? "Connection set." : "Not set up yet."} Currently <b>{gptOn ? "enabled" : "disabled"}</b>.
+              {gptReady ? "Key saved." : "Not set up yet."} Chat is currently <b>{gptOn ? "on" : "off"}</b>.
             </span>
+            {testMsg && (
+              <div className={`alert ${testMsg.ok ? "alert-success" : "alert-danger"}`} style={{ marginTop: 10 }}>
+                {testMsg.text}
+              </div>
+            )}
           </div>
         )}
 

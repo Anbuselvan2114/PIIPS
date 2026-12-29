@@ -4079,26 +4079,56 @@ class GptAsk(BaseModel):
 class GptConfig(BaseModel):
     user_id: int
     enabled: Optional[bool] = None
-    url: Optional[str] = None       # the PIIPS GPT API address (http://127.0.0.1:8770)
-    key: Optional[str] = None       # PIIPS's company key for PIIPS GPT (blank = keep the saved one)
-    db_access: Optional[bool] = None  # Super Admin lets / forbids the chat bot reading live PIIPS database tables
+    ask_url: Optional[str] = None       # Cortex "ask a question" API
+    new_url: Optional[str] = None       # Cortex "open a chat / mint a new chat id" API
+    refresh_url: Optional[str] = None   # Cortex "start a new chat (refresh the id)" API
+    url: Optional[str] = None           # legacy single address (kept for older callers)
+    key: Optional[str] = None           # PIIPS's access key for Cortex (blank = keep the saved one)
+    db_access: Optional[bool] = None    # Super Admin lets / forbids the chat reading live PIIPS database tables
+
+
+# Default Cortex endpoints (one per API). These point at the CORTEX server (not PIIPS itself):
+# localhost:5000 is PIIPS, so forwarding there would loop. The Cortex brain listens on 8770.
+_GPT_ROOT = "http://127.0.0.1:8770"
+_GPT_DEFAULTS = {
+    "ask_url": _GPT_ROOT + "/api/gpt/ask",
+    "new_url": _GPT_ROOT + "/api/gpt/new",
+    "refresh_url": _GPT_ROOT + "/api/gpt/refresh",
+}
+
+
+def _gpt_urls(gpt: dict) -> dict:
+    """The three Cortex endpoint URLs, filling any blank from an older single 'url' or the default."""
+    legacy = (gpt.get("url") or "").strip()
+    base = legacy.rsplit("/api/", 1)[0] if "/api/" in legacy else legacy.rstrip("/")
+    out = {}
+    for name, default in _GPT_DEFAULTS.items():
+        val = (gpt.get(name) or "").strip()
+        if not val and base:                          # derive from a legacy base address
+            val = base + default[default.index("/api/"):]
+        out[name] = val or default
+    return out
 
 
 @app.get("/api/gpt/config")
 def gpt_config_get():
-    """Is the chat on, is it set up, and (for the settings screen) its address. The key is never sent out."""
+    """Is the chat on, is it set up, and (for the settings screen) each API address. The key is never sent out."""
     gpt = config_store.load_config().get("gpt_api") or {}
     return {"enabled": bool(gpt.get("enabled")), "configured": bool((gpt.get("key") or "").strip()),
-            "url": gpt.get("url") or "http://127.0.0.1:8770", "db_access": bool(gpt.get("db_access"))}
+            "db_access": bool(gpt.get("db_access")), **_gpt_urls(gpt)}
 
 
 @app.post("/api/gpt/config")
 def gpt_config_set(payload: GptConfig, request: Request):
-    """Super Admin only: set the PIIPS GPT address and key, and turn the chat button on or off for everyone."""
+    """Super Admin only: set the Cortex API addresses and key, and turn the chat on or off for everyone."""
     _require_developer(request.scope["state"]["user_id"])
     gpt = dict(config_store.load_config().get("gpt_api") or {})
+    for name in ("ask_url", "new_url", "refresh_url"):
+        val = getattr(payload, name)
+        if val is not None:
+            gpt[name] = val.strip() or _GPT_DEFAULTS[name]
     if payload.url is not None:
-        gpt["url"] = payload.url.strip() or "http://127.0.0.1:8770"
+        gpt["url"] = payload.url.strip()
     if payload.key:                                   # blank = keep the saved key
         gpt["key"] = payload.key.strip()
     if payload.enabled is not None:
@@ -4107,35 +4137,71 @@ def gpt_config_set(payload: GptConfig, request: Request):
         gpt["db_access"] = bool(payload.db_access)
     config_store.save_config({"gpt_api": gpt})
     return {"enabled": bool(gpt.get("enabled")), "configured": bool((gpt.get("key") or "").strip()),
-            "url": gpt.get("url") or "http://127.0.0.1:8770", "db_access": bool(gpt.get("db_access"))}
+            "db_access": bool(gpt.get("db_access")), **_gpt_urls(gpt)}
+
+
+def _cortex_post(endpoint: str, obj: dict, timeout: int = 120):
+    """POST to a Cortex endpoint URL with PIIPS's access key, translating failures into clear messages."""
+    import json as _json
+    import urllib.request
+    import urllib.error
+    gpt = config_store.load_config().get("gpt_api") or {}
+    key = (gpt.get("key") or "").strip()
+    if not gpt.get("enabled"):
+        raise HTTPException(status_code=403, detail="The Cortex chat is switched off.")
+    if not key:
+        raise HTTPException(status_code=503, detail="Cortex is not set up yet. Enter the Cortex access key in API Configuration.")
+    # Every call to Cortex carries the access key (X-Brain-Key header). The key stays on this server
+    # and never reaches the browser; Cortex validates it and, without it, does not answer.
+    req = urllib.request.Request(endpoint, data=_json.dumps(obj).encode("utf-8"), method="POST",
+                                 headers={"Content-Type": "application/json", "X-Brain-Key": key})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return _json.loads(r.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        if e.code == 409:                             # the chat id expired (a new chat was started)
+            raise HTTPException(status_code=409, detail="This chat has ended. Start a new chat.")
+        detail = ("Cortex refused the request — the access key may be wrong or missing."
+                  if e.code in (401, 403) else f"Cortex refused the request ({e.code}).")
+        raise HTTPException(status_code=502, detail=detail)
+    except HTTPException:
+        raise
+    except Exception:  # noqa: BLE001
+        raise HTTPException(status_code=503, detail="Cortex is not reachable right now. Check the Cortex address and that Cortex is running.")
+
+
+@app.post("/api/gpt/new")
+def gpt_new(request: Request):
+    """Open a chat: ask Cortex to mint a fresh chat id for THIS logged-in user. Cortex ties the id to
+    PIIPS's access key + this user, so every user has their own live chat even on the same key."""
+    user_id = request.scope["state"]["user_id"]
+    urls = _gpt_urls(config_store.load_config().get("gpt_api") or {})
+    data = _cortex_post(urls["new_url"], {"user": f"piips-{user_id}"}, timeout=15)
+    return {"session": data.get("session") or ""}
+
+
+@app.post("/api/gpt/refresh")
+def gpt_refresh(request: Request):
+    """Start a new chat: ask Cortex to refresh (replace) this user's chat id. The old id is then
+    expired in Cortex and can no longer be used."""
+    user_id = request.scope["state"]["user_id"]
+    urls = _gpt_urls(config_store.load_config().get("gpt_api") or {})
+    data = _cortex_post(urls["refresh_url"], {"user": f"piips-{user_id}"}, timeout=15)
+    return {"session": data.get("session") or ""}
 
 
 @app.post("/api/gpt/ask")
 def gpt_ask(payload: GptAsk, request: Request):
-    import json as _json
-    import urllib.request
-    import urllib.error
     user_id = request.scope["state"]["user_id"]
-    gpt = config_store.load_config().get("gpt_api") or {}
-    url, key = (gpt.get("url") or "http://127.0.0.1:8770").rstrip("/"), (gpt.get("key") or "").strip()
-    if not gpt.get("enabled"):
-        raise HTTPException(status_code=403, detail="The PIIPS GPT chat is switched off.")
-    if not key:
-        raise HTTPException(status_code=503, detail="PIIPS GPT is not set up on this server yet (no gpt_api key in config.json).")
     text = (payload.text or "").strip()[:2000]
     if not text:
         raise HTTPException(status_code=400, detail="Type a question first.")
+    # The chat id comes from /api/gpt/new (Cortex-minted). Pass the logged-in user too, so Cortex keeps
+    # each user's chat separate and expires an old chat once the user starts a new one.
     chat = re.sub(r"[^\w-]", "", payload.chat or "")[:40] or "main"
-    body = _json.dumps({"text": text, "session": f"piips-{user_id}-{chat}"}).encode("utf-8")
-    req = urllib.request.Request(url + "/api/ask", data=body, method="POST",
-                                 headers={"Content-Type": "application/json", "X-Brain-Key": key})
-    try:
-        with urllib.request.urlopen(req, timeout=120) as r:
-            data = _json.loads(r.read().decode("utf-8"))
-    except urllib.error.HTTPError as e:
-        raise HTTPException(status_code=502, detail=f"PIIPS GPT refused the question ({e.code}).")
-    except Exception:  # noqa: BLE001
-        raise HTTPException(status_code=503, detail="PIIPS GPT is not running right now. Please try again later.")
+    urls = _gpt_urls(config_store.load_config().get("gpt_api") or {})
+    data = _cortex_post(urls["ask_url"],
+                        {"text": text, "session": chat, "user": f"piips-{user_id}"}, timeout=120)
     return {"lines": data.get("lines", []), "thought": data.get("thought", [])}
 
 

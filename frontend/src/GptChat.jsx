@@ -1,11 +1,13 @@
 import { useState, useRef, useEffect } from "react";
-import { askGpt, gptConfig } from "./api";
+import { askGpt, gptConfig, newGptChat, refreshGptChat } from "./api";
 
-// PIIPS GPT chat: a round button at the bottom-left of every screen. Questions
-// go to the PIIPS server, which asks the separate PIIPS GPT application with
-// PIIPS's own key. Each answer carries "How I worked it out" - the steps GPT
-// took (its chain of thought). The chat id lives in this browser tab, so the
-// conversation (and a step-by-step guide) continues until "New chat".
+// Cortex chat: a round button at the bottom-left of every screen. Questions go
+// to the PIIPS server, which asks the separate Cortex application with PIIPS's
+// own access key. The key is held on the server and never reaches the browser,
+// so the chat works only when a Super Admin has entered the Cortex access key
+// and switched the chat on. Each answer carries "How I worked it out" - the
+// steps Cortex took. The chat id lives in this browser tab, so the conversation
+// (and a step-by-step guide) continues until "New chat".
 
 const CHAT_KEY = "piips_gpt_chat";
 const LOG_KEY = "piips_gpt_log";
@@ -28,7 +30,7 @@ function Answer({ m }) {
   const lines = (m.lines || []).filter(
     ([t]) => t && !t.startsWith("Picture: ") && !t.startsWith("Read more: ") && !t.startsWith("Chart: ")
   );
-  // group aligned table lines (they contain " | " or a "-+-" rule) into one monospace block, like the GPT app
+  // group aligned table lines (they contain " | " or a "-+-" rule) into one monospace block, like the Cortex app
   const isTbl = (t) => / \| /.test(t) || /-\+-/.test(t);
   const blocks = [];
   let buf = [];
@@ -52,7 +54,7 @@ function Answer({ m }) {
 
 export default function GptChat({ collapsed }) {
   const [open, setOpen] = useState(false);
-  const [chat, setChat] = useState(() => load(CHAT_KEY, null) || newId());
+  const [chat, setChat] = useState(() => load(CHAT_KEY, null));   // null until Cortex mints one
   const [log, setLog] = useState(() => load(LOG_KEY, []));
   const [text, setText] = useState("");
   const [sugg, setSugg] = useState([]);
@@ -61,7 +63,8 @@ export default function GptChat({ collapsed }) {
   const end = useRef(null);
   const box = useRef(null);
 
-  // The button shows only when a Super Admin has switched the chat on.
+  // The button shows only when a Super Admin has entered the Cortex access key
+  // and switched the chat on. (Without the key the server refuses to answer.)
   useEffect(() => {
     let live = true;
     gptConfig().then((c) => { if (live) setEnabled(!!c.enabled); }).catch(() => {});
@@ -76,14 +79,28 @@ export default function GptChat({ collapsed }) {
   useEffect(() => { end.current?.scrollIntoView({ block: "end" }); }, [log, open, busy]);
   useEffect(() => { if (open) box.current?.focus(); }, [open]);
 
+  // Cortex mints the chat id for this user (one live chat per user, even on the same access key).
+  // Fall back to a local id only if Cortex can't be reached, so the chat still opens.
+  const mintChat = async () => {
+    try { const r = await newGptChat(); if (r?.session) return r.session; } catch { /* fall back */ }
+    return newId();
+  };
+  useEffect(() => {
+    let live = true;
+    if (open && enabled && !chat) mintChat().then((id) => { if (live) setChat(id); });
+    return () => { live = false; };
+  }, [open, enabled, chat]);
+
   const send = async (q) => {
     q = (q ?? text).trim();
     if (!q || busy) return;
+    let cid = chat;
+    if (!cid) { cid = await mintChat(); setChat(cid); }     // make sure we have a Cortex-minted id first
     setText("");
     setLog((l) => [...l, { who: "you", text: q }]);
     setBusy(true);
     try {
-      const r = await askGpt(q, chat);
+      const r = await askGpt(q, cid);
       setLog((l) => [...l, { who: "gpt", lines: r.lines, thought: r.thought }]);
     } catch (e) {
       setLog((l) => [...l, { who: "gpt", lines: [[e.message, "warn"]] }]);
@@ -91,7 +108,13 @@ export default function GptChat({ collapsed }) {
     setBusy(false);
     setTimeout(() => box.current?.focus(), 0);
   };
-  const restart = () => { setChat(newId()); setLog([]); setText(""); };
+  // "New chat": ask Cortex (via the refresh API) to replace this user's chat id; the old one expires.
+  const restart = async () => {
+    setLog([]); setText("");
+    let id;
+    try { const r = await refreshGptChat(); id = r?.session; } catch { /* fall back */ }
+    setChat(id || (await mintChat()));
+  };
 
   if (!enabled) return null;
   return (
@@ -99,7 +122,7 @@ export default function GptChat({ collapsed }) {
       {open && (
         <div className="gpt-panel">
           <div className="gpt-head">
-            <span className="gpt-title">PIIPS GPT</span>
+            <span className="gpt-title">Cortex</span>
             <div style={{ flex: 1 }} />
             <button className="gpt-head-btn" onClick={restart} title="Start a new chat">New chat</button>
             <button className="gpt-head-btn" onClick={() => setOpen(false)} title="Close">✕</button>
@@ -128,7 +151,7 @@ export default function GptChat({ collapsed }) {
                 ))}
               </div>
             )}
-            <input ref={box} value={text} placeholder="Ask PIIPS GPT…" maxLength={2000}
+            <input ref={box} value={text} placeholder="Ask Cortex…" maxLength={2000}
                    onChange={(e) => {
                      const v = e.target.value;
                      setText(v);
@@ -142,7 +165,7 @@ export default function GptChat({ collapsed }) {
         </div>
       )}
       <button className={`gpt-fab${open ? " open" : ""}`} onClick={() => setOpen(!open)}
-              title={open ? "Close PIIPS GPT" : "Ask PIIPS GPT"}>
+              title={open ? "Close Cortex" : "Ask Cortex"}>
         {open ? "✕" : (
           /* help-desk support agent with headset */
           <svg viewBox="0 0 24 24" width="27" height="27" fill="none" stroke="currentColor" strokeWidth="1.8"
