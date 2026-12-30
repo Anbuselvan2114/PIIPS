@@ -615,6 +615,23 @@ pre.json {
   font-size: 14px; cursor: pointer; }
 .cx-main { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
 
+/* ---- Details as a right-side drawer that slides in/out over the chat ---- */
+.cx-detbtn { background: rgba(255,255,255,.1); border: 0; color: var(--cx-ink); border-radius: 7px;
+  padding: 5px 11px; font-size: 12px; cursor: pointer; }
+.cx-detbtn:hover { background: rgba(255,255,255,.2); }
+.cx-detbtn.active { background: var(--cx-accent); color: #fff; }
+.cx-rail .cx-detbtn { width: 100%; text-align: left; padding: 9px 11px; font-size: 14px; }
+.cx-stage { position: relative; flex: 1; display: flex; min-height: 0; overflow: hidden; }
+.cx-chatcol { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.cx-drawer { position: absolute; top: 0; right: 0; bottom: 0; width: min(360px, 92%); z-index: 6;
+  background: var(--cx-bg); border-left: 1px solid var(--cx-line); display: flex; flex-direction: column;
+  transform: translateX(100%); transition: transform .24s ease; box-shadow: -12px 0 30px rgba(0,0,0,.4); }
+.cx-drawer.open { transform: translateX(0); }
+.cx-drawer-head { display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 10px 12px; background: var(--cx-panel); border-bottom: 1px solid var(--cx-line); font-weight: 600; }
+.cx-drawer-body { flex: 1; overflow-y: auto; min-height: 0; }
+.cx-drawer-body .cx-pad { overflow: visible; }
+
 .gpt-fab { position: fixed; bottom: 28px; right: 28px; z-index: 900; width: 54px; height: 54px; border-radius: 50%;
   border: none; cursor: pointer; background: var(--primary); color: #fff; display: flex; align-items: center;
   justify-content: center; box-shadow: 0 6px 18px rgba(0, 0, 0, .28); transition: left .16s ease, transform .12s ease;

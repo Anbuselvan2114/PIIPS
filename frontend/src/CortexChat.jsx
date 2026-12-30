@@ -123,7 +123,6 @@ function Details({ d, admin, cfg, onChip, onRestart }) {
       <div className="cx-pad">
         <div className="cx-card"><h3>Details</h3>
           <p className="cx-note">Ask a question — its picture, graph and summary appear here.</p></div>
-        {admin && <ConnBlock cfg={cfg} />}
       </div>
     );
   }
@@ -156,7 +155,6 @@ function Details({ d, admin, cfg, onChip, onRestart }) {
           <div>{names.map((nm) => <span key={nm} className="cx-chip2" onClick={() => onChip(nm)}>{nm}</span>)}</div></div>
       ))}
       <div style={{ marginTop: 10 }}><button className="cx-btn" onClick={onRestart}>New chat</button></div>
-      {admin && <ConnBlock cfg={cfg} />}
     </div>
   );
 }
@@ -177,7 +175,6 @@ function ConnBlock({ cfg }) {
 }
 
 export default function CortexChat({ variant = "panel", admin = false, onClose }) {
-  const [view, setView] = useState("chat");                     // "chat" | "details"
   const [chat, setChat] = useState(() => load(CHAT_KEY, null));
   const [log, setLog] = useState(() => load(LOG_KEY, []));
   const [text, setText] = useState("");
@@ -185,6 +182,7 @@ export default function CortexChat({ variant = "panel", admin = false, onClose }
   const [busy, setBusy] = useState(false);
   const [cfg, setCfg] = useState(null);                         // {enabled, configured, ask_url, new_url, refresh_url}
   const [details, setDetails] = useState(null);                 // the latest answer's drawer content
+  const [drawer, setDrawer] = useState(false);                  // right-side details drawer slid in?
   const [hasNew, setHasNew] = useState(false);                  // a fresh answer has details not yet seen
   const end = useRef(null);
   const box = useRef(null);
@@ -204,9 +202,9 @@ export default function CortexChat({ variant = "panel", admin = false, onClose }
       sessionStorage.setItem(LOG_KEY, JSON.stringify(log.slice(-80)));
     } catch { /* ignore */ }
   }, [chat, log]);
-  useEffect(() => { end.current?.scrollIntoView({ block: "end" }); }, [log, busy, view]);
-  useEffect(() => { if (view === "chat") box.current?.focus(); }, [view]);
-  useEffect(() => { if (view === "details") setHasNew(false); }, [view]);
+  useEffect(() => { end.current?.scrollIntoView({ block: "end" }); }, [log, busy]);
+  useEffect(() => { if (!drawer) box.current?.focus(); }, [drawer]);
+  useEffect(() => { if (drawer) setHasNew(false); }, [drawer]);   // opening the drawer clears the "new" dot
 
   const mintChat = async () => {
     try { const r = await newGptChat(); if (r?.session) return r.session; } catch { /* fall back */ }
@@ -214,14 +212,13 @@ export default function CortexChat({ variant = "panel", admin = false, onClose }
   };
   useEffect(() => {
     let live = true;
-    if (enabled && !chat && view === "chat") mintChat().then((id) => { if (live) setChat(id); });
+    if (enabled && !chat) mintChat().then((id) => { if (live) setChat(id); });
     return () => { live = false; };
-  }, [enabled, chat, view]);
+  }, [enabled, chat]);
 
   const send = async (q) => {
     q = (q ?? text).trim();
     if (!q || busy) return;
-    if (view !== "chat") setView("chat");
     let cid = chat;
     if (!cid) { cid = await mintChat(); setChat(cid); }
     setText("");
@@ -231,7 +228,7 @@ export default function CortexChat({ variant = "panel", admin = false, onClose }
       const r = await askGpt(q, cid);
       setLog((l) => [...l, { who: "gpt", lines: r.lines, thought: r.thought }]);
       const d = parseAnswer(r.lines || []);
-      if (d.has) { setDetails(d); setHasNew(true); }
+      if (d.has) { setDetails(d); if (!drawer) setHasNew(true); }   // drawer already open? just refresh it
     } catch (e) {
       setLog((l) => [...l, { who: "gpt", lines: [[e.message, "warn"]] }]);
     }
@@ -240,12 +237,12 @@ export default function CortexChat({ variant = "panel", admin = false, onClose }
   };
 
   const restart = async () => {
-    setView("chat"); setLog([]); setText(""); setDetails(null); setHasNew(false);
+    setDrawer(false); setLog([]); setText(""); setDetails(null); setHasNew(false);
     let id;
     try { const r = await refreshGptChat(); id = r?.session; } catch { /* fall back */ }
     setChat(id || (await mintChat()));
   };
-  const onChip = (name) => { setView("chat"); send("tell me about " + name); };
+  const onChip = (name) => { send("tell me about " + name); };   // keep the drawer open; it refreshes with the new answer
 
   const ChatView = (
     <div className="cx-body">
@@ -265,11 +262,7 @@ export default function CortexChat({ variant = "panel", admin = false, onClose }
     </div>
   );
 
-  const DetailsView = (
-    <Details d={details} admin={admin} cfg={cfg} onChip={onChip} onRestart={restart} />
-  );
-
-  const Composer = view === "chat" && (
+  const Composer = (
     <div className="cx-foot">
       {sugg.length > 0 && (
         <div className="cx-suggest">
@@ -291,12 +284,30 @@ export default function CortexChat({ variant = "panel", admin = false, onClose }
     </div>
   );
 
-  const Tabs = (
-    <div className="cx-tabs">
-      <button className={view === "chat" ? "active" : ""} onClick={() => setView("chat")}>Chat</button>
-      <button className={view === "details" ? "active" : ""} onClick={() => setView("details")}>
-        Details{hasNew && view !== "details" ? <span className="cx-dot" /> : null}
-      </button>
+  // The button that slides the right-side details drawer in / out ("draw in / draw out").
+  const DrawerToggle = (
+    <button className={"cx-detbtn" + (drawer ? " active" : "")} onClick={() => setDrawer((o) => !o)}
+            title={drawer ? "Hide details" : "Show the picture, graph & summary for the last answer"}>
+      Details{hasNew && !drawer ? <span className="cx-dot" /> : null}
+    </button>
+  );
+
+  // Chat stays on the left; the details drawer slides in from the right over it.
+  const Stage = (
+    <div className="cx-stage">
+      <div className="cx-chatcol">
+        {ChatView}
+        {Composer}
+      </div>
+      <aside className={"cx-drawer" + (drawer ? " open" : "")} aria-hidden={!drawer}>
+        <div className="cx-drawer-head">
+          <span>Details</span>
+          <button className="cx-head-btn" onClick={() => setDrawer(false)} title="Close details">Close ›</button>
+        </div>
+        <div className="cx-drawer-body">
+          <Details d={details} admin={admin} cfg={cfg} onChip={onChip} onRestart={restart} />
+        </div>
+      </aside>
     </div>
   );
 
@@ -305,15 +316,15 @@ export default function CortexChat({ variant = "panel", admin = false, onClose }
       <div className="cx-shell cx-page">
         <aside className="cx-rail">
           <div className="cx-brand"><b>Cortex</b></div>
-          {Tabs}
+          {DrawerToggle}
           <div style={{ flex: 1 }} />
           <button className="cx-rail-new" onClick={restart}>New chat</button>
         </aside>
         <main className="cx-main">
-          {!enabled && view === "chat"
+          {!enabled
             ? <div className="cx-pad"><div className="cx-card"><h3>Cortex chat is off</h3>
                 <p className="cx-note">A Super Admin can turn it on in API Configuration (enter the Cortex access key, then switch the chat on).</p></div></div>
-            : (view === "chat" ? <>{ChatView}{Composer}</> : DetailsView)}
+            : Stage}
         </main>
       </div>
     );
@@ -323,12 +334,12 @@ export default function CortexChat({ variant = "panel", admin = false, onClose }
     <div className="cx-shell cx-panel">
       <div className="cx-head">
         <span className="cx-title">Cortex</span>
-        {Tabs}
         <div style={{ flex: 1 }} />
+        {DrawerToggle}
         <button className="cx-head-btn" onClick={restart} title="Start a new chat">New chat</button>
         <button className="cx-head-btn" onClick={onClose} title="Close">✕</button>
       </div>
-      {view === "chat" ? <>{ChatView}{Composer}</> : DetailsView}
+      {Stage}
       <div className="cx-copy">© 2026 Precision Group. All rights reserved.</div>
     </div>
   );
