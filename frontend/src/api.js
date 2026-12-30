@@ -673,6 +673,11 @@ export const newGptChat = () =>
 export const refreshGptChat = () =>
   request("/api/gpt/refresh", { method: "POST", body: JSON.stringify({}) });
 
+// A Cortex topic picture, proxied by the PIIPS server (which adds the access key). Used by the chat's
+// details drawer. withToken() carries the login token in the URL, since an <img> can't send a header.
+export const gptPictureUrl = (name) =>
+  withToken(`${API_BASE}/api/gpt/picture/${encodeURIComponent(name)}`);
+
 // Is the PIIPS GPT chat switched on (Super Admin controls it)?
 export const gptConfig = () => request("/api/gpt/config");
 // opts: { enabled?, url?, key?, user_id }

@@ -1,12 +1,13 @@
 import { useState, useRef, useEffect } from "react";
-import { askGpt, gptConfig, newGptChat, refreshGptChat } from "./api";
+import { askGpt, gptConfig, newGptChat, refreshGptChat, gptPictureUrl } from "./api";
 
-// Shared Cortex chat core, styled after the Cortex download bundle's index.html
-// (dark app shell with a Chat screen and a Details screen). It is used two ways:
+// Shared Cortex chat core, styled after the Cortex download bundle's index.html.
+// Two screens: "Chat", and a "Details" drawer that shows the latest answer's PICTURE,
+// a CHART (graph) and a short + long SUMMARY, plus related-topic chips - the same idea
+// as the Cortex app's right-side drawer. Used two ways:
 //   variant="panel"  -> inside the round pop-up button at the bottom of every screen
 //   variant="page"   -> the full-page "Cortex" menu screen (left rail + main area)
-// Both talk to the PIIPS server, which forwards each question to Cortex with the
-// access key configured in API Configuration (the key never reaches the browser).
+// The PIIPS server forwards each question to Cortex with the access key (never in the browser).
 
 const CHAT_KEY = "piips_gpt_chat";
 const LOG_KEY = "piips_gpt_log";
@@ -24,13 +25,79 @@ function load(key, fallback) {
   try { const v = sessionStorage.getItem(key); return v ? JSON.parse(v) : fallback; } catch { return fallback; }
 }
 
+function esc(s) { return String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+const COLORS = ["#4f8cff", "#30c08a", "#e0a106", "#e2585e", "#9b7bff", "#36b3c2", "#d98b43", "#7aa0c4"];
+const colOf = (i) => COLORS[i % COLORS.length];
+const fmtNum = (v) => { v = +v || 0; return Math.abs(v) >= 1000 ? v.toLocaleString() : String(v); };
+
+// Compact chart -> SVG string (the "graph" in the drawer). Supports bar / grouped bar / line / pie.
+function chartSVG(c) {
+  if (!c || !c.labels || !c.series) return "";
+  const labels = c.labels;
+  const series = Array.isArray(c.series) ? c.series : [{ name: "", values: c.series }];
+  const title = c.title ? `<div style="font-size:13px;margin-bottom:4px">${esc(c.title)}</div>` : "";
+  if (c.type === "pie") {
+    const vals = (series[0].values || []).map((v) => +v || 0), total = vals.reduce((a, b) => a + b, 0) || 1;
+    const cx = 90, cy = 90, R = 70; let acc = -Math.PI / 2, paths = "";
+    vals.forEach((v, i) => {
+      const a0 = acc, a1 = acc + (v / total) * 2 * Math.PI; acc = a1;
+      const big = (a1 - a0) > Math.PI ? 1 : 0;
+      const x0 = cx + R * Math.cos(a0), y0 = cy + R * Math.sin(a0), x1 = cx + R * Math.cos(a1), y1 = cy + R * Math.sin(a1);
+      paths += `<path d="M${cx} ${cy} L${x0.toFixed(1)} ${y0.toFixed(1)} A${R} ${R} 0 ${big} 1 ${x1.toFixed(1)} ${y1.toFixed(1)} Z" fill="${colOf(i)}"></path>`;
+    });
+    const legend = labels.map((lb, i) => `<div style="font-size:11px"><span style="display:inline-block;width:9px;height:9px;border-radius:2px;background:${colOf(i)};margin-right:5px"></span>${esc(String(lb))} - ${Math.round(vals[i] / total * 100)}%</div>`).join("");
+    return title + `<svg viewBox="0 0 180 180">${paths}</svg>${legend}`;
+  }
+  const n = labels.length, W = 320, H = 190, padL = 40, padR = 12, padB = 26, padT = 10;
+  const plotW = W - padL - padR, plotH = H - padB - padT, baseY = padT + plotH;
+  let max = 0; for (const s of series) max = Math.max(max, ...(s.values || []).map((v) => +v || 0)); max = max || 1;
+  const yOf = (v) => baseY - (v / max) * plotH, slotW = plotW / (n || 1);
+  const axis = `<line x1="${padL}" y1="${baseY}" x2="${W - padR}" y2="${baseY}" stroke="#333a46"></line>`;
+  const ymax = `<text x="${padL - 4}" y="${padT + 8}" text-anchor="end" font-size="8" fill="#9aa4b2">${fmtNum(max)}</text>`;
+  const xlab = labels.map((lb, i) => `<text x="${(padL + i * slotW + slotW / 2).toFixed(1)}" y="${baseY + 12}" text-anchor="middle" font-size="9" fill="#9aa4b2">${esc(String(lb).slice(0, 8))}</text>`).join("");
+  let marks = "";
+  if (c.type === "line") {
+    marks = series.map((s, si) => {
+      const pts = (s.values || []).map((v, i) => [padL + (n <= 1 ? plotW / 2 : i * plotW / (n - 1)), yOf(+v || 0)]);
+      const path = pts.map((p, i) => (i ? "L" : "M") + p[0].toFixed(1) + " " + p[1].toFixed(1)).join(" ");
+      const dots = pts.map((p) => `<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="2.6" fill="${colOf(si)}"></circle>`).join("");
+      return `<path d="${path}" fill="none" stroke="${colOf(si)}" stroke-width="2"></path>${dots}`;
+    }).join("");
+  } else {
+    const groupW = slotW * 0.8, bw = Math.max(3, groupW / series.length);
+    marks = labels.map((lb, i) => series.map((s, si) => {
+      const v = +s.values[i] || 0, h = (v / max) * plotH, x = padL + i * slotW + (slotW - groupW) / 2 + si * bw, y = baseY - h;
+      return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${h.toFixed(1)}" rx="2" fill="${colOf(si)}"></rect>`;
+    }).join("")).join("");
+  }
+  return title + `<svg viewBox="0 0 ${W} ${H}">${axis}${ymax}${marks}${xlab}</svg>`;
+}
+
+// Split one answer's lines into chat text + the drawer's picture / chart / links / related topics.
+function parseAnswer(lines) {
+  const main = [], pics = [], charts = [], links = [], related = [], similar = []; let head = "";
+  for (const [text, style] of (lines || [])) {
+    if (text.startsWith("Picture: ")) { pics.push(text.slice(9).replace(/^\/api\/picture\//, "").replace(/^\//, "")); continue; }
+    if (text.startsWith("Chart: ")) { try { charts.push(JSON.parse(text.slice(7))); } catch { /* ignore */ } continue; }
+    if (text.startsWith("Read more: ")) { links.push(text.slice(11)); continue; }
+    if (/^Related to /.test(text)) { related.push(text); continue; }
+    if (/^Similar:\s/.test(text)) { text.replace(/^Similar:\s*/, "").replace(/\.\s*$/, "").split(/,\s*/).forEach((x) => { x = x.trim(); if (x) similar.push(x); }); continue; }
+    if (style === "head" && !head) head = text.replace(/[:\s]+$/, "");
+    main.push([text.replace(/^Brain: /, ""), style]);
+  }
+  const prose = main.filter(([t, s]) => s !== "dim" && s !== "head").map(([t]) => t).join(" ").replace(/\s+/g, " ").trim();
+  const has = pics.length > 0 || charts.length > 0 || related.length > 0 || similar.length > 0
+    || (prose && !/^(I don.t know|Sorry|Please ask|I know the word)/i.test(prose));
+  return { main, pics, charts, links, related, similar, head, prose, has };
+}
+
 function Answer({ m }) {
   const lines = (m.lines || []).filter(
     ([t]) => t && !t.startsWith("Picture: ") && !t.startsWith("Read more: ") && !t.startsWith("Chart: ")
+      && !/^Related to /.test(t) && !/^Similar:\s/.test(t)
   );
   const isTbl = (t) => / \| /.test(t) || /-\+-/.test(t);
-  const blocks = [];
-  let buf = [];
+  const blocks = []; let buf = [];
   const flush = () => { if (buf.length) { blocks.push({ type: "pre", text: buf.join("\n") }); buf = []; } };
   for (const [t, s] of lines) {
     const txt = t.replace(/^Brain: /, "");
@@ -49,6 +116,66 @@ function Answer({ m }) {
   );
 }
 
+// The details drawer content for one answer: picture(s), chart(s), short + long summary, links, chips.
+function Details({ d, admin, cfg, onChip, onRestart }) {
+  if (!d || !d.has) {
+    return (
+      <div className="cx-pad">
+        <div className="cx-card"><h3>Details</h3>
+          <p className="cx-note">Ask a question — its picture, graph and summary appear here.</p></div>
+        {admin && <ConnBlock cfg={cfg} />}
+      </div>
+    );
+  }
+  const sentences = (d.prose || "").split(/(?<=[.!?])\s+/).filter(Boolean);
+  const chipsFrom = [];
+  if (d.similar.length) chipsFrom.push(["Similar topics", d.similar]);
+  for (const rel of d.related) {
+    const m = rel.match(/^Related to (.+?): (.+?)\./);
+    if (m) chipsFrom.push(["Related to " + m[1], m[2].split(", ")]);
+  }
+  return (
+    <div className="cx-pad">
+      {d.pics.map((name, i) => (
+        <img key={i} className="cx-pic" src={gptPictureUrl(name)} alt=""
+             onError={(e) => { e.currentTarget.style.display = "none"; }} />
+      ))}
+      {d.charts.map((c, i) => <div key={"c" + i} className="cx-chart" dangerouslySetInnerHTML={{ __html: chartSVG(c) }} />)}
+      {sentences.length > 0 && (
+        <div className="cx-card">
+          <h3>Short answer</h3><p>{sentences[0]}</p>
+          {sentences.length > 1 && <><h3>Summary</h3><p>{sentences.slice(1).join(" ")}</p></>}
+        </div>
+      )}
+      {d.links.length > 0 && (
+        <div className="cx-card"><h3>Links</h3>
+          {d.links.map((l, i) => <p key={i}><a href={l} target="_blank" rel="noopener noreferrer">{l}</a></p>)}</div>
+      )}
+      {chipsFrom.map(([title, names], i) => (
+        <div key={i} className="cx-card"><h3>{title}</h3>
+          <div>{names.map((nm) => <span key={nm} className="cx-chip2" onClick={() => onChip(nm)}>{nm}</span>)}</div></div>
+      ))}
+      <div style={{ marginTop: 10 }}><button className="cx-btn" onClick={onRestart}>New chat</button></div>
+      {admin && <ConnBlock cfg={cfg} />}
+    </div>
+  );
+}
+
+function ConnBlock({ cfg }) {
+  const Row = ({ k, v }) => <div className="cx-row"><span className="cx-k">{k}</span><span className="cx-v">{v}</span></div>;
+  return (
+    <div className="cx-card">
+      <h3>Connection <span className="cx-tag">Super Admin</span></h3>
+      <Row k="Status" v={cfg?.enabled ? "Chat is on" : "Chat is off"} />
+      <Row k="Access key" v={cfg?.configured ? "Saved on the server" : "Not set"} />
+      <Row k="Ask" v={cfg?.ask_url || "—"} />
+      <Row k="New chat" v={cfg?.new_url || "—"} />
+      <Row k="Refresh" v={cfg?.refresh_url || "—"} />
+      <p className="cx-note">Set these and the access key in API Configuration. The key is held on the PIIPS server.</p>
+    </div>
+  );
+}
+
 export default function CortexChat({ variant = "panel", admin = false, onClose }) {
   const [view, setView] = useState("chat");                     // "chat" | "details"
   const [chat, setChat] = useState(() => load(CHAT_KEY, null));
@@ -57,6 +184,8 @@ export default function CortexChat({ variant = "panel", admin = false, onClose }
   const [sugg, setSugg] = useState([]);
   const [busy, setBusy] = useState(false);
   const [cfg, setCfg] = useState(null);                         // {enabled, configured, ask_url, new_url, refresh_url}
+  const [details, setDetails] = useState(null);                 // the latest answer's drawer content
+  const [hasNew, setHasNew] = useState(false);                  // a fresh answer has details not yet seen
   const end = useRef(null);
   const box = useRef(null);
   const enabled = !!cfg?.enabled;
@@ -77,9 +206,8 @@ export default function CortexChat({ variant = "panel", admin = false, onClose }
   }, [chat, log]);
   useEffect(() => { end.current?.scrollIntoView({ block: "end" }); }, [log, busy, view]);
   useEffect(() => { if (view === "chat") box.current?.focus(); }, [view]);
+  useEffect(() => { if (view === "details") setHasNew(false); }, [view]);
 
-  // Cortex mints the chat id for this user (one live chat per user). Fall back to a
-  // local id only if Cortex can't be reached, so the chat still opens.
   const mintChat = async () => {
     try { const r = await newGptChat(); if (r?.session) return r.session; } catch { /* fall back */ }
     return newId();
@@ -93,6 +221,7 @@ export default function CortexChat({ variant = "panel", admin = false, onClose }
   const send = async (q) => {
     q = (q ?? text).trim();
     if (!q || busy) return;
+    if (view !== "chat") setView("chat");
     let cid = chat;
     if (!cid) { cid = await mintChat(); setChat(cid); }
     setText("");
@@ -101,6 +230,8 @@ export default function CortexChat({ variant = "panel", admin = false, onClose }
     try {
       const r = await askGpt(q, cid);
       setLog((l) => [...l, { who: "gpt", lines: r.lines, thought: r.thought }]);
+      const d = parseAnswer(r.lines || []);
+      if (d.has) { setDetails(d); setHasNew(true); }
     } catch (e) {
       setLog((l) => [...l, { who: "gpt", lines: [[e.message, "warn"]] }]);
     }
@@ -108,13 +239,13 @@ export default function CortexChat({ variant = "panel", admin = false, onClose }
     setTimeout(() => box.current?.focus(), 0);
   };
 
-  // "New chat": ask Cortex (refresh API) to replace this user's chat id; the old one expires.
   const restart = async () => {
-    setView("chat"); setLog([]); setText("");
+    setView("chat"); setLog([]); setText(""); setDetails(null); setHasNew(false);
     let id;
     try { const r = await refreshGptChat(); id = r?.session; } catch { /* fall back */ }
     setChat(id || (await mintChat()));
   };
+  const onChip = (name) => { setView("chat"); send("tell me about " + name); };
 
   const ChatView = (
     <div className="cx-body">
@@ -134,30 +265,8 @@ export default function CortexChat({ variant = "panel", admin = false, onClose }
     </div>
   );
 
-  const Row = ({ k, v }) => (
-    <div className="cx-row"><span className="cx-k">{k}</span><span className="cx-v">{v}</span></div>
-  );
   const DetailsView = (
-    <div className="cx-pad">
-      <div className="cx-card">
-        <h3>Connection</h3>
-        <Row k="Status" v={enabled ? "Connected to Cortex — chat is on" : "Cortex chat is off"} />
-        <Row k="Access key" v={cfg?.configured ? "Saved on the server" : "Not set"} />
-        <div style={{ marginTop: 12 }}>
-          <button className="cx-btn" onClick={restart}>New chat</button>
-        </div>
-      </div>
-      {admin && (
-        <div className="cx-card">
-          <h3>API endpoints <span className="cx-tag">Super Admin</span></h3>
-          <Row k="Ask" v={cfg?.ask_url || "—"} />
-          <Row k="New chat" v={cfg?.new_url || "—"} />
-          <Row k="Refresh" v={cfg?.refresh_url || "—"} />
-          <p className="cx-note">Set these and the access key in API Configuration. The key is held on the
-            PIIPS server and never shown here.</p>
-        </div>
-      )}
-    </div>
+    <Details d={details} admin={admin} cfg={cfg} onChip={onChip} onRestart={restart} />
   );
 
   const Composer = view === "chat" && (
@@ -185,7 +294,9 @@ export default function CortexChat({ variant = "panel", admin = false, onClose }
   const Tabs = (
     <div className="cx-tabs">
       <button className={view === "chat" ? "active" : ""} onClick={() => setView("chat")}>Chat</button>
-      <button className={view === "details" ? "active" : ""} onClick={() => setView("details")}>Details</button>
+      <button className={view === "details" ? "active" : ""} onClick={() => setView("details")}>
+        Details{hasNew && view !== "details" ? <span className="cx-dot" /> : null}
+      </button>
     </div>
   );
 
@@ -208,7 +319,6 @@ export default function CortexChat({ variant = "panel", admin = false, onClose }
     );
   }
 
-  // panel (pop-up) variant
   return (
     <div className="cx-shell cx-panel">
       <div className="cx-head">

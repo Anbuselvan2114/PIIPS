@@ -593,6 +593,15 @@ pre.json {
   word-break: break-all; text-align: right; }
 .cx-note { color: var(--cx-dim); font-size: 12.5px; margin: 10px 0 0; }
 .cx-tag { font-size: 11px; color: var(--cx-warn); border: 1px solid #574610; border-radius: 6px; padding: 1px 6px; }
+/* details drawer: picture + chart (graph) + related chips, and the "new details" dot */
+.cx-pic { width: 100%; border-radius: 10px; margin: 0 0 10px; background: #000; display: block; }
+.cx-chart { margin: 0 0 12px; } .cx-chart svg { width: 100%; height: auto; overflow: visible; }
+.cx-card a { color: var(--cx-accent); word-break: break-all; }
+.cx-chip2 { display: inline-block; border: 1px solid var(--cx-line); color: var(--cx-accent); border-radius: 999px;
+  padding: 4px 10px; margin: 3px 5px 0 0; font-size: 12px; cursor: pointer; }
+.cx-chip2:hover { background: #20242e; }
+.cx-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--cx-warn);
+  margin-left: 5px; vertical-align: middle; }
 /* full-page variant: a left rail + main area, filling the page region */
 .cx-page-wrap { padding: 0; }
 .cx-page { height: calc(100vh - 160px); min-height: 420px; flex-direction: row; border-radius: 12px;

@@ -4202,7 +4202,29 @@ def gpt_ask(payload: GptAsk, request: Request):
     urls = _gpt_urls(config_store.load_config().get("gpt_api") or {})
     data = _cortex_post(urls["ask_url"],
                         {"text": text, "session": chat, "user": f"piips-{user_id}"}, timeout=120)
-    return {"lines": data.get("lines", []), "thought": data.get("thought", [])}
+    # "open" carries any links Cortex suggests; the browser's details drawer shows them.
+    return {"lines": data.get("lines", []), "thought": data.get("thought", []), "open": data.get("open", [])}
+
+
+@app.get("/api/gpt/picture/{name}")
+def gpt_picture(name: str, request: Request):
+    """Proxy a Cortex topic picture to the browser. The answer's "Picture: /api/picture/<name>" lines
+    point here (rewritten to /api/gpt/picture/<name>); PIIPS fetches the image from Cortex WITH the access
+    key (a browser <img> cannot send the key header) and streams the bytes back. Key stays on the server."""
+    import urllib.request
+    import urllib.error
+    gpt = config_store.load_config().get("gpt_api") or {}
+    key = (gpt.get("key") or "").strip()
+    if not gpt.get("enabled") or not key:
+        raise HTTPException(status_code=404, detail="No picture.")
+    safe = re.sub(r"[^\w.-]", "", name or "")[:80]
+    base = (gpt.get("ask_url") or _GPT_DEFAULTS["ask_url"]).rsplit("/api/", 1)[0]
+    req = urllib.request.Request(base + "/api/picture/" + safe, headers={"X-Brain-Key": key})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return Response(content=r.read(), media_type=r.headers.get("Content-Type", "image/jpeg"))
+    except Exception:  # noqa: BLE001
+        raise HTTPException(status_code=404, detail="No picture.")
 
 
 
