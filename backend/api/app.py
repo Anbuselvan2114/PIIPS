@@ -4161,8 +4161,13 @@ def _cortex_post(endpoint: str, obj: dict, timeout: int = 120):
     except urllib.error.HTTPError as e:
         if e.code == 409:                             # the chat id expired (a new chat was started)
             raise HTTPException(status_code=409, detail="This chat has ended. Start a new chat.")
-        detail = ("Cortex refused the request — the access key may be wrong or missing."
-                  if e.code in (401, 403) else f"Cortex refused the request ({e.code}).")
+        brain_msg = ""                                # Cortex sends a plain reason (e.g. "no active licence") - show it
+        try:
+            brain_msg = (_json.loads(e.read().decode("utf-8")) or {}).get("error", "")
+        except Exception:  # noqa: BLE001
+            brain_msg = ""
+        detail = brain_msg or ("Cortex refused the request — the access key may be wrong or missing."
+                               if e.code in (401, 403) else f"Cortex refused the request ({e.code}).")
         raise HTTPException(status_code=502, detail=detail)
     except HTTPException:
         raise
