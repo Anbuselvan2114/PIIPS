@@ -28,7 +28,8 @@ import Manuals from "./Manuals";
 import Publish from "./Publish";
 import Reports from "./Reports";
 import GptChat from "./GptChat";
-import { getConfig, getVersion, getRoleMenus, setToken, getToken, logoutSession } from "./api";
+import CortexScreen from "./CortexScreen";
+import { getConfig, getVersion, getRoleMenus, setToken, getToken, logoutSession, gptConfig } from "./api";
 import { MENU, HIDDEN_MENU_KEYS, SUPER_ADMIN_ONLY_KEYS } from "./menuConfig";
 import MenuIcon from "./menuIcons";
 
@@ -84,6 +85,7 @@ const PAGES = {
   publish: Publish, mailsettings: MailSettings, announcement: Announcement, scheduler: Scheduler, performance: PerformanceSettings,
   rolemenus: RoleMenuAccess,
   reports: Reports,
+  cortexchat: CortexScreen,
 };
 
 const loadUser = () => {
@@ -142,6 +144,19 @@ export default function App() {
   const [appVersion, setAppVersion] = useState("");
   useEffect(() => {
     getVersion().then((v) => setAppVersion(v.version)).catch(() => {});
+  }, []);
+
+  // Is the Cortex help chat switched on? When it is, the full-page "Cortex" menu
+  // appears for everyone (like Scheduler) and the corner pop-up button shows; when
+  // off, neither does. Re-checked periodically so a Super Admin toggling it in API
+  // Configuration takes effect without a reload.
+  const [gptOn, setGptOn] = useState(false);
+  useEffect(() => {
+    let live = true;
+    const pull = () => gptConfig().then((c) => { if (live) setGptOn(!!c.enabled); }).catch(() => {});
+    pull();
+    const t = setInterval(pull, 60000);
+    return () => { live = false; clearInterval(t); };
   }, []);
 
   // Which menu keys each role can see - starts at DEFAULT_ROLE_MENUS (so
@@ -295,8 +310,9 @@ export default function App() {
     ? MENU.map(([k]) => k)
     : (roleMenus[roleKey] || DEFAULT_ROLE_MENUS.user)
         // Every user sees the Scheduler; only Super Admin + Admin can change it
-        // (Scheduler.jsx hides the buttons, app.py enforces it).
-        .concat(["scheduler"]);
+        // (Scheduler.jsx hides the buttons, app.py enforces it). The full-page
+        // Cortex help chat is likewise shown to everyone, but only while it is on.
+        .concat(["scheduler"], gptOn ? ["cortexchat"] : []);
   // Publish stages a build from the developer's own machine, so it is only
   // meaningful on the local dev URL (http://localhost:5000). It must never
   // show on the UAT (10.0.1.210:8080) or live (…:8010) servers - gate it on
@@ -396,7 +412,7 @@ export default function App() {
           Precision Intelligent Invoice Processing Suite (PIIPS){appVersion ? ` v${appVersion}` : ""}
         </div>
       </div>
-      <GptChat collapsed={collapsed} />
+      <GptChat admin={["super admin", "developer"].includes(roleKey)} />
     </div>
   );
 }

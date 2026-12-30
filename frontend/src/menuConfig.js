@@ -30,6 +30,7 @@ export const MENU = [
   ["announcement", "Announcement", "📣", "Others"],
   ["publish", "Publish", "🚀", "Others"],
   ["training", "Model Training", "🧠", "Others"],
+  ["cortexchat", "Cortex", "💬", "Others"],
 ];
 
 // Menu keys that are never configurable on the Screen Access matrix - a
@@ -48,8 +49,10 @@ export const MENU = [
 // included - see HIDDEN_MENU_KEYS below.
 // "scheduler" is shown to everyone (changes: Super Admin + Admin only), never grantable.
 // "performance" (Performance Settings) is Super Admin only - not even Developer/Admin.
+// "cortexchat" (the full-page Cortex help chat) is shown to everyone like "scheduler" (App.jsx
+// force-adds it when the chat is on), so it is not a configurable row on the Screen Access matrix.
 export const ROLE_MENU_EXCLUDED_KEYS = ["rolemenus", "reports", "vendorcode", "completedinvoices", "scheduler",
-  "performance"];
+  "performance", "cortexchat"];
 export const SUPER_ADMIN_ONLY_KEYS = ["performance"];
 
 // Menu keys hidden from the sidebar via CSS (App.jsx applies "nav-item-
