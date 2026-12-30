@@ -4166,8 +4166,11 @@ def _cortex_post(endpoint: str, obj: dict, timeout: int = 120):
             brain_msg = (_json.loads(e.read().decode("utf-8")) or {}).get("error", "")
         except Exception:  # noqa: BLE001
             brain_msg = ""
-        detail = brain_msg or ("Cortex refused the request — the access key may be wrong or missing."
-                               if e.code in (401, 403) else f"Cortex refused the request ({e.code}).")
+        if e.code in (401, 403):                      # key missing / invalid / deactivated -> tell them to fix it
+            detail = ("Cortex is not active — its access key is missing, invalid or has been deactivated. "
+                      "Please enter a valid Cortex access key in API Configuration to activate Cortex.")
+        else:
+            detail = brain_msg or f"Cortex refused the request ({e.code})."
         raise HTTPException(status_code=502, detail=detail)
     except HTTPException:
         raise
