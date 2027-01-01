@@ -159,6 +159,21 @@ _INLINE_VALUE_RE = re.compile(r"[:;\-]\s*([0-9A-Za-z]{3,})(?!\w)")
 # its own.
 _GL_NO_RE = re.compile(r"(?i)\bg[\s/.]*l\s*no\.?\s*[:;\-]\s*([0-9A-Za-z]{3,})(?!\w)")
 
+# OCR sometimes collapses the whole "GL Code <value>" stamp into a SINGLE run with
+# no spaces, no separator and "CODE" misread as "C0DE" (the "O" read as a zero) - a
+# real case printed "GL CODE 40402001" at the top of the page and came back as the
+# one token "GLC0DE40402001". None of the captions above catch it: _LABEL_RE's
+# literal "code" never matches "c0de", and its value needs a ':'/';'/'-' separator
+# that isn't there; _GARBLED_LABEL_RE needs "code" at line start with a separated
+# value too. So the glued form is recognised directly: "GL"/"G/L" (the "/" a real
+# slash, dot or space) + "code" (its "o" allowed as a "0") + a 6-40 char value that
+# may sit straight against "code" or be separated by punctuation. An "s" is NOT
+# allowed between "g" and "code" (so "GST Code..." never matches) and neither is a
+# letter like "i" (so a garbled "GIL..." never matches) - same precision as the
+# other captions; the value still goes through _normalize_digits, so a non-numeric
+# reading is dropped rather than saved wrong.
+_GLUED_VALUE_RE = re.compile(r"(?i)\bg[\s/.]*l?\s*c[o0]de[\s:;\-]*([0-9A-Za-z]{6,40})(?!\w)")
+
 
 def find_gl_code_list(text):
     """The numbered list of codes (two or more) written under a "GL Code"
@@ -202,6 +217,14 @@ def find_gl_codes(text):
     if listed:
         return listed
     lines = (text or "").splitlines()
+    # A single glued "GL CODE<value>" stamp (no separator, "CODE" read "C0DE") - a
+    # whole-caption-plus-value run that the per-line caption rules below never catch.
+    for line in lines:
+        m = _GLUED_VALUE_RE.search(line.strip())
+        if m:
+            value = _normalize_digits(m.group(1))
+            if value:
+                return [value]
     for i, line in enumerate(lines):
         stripped = line.strip()
         inline = _INLINE_VALUE_RE.search(stripped)
