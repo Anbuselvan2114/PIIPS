@@ -766,11 +766,19 @@ export default function Dashboard({ user }) {
 
   // Status count columns shown in the batches table (label -> tbl_status name).
   // Each value is read from the batch's per-status `counts` map.
+  // Every status an invoice in a completed batch can rest in must have a column
+  // here, or the per-status counts won't add up to "Extracted" (which is the
+  // batch's TOTAL tracker rows). UNSUPPORTED, G/L CODE DOESN'T EXIST and
+  // SF PROCESSED were missing, so a batch with any invoice in those showed a
+  // status-column sum short of its Extracted total.
   const BATCH_STATUS_COLS = [
     { status: "NEW TEMPLATE", label: "New Template" },
+    { status: "UNSUPPORTED", label: "Unsupported" },
     { status: "DUPLICATE", label: "Duplicate" },
     { status: "BUYER ORDER NO DOESN'T EXIST", label: "Buyer Order No Doesn't Exist" },
+    { status: "G/L CODE DOESN'T EXIST", label: "G/L Code Doesn't Exist" },
     { status: "EXCLUDED", label: "Excluded in PIIPS" },
+    { status: "SF PROCESSED", label: "SF Processed" },
     { status: "PENDING IN SF", label: "Pending in SF" },
     { status: "DATA MISMATCH", label: "Data Mismatch" },
     { status: "READY TO LOAD", label: "Ready to Load" },
