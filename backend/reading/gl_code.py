@@ -99,7 +99,12 @@ def _normalize_digits(raw):
 # punctuation) is what a misread colon/dash looks like here - a genuine
 # word simply continuing past "code" (e.g. "coder", "codebase") never
 # has a digit-then-punctuation pair sitting right there.
-_LABEL_RE = re.compile(r"(?i)\bg[\s/.]*[lt]?\s*code(?:\b|(?=\d[:;\-]))")
+# OCR routinely reads a printed/handwritten "GL" as "GIL" or "G1L" (a stray
+# "i"/"1" stroke between the G and the L). That is ALWAYS a misread of "GL" here,
+# never a different caption, so an optional "i"/"1" is tolerated right after the G
+# - "GIL Code 40402001" now reads the same as "GL Code 40402001". An "s" is still
+# NOT allowed there, so a real "GST Code" caption can never match.
+_LABEL_RE = re.compile(r"(?i)\bg[\s/.]*[i1]?[lt]?\s*code(?:\b|(?=\d[:;\-]))")
 
 # The "GL"/"G/L" half is sometimes lost entirely to OCR, leaving only a
 # garbled "code" at the very start of its own line (e.g. "C0de:-" for
@@ -120,8 +125,12 @@ _LABEL_RE = re.compile(r"(?i)\bg[\s/.]*[lt]?\s*code(?:\b|(?=\d[:;\-]))")
 #
 # The second form is a handwritten "G/L" run straight into "code" with its
 # stroke read as a letter ("GrC0de-40301014" for "G/L Code:-40301014").
-# "s" is excluded so a "GST Code" caption never counts.
-_GARBLED_LABEL_RE = re.compile(r"(?i)^(?!\W*(?:pin|zip|post(?:al)?)\s*c[o0]de\b)(?:.{0,4}\b|g[^\ss]{1,2})c[o0]de\b")
+# "s" is excluded from that stroke so a "GST Code" caption never counts there.
+# The first form's `.{0,4}` leading-noise allowance is broader, though: it also
+# swallows a short real word before "code" ("GST Code", "HSN Code", "SAC Code",
+# "IFS Code"), which would otherwise be read as a garbled GL caption. Those known
+# non-GL "<x> Code" captions are excluded up front, alongside the address codes.
+_GARBLED_LABEL_RE = re.compile(r"(?i)^(?!\W*(?:pin|zip|post(?:al)?|gst|hsn|sac|ifs)\s*c[o0]de\b)(?:.{0,4}\b|g[^\ss]{1,2})c[o0]de\b")
 # ("Pin Code- 785612" is an address pin code, never a GL Code caption.)
 
 # A numbered-list entry: "1.", "1)", "1 -", ... followed by a run of
@@ -172,7 +181,7 @@ _GL_NO_RE = re.compile(r"(?i)\bg[\s/.]*l\s*no\.?\s*[:;\-]\s*([0-9A-Za-z]{3,})(?!
 # letter like "i" (so a garbled "GIL..." never matches) - same precision as the
 # other captions; the value still goes through _normalize_digits, so a non-numeric
 # reading is dropped rather than saved wrong.
-_GLUED_VALUE_RE = re.compile(r"(?i)\bg[\s/.]*l?\s*c[o0]de[\s:;\-]*([0-9A-Za-z]{6,40})(?!\w)")
+_GLUED_VALUE_RE = re.compile(r"(?i)\bg[\s/.]*[i1]?l?\s*c[o0]de[\s:;\-]*([0-9A-Za-z]{6,40})(?!\w)")
 
 
 def find_gl_code_list(text):
