@@ -39,7 +39,12 @@ export default function ApiConfiguration({ user }) {
         ask_url: gptAskUrl.trim(), new_url: gptNewUrl.trim(), refresh_url: gptRefreshUrl.trim(),
         key: gptKey.trim() || undefined, user_id: user?.user_id,
       });
-      applyGptCfg(c); setGptKey("");
+      // Re-read the saved config from the GET (the authoritative source the initial load uses) rather than
+      // trusting the POST reply - an older backend whose save response omits the URLs would otherwise blank
+      // the three address boxes right after a successful save.
+      let fresh = c;
+      try { fresh = await gptConfig(); } catch { /* keep the POST reply */ }
+      applyGptCfg(fresh); setGptKey("");
       setMessage({ ok: true, text: "Cortex connection saved." });
     } catch (e) {
       setMessage({ ok: false, text: e.message });
